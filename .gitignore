@@ -98,3 +98,6 @@ backend/scripts/
 *.dump
 *.sql.gz
 
+
+# Dumps de banco nunca entram no repositório
+_exports/
