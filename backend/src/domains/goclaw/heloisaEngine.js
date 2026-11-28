@@ -2079,27 +2079,9 @@ export async function buscarColaboradorGd(termo, pool = pgDatabasePool) {
     }
   }
 
-  // Fallback para os colaboradores oficiais da equipe GD
-  const colabsFallback = [
-    { nome: "Caio Almeida", funcao: "Diretor - proprietário", telefone: "5534997719779", trello_username: "caio", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Conrado Finzi", funcao: "TI & Produto", telefone: "5534997817660", trello_username: "conrado", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Gabriel", funcao: "Gestor de operações", telefone: "5534996916397", trello_username: "gabriel", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Maria Eduarda (Duda)", funcao: "Gerente de operações", telefone: "5534997066114", trello_username: "mariaeduarda33081262", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Santana", funcao: "Diretor de arte", telefone: "5516982447360", trello_username: "felipesantanamoraes", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Éflen", funcao: "Editor de Vídeo", telefone: "5534991531361", trello_username: "eflenhenrique1", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Humberto", funcao: "Gestor de Tráfego", telefone: "5534992223651", trello_username: "humberto", ativo: true, recebe_cobranca_whatsapp: true },
-    { nome: "Carlos", funcao: "Videomaker", telefone: "5534997690926", trello_username: "carlosrafael", ativo: true, recebe_cobranca_whatsapp: true },
-  ];
-
-  const sNorm = termoLimpo.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const found = colabsFallback.find((c) => {
-    const nomeNorm = c.nome.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    const funcNorm = c.funcao.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-    const userNorm = (c.trello_username || "").toLowerCase();
-    return nomeNorm.includes(sNorm) || funcNorm.includes(sNorm) || userNorm.includes(sNorm);
-  });
-
-  return found || null;
+  // Sem lista de reserva no código: a equipe GD mora só em public.gd_colaboradores
+  // (tela "Colaboradores GD"). Telefone de pessoa não fica escrito no repositório.
+  return null;
 }
 
 /**
