@@ -1,5 +1,15 @@
 name: Stabilization CI
 
+# Repositório privado no plano grátis do GitHub tem 2.000 minutos de Actions por mês. Em 30 dias (até 28/11/2026)
+# foram 189 PRs e 249 rodadas de PR; a suíte inteira custava ~31 min cobrados por rodada (6 partes + pesados +
+# frontend), ou ~7.700 min/mês. Por isso, desde 28/11/2026:
+#   - roda só em PR (o push no main deixou de rodar);
+#   - no PR, o backend roda só os testes afetados pelo que mudou (vitest --changed), e o frontend só se mudou;
+#   - a suíte completa do backend roda 1 vez por semana (domingo) e sob demanda (Actions → Run workflow);
+#   - a suíte local completa antes de cada push continua obrigatória (regra da casa), e é ela a trava principal.
+# Estimativa: 3 a 15 min por rodada de PR (depende de quantos testes o arquivo mudado acorda) + ~25 min por semana na
+# completa. Com o volume de nov/2026 fica perto do limite de 2.000: medir em Settings → Billing na 1ª semana.
+
 on:
   pull_request:
     branches:
@@ -7,10 +17,13 @@ on:
       - codex/stabilization-maps
       - codex/**
       - fix/**
-  # Commit direto no main também roda: o main fica vermelho na hora, e não no PR de outra pessoa dias depois.
-  push:
-    branches:
-      - main
+    paths-ignore:
+      - "**/*.md"
+      - "_memoria/**"
+      - "docs/**"
+  schedule:
+    - cron: "0 9 * * 0" # domingo 06h em Brasília: suíte completa do backend
+  workflow_dispatch: {}
 
 # Push novo no mesmo PR cancela a rodada anterior, que já não vale nada.
 concurrency:
@@ -18,41 +31,103 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # A suíte do backend levava 21 min num job só. Dividida em 6 partes que rodam ao mesmo tempo, cada parte leva uns
-  # 4 min. Cada parte continua com --maxWorkers=2 (o que deixou o CI estável no #198/#199).
-  # Os 4 arquivos mais pesados (3,0 a 3,6 GB de pico cada um, medido em 19/11/2026) ficam fora das partes e rodam
-  # no job "Backend pesados", um de cada vez: sorteados juntos na parte 6, rodavam em pares e a máquina do GitHub
-  # morria ("runner has received a shutdown signal", ou job sem log). Causa provável (memória), não provada.
-  backend-parte:
-    name: Backend parte ${{ matrix.parte }}/6
+  mudancas:
+    name: O que mudou
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        parte: [1, 2, 3, 4, 5, 6]
+    outputs:
+      backend: ${{ steps.f.outputs.backend }}
+      frontend: ${{ steps.f.outputs.frontend }}
+      completa: ${{ steps.f.outputs.completa }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: f
+        name: Classificar
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"; echo "frontend=true" >> "$GITHUB_OUTPUT"; echo "completa=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          base="origin/${{ github.base_ref }}"
+          arquivos=$(git diff --name-only "$base"...HEAD)
+          echo "$arquivos"
+          echo "completa=false" >> "$GITHUB_OUTPUT"
+          # Testes do backend leem arquivos do frontend e de shared/: mudança lá também acorda o backend.
+          if echo "$arquivos" | grep -qE '^(backend/|shared/|frontend/src/)'; then echo "backend=true" >> "$GITHUB_OUTPUT"; else echo "backend=false" >> "$GITHUB_OUTPUT"; fi
+          if echo "$arquivos" | grep -qE '^(frontend/|shared/)'; then echo "frontend=true" >> "$GITHUB_OUTPUT"; else echo "frontend=false" >> "$GITHUB_OUTPUT"; fi
+
+  # PR: só os testes do backend afetados pelos arquivos mudados (grafo de imports do vitest), mais os testes que leem
+  # arquivos de tela quando a tela mudou. Os 4 pesados (3 a 3,6 GB cada) ficam fora: a máquina de repo privado tem
+  # 7 GB, e eles rodam na completa semanal e na suíte local obrigatória.
+  backend-afetados:
+    name: Backend afetados
+    needs: mudancas
+    if: needs.mudancas.outputs.backend == 'true' && needs.mudancas.outputs.completa == 'false'
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
+        with:
+          fetch-depth: 0
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: backend/package-lock.json
-
       - name: Install dependencies
         run: npm ci
-
       - name: Syntax check
         run: npm run check
+      - name: Testes afetados
+        run: >-
+          npx vitest run --changed "origin/${{ github.base_ref }}" --passWithNoTests --maxWorkers=2
+          --exclude src/test/campaignRecurrenceOccurrencesPostgres.test.js
+          --exclude src/test/leadImportBatchesPostgres.test.js
+          --exclude src/test/importAuditPostgres.test.js
+          --exclude src/test/bancoImportRegistration.test.js
+      - name: Testes que leem a tela (se a tela mudou)
+        run: |
+          if git diff --name-only "origin/${{ github.base_ref }}"...HEAD | grep -q '^frontend/src/'; then
+            lista=$(grep -l "frontend/src" src/test/*.js || true)
+            if [ -n "$lista" ]; then npx vitest run --maxWorkers=2 $lista; else echo "nenhum"; fi
+          else
+            echo "tela não mudou"
+          fi
 
+  # Semanal e sob demanda: a suíte completa, em 2 partes + os pesados um de cada vez.
+  backend-parte:
+    name: Backend parte ${{ matrix.parte }}/2
+    needs: mudancas
+    if: needs.mudancas.outputs.completa == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Syntax check
+        run: npm run check
       - name: Unit tests
         run: >-
-          npm test -- --maxWorkers=2 --shard=${{ matrix.parte }}/6
+          npm test -- --maxWorkers=2 --shard=${{ matrix.parte }}/2
           --exclude src/test/campaignRecurrenceOccurrencesPostgres.test.js
           --exclude src/test/leadImportBatchesPostgres.test.js
           --exclude src/test/importAuditPostgres.test.js
@@ -61,6 +136,8 @@ jobs:
   # Os 4 pesados, um de cada vez (--maxWorkers=1). A mesma lista do --exclude acima: mudou lá, muda aqui.
   backend-pesados:
     name: Backend pesados
+    needs: mudancas
+    if: needs.mudancas.outputs.completa == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -68,17 +145,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: backend/package-lock.json
-
       - name: Install dependencies
         run: npm ci
-
       - name: Unit tests (pesados, um de cada vez)
         run: >-
           npm test -- --maxWorkers=1
@@ -87,21 +161,25 @@ jobs:
           src/test/importAuditPostgres.test.js
           src/test/bancoImportRegistration.test.js
 
-  # Mesmo nome de antes ("Backend checks"): só fica verde se as 6 partes E os pesados passarem.
+  # Mesmo nome de antes ("Backend checks"): verde se o que rodou passou; pulado conta como ok.
   backend:
     name: Backend checks
     runs-on: ubuntu-latest
-    needs: [backend-parte, backend-pesados]
+    needs: [mudancas, backend-afetados, backend-parte, backend-pesados]
     if: always()
     steps:
-      - name: Resultado das 6 partes e dos pesados
+      - name: Resultado
         run: |
-          echo "partes: ${{ needs.backend-parte.result }} | pesados: ${{ needs.backend-pesados.result }}"
-          test "${{ needs.backend-parte.result }}" = "success"
-          test "${{ needs.backend-pesados.result }}" = "success"
+          echo "mudancas: ${{ needs.mudancas.result }} | afetados: ${{ needs.backend-afetados.result }} | partes: ${{ needs.backend-parte.result }} | pesados: ${{ needs.backend-pesados.result }}"
+          test "${{ needs.mudancas.result }}" = "success"
+          for r in "${{ needs.backend-afetados.result }}" "${{ needs.backend-parte.result }}" "${{ needs.backend-pesados.result }}"; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done
 
   frontend:
     name: Frontend checks
+    needs: mudancas
+    if: needs.mudancas.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -109,32 +187,27 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-
       - name: Install dependencies
         run: npm ci
-
       - name: Unit tests
         run: npm test -- --run
-
       - name: Build
         run: npm run build
 
   diff:
     name: Diff hygiene
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
       - name: Check whitespace
-        if: github.event_name == 'pull_request'
         run: git diff --check origin/${{ github.base_ref }}...HEAD
