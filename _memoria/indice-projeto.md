@@ -13,7 +13,7 @@
 - `_memoria/`: memória operacional atual.
 - `.cerebro/`: vault histórico/segundo cérebro.
 - `docs/`: documentação técnica, auditorias, contratos, PDFs e roadmap.
-- `_exports/`: exports/relatórios de dados históricos.
+- `_exports/`: removido em 28/11/2026 (dump de banco); a pasta fica no .gitignore.
 - `scripts/`: scripts auxiliares de sync/import/limpeza.
 
 ## Backend
