@@ -38,6 +38,7 @@ import {
   parsePrazoTrello,
   calculateTrelloMarcoDelays,
   formatarPrazoAmigavel,
+  registrarRespostaNoCardTrello,
 } from "../../services/trelloService.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 
@@ -2135,10 +2136,14 @@ export async function executarAbrirCardTrello(
       clientName: cliente || empresa,
       empresa,
       tipoDemanda: tipo_demanda,
-      allowMock: true,
+      // Sem card simulado: se o Trello falhar, ninguém é avisado com link que não existe.
+      allowMock: false,
     });
+    if (!cardRes?.id || cardRes.isMock) {
+      return { sucesso: false, erro: "Não consegui criar o card no Trello. Nada foi enviado ao colaborador." };
+    }
 
-    const cardUrl = cardRes.shortUrl || cardRes.url || "https://trello.com";
+    const cardUrl = cardRes.shortUrl || cardRes.url;
 
     // 2. Registra na tabela de monitoramento gd_trello_card_monitors
     let monitorRow = null;
@@ -3516,6 +3521,95 @@ export async function chamarLlmHeloisa({ systemPrompt, messages, tools = HELOISA
 
 // ─── Processamento Principal da Mensagem da Heloísa ──────────────────────────
 
+const FIM_PALAVRA = "(?![0-9a-zà-ú])";
+const RESPOSTA_ENTREGUE = new RegExp(
+  "(^|[^0-9a-zà-ú])(j[aá]\\s+)?(finalizei|terminei|conclu[ií]|entreguei|enviei|mandei|subi|feito|pronto|t[aá]\\s+pronto|est[aá]\\s+pronto)" + FIM_PALAVRA,
+  "i"
+);
+const RESPOSTA_PENDENTE = new RegExp(
+  "(^|[^0-9a-zà-ú])(ainda\\s+n[aã]o|n[aã]o\\s+(terminei|finalizei|deu|consegui|est[aá]|t[aá]|ficou)|atrasad|travad|preciso\\s+de\\s+mais|amanh[aã]|vou\\s+terminar|falta)",
+  "i"
+);
+
+/**
+ * Classifica a resposta do colaborador à cobrança do Trello. Só reconhece frases claras; o resto segue para a IA.
+ */
+export function classificarRespostaCobranca(texto) {
+  const t = String(texto || "").trim();
+  if (!t || t.length > 280) return null;
+  if (RESPOSTA_PENDENTE.test(t)) return "pendente";
+  if (RESPOSTA_ENTREGUE.test(t)) return "entregue";
+  return null;
+}
+
+/**
+ * Se quem escreve tem cobrança de card aberta nas últimas 48 h, registra a resposta no card:
+ * "entregue" comenta e marca o prazo como concluído; "pendente" só comenta. Devolve null quando não se aplica.
+ */
+export async function tratarRespostaCobrancaTrello({ phone, texto, pool = pgDatabasePool }) {
+  const tipo = classificarRespostaCobranca(texto);
+  if (!tipo || !pool || typeof pool.query !== "function") return null;
+  const final8 = String(phoneDigits(phone) || "").slice(-8);
+  if (final8.length < 8) return null;
+  let monitor = null;
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, trello_card_id, titulo, colaborador_nome
+         FROM public.gd_trello_card_monitors
+        WHERE RIGHT(regexp_replace(COALESCE(colaborador_telefone, ''), '\\D', '', 'g'), 8) = $1
+          AND status_final = 'aberto'
+          AND (cobranca_d0_enviada = true OR cobranca_d1_enviada = true OR cobranca_d2_enviada = true)
+          AND updated_at > NOW() - INTERVAL '48 hours'
+        ORDER BY updated_at DESC
+        LIMIT 1`,
+      [final8]
+    );
+    monitor = rows?.[0] || null;
+  } catch (err) {
+    console.warn("[Wandinha/cobranca] Aviso ao buscar cobrança aberta:", err.message);
+    return null;
+  }
+  if (!monitor?.trello_card_id) return null;
+
+  const quem = monitor.colaborador_nome || "Colaborador";
+  const comentario = `${quem} respondeu à cobrança pelo WhatsApp: "${String(texto).trim().slice(0, 280)}"`;
+  try {
+    await registrarRespostaNoCardTrello({
+      cardId: monitor.trello_card_id,
+      comentario,
+      marcarEntregue: tipo === "entregue",
+    });
+  } catch (err) {
+    console.error("[Wandinha/cobranca] Falha ao registrar resposta no Trello:", err.message);
+    return {
+      tratado: true,
+      tipo,
+      registrado: false,
+      resposta: `Recebi, ${quem}, mas não consegui registrar no Trello agora. Atualize o card *${monitor.titulo}* por lá, por favor.`,
+    };
+  }
+  if (tipo === "entregue") {
+    try {
+      await pool.query(
+        `UPDATE public.gd_trello_card_monitors SET status_final = 'entregue_confirmado_whatsapp', updated_at = NOW() WHERE id = $1`,
+        [monitor.id]
+      );
+    } catch (err) {
+      console.warn("[Wandinha/cobranca] Aviso ao gravar status_final:", err.message);
+    }
+  }
+  return {
+    tratado: true,
+    tipo,
+    registrado: true,
+    cardId: monitor.trello_card_id,
+    resposta:
+      tipo === "entregue"
+        ? `Anotado, ${quem}! Marquei *${monitor.titulo}* como entregue no Trello.`
+        : `Anotado no card *${monitor.titulo}*, ${quem}. Se precisar de outro prazo, me diga a nova data.`,
+  };
+}
+
 export async function processarMensagemHeloisa({
   phone,
   telefoneRemetente,
@@ -3585,6 +3679,22 @@ export async function processarMensagemHeloisa({
       autorizado: true,
       resposta: msgAviso,
     };
+  }
+
+  // Resposta à cobrança de card (D-2, D-1, D-0): registra no Trello sem passar pela IA.
+  const respostaCobranca = await tratarRespostaCobrancaTrello({ phone: phoneEfetivo, texto: promptUsuario, pool });
+  if (respostaCobranca?.tratado) {
+    try {
+      await enviarMensagemWhatsAppComFallback({
+        numero: diretor.telefone,
+        texto: respostaCobranca.resposta,
+        instanceName,
+        pool,
+      });
+    } catch (errEnvio) {
+      console.error("[Wandinha/cobranca] Falha ao confirmar no WhatsApp:", errEnvio);
+    }
+    return { autorizado: true, resposta: respostaCobranca.resposta, cobranca: respostaCobranca };
   }
 
   // Carrega prompt da Wandinha (com fallback de compatibilidade)

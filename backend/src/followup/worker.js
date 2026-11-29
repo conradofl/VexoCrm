@@ -733,7 +733,8 @@ export async function processTrelloCardFollowupCheckJob(job, customPool = null) 
   // 3. Consulta status do Trello em tempo real (Wandinha / Síndica)
   let cardStatus = null;
   try {
-    cardStatus = await getTrelloCardStatus({ cardId });
+    // Sem status simulado: se o Trello não responde, não se cobra ninguém com dado inventado.
+    cardStatus = await getTrelloCardStatus({ cardId, allowMock: false });
   } catch (errTrello) {
     console.error(`[followup/worker] [Trello] Falha ao consultar card ${cardId}:`, errTrello.message);
     return { cobrancaDispensada: true, erro: errTrello.message };

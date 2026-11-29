@@ -677,3 +677,33 @@ export async function getTrelloCardStatus({
     isMock: false,
   };
 }
+
+
+/**
+ * Registra no card a resposta do colaborador à cobrança (comentário) e, se ele confirmou a entrega,
+ * marca o prazo como concluído (dueComplete). Sem modo simulado: sem credencial ou com erro da API, lança.
+ */
+export async function registrarRespostaNoCardTrello({
+  cardId,
+  comentario,
+  marcarEntregue = false,
+  apiKey = process.env.TRELLO_API_KEY || (process.env.NODE_ENV === "test" ? "test_trello_key" : undefined),
+  token = process.env.TRELLO_TOKEN || (process.env.NODE_ENV === "test" ? "test_trello_token" : undefined),
+}) {
+  if (!cardId) throw new Error("cardId é obrigatório para registrar resposta no Trello.");
+  if (String(cardId).startsWith("mock_")) throw new Error("Card simulado não existe no Trello.");
+  if (!apiKey || !token) throw new Error("Credenciais do Trello incompletas para registrar resposta.");
+  const auth = `key=${encodeURIComponent(apiKey)}&token=${encodeURIComponent(token)}`;
+  if (comentario) {
+    const resC = await fetch(
+      `https://api.trello.com/1/cards/${cardId}/actions/comments?${auth}&text=${encodeURIComponent(comentario)}`,
+      { method: "POST" }
+    );
+    if (!resC || !resC.ok) throw new Error(`Falha ao comentar no card ${cardId} (${resC?.status}).`);
+  }
+  if (marcarEntregue) {
+    const resU = await fetch(`https://api.trello.com/1/cards/${cardId}?${auth}&dueComplete=true`, { method: "PUT" });
+    if (!resU || !resU.ok) throw new Error(`Falha ao marcar o card ${cardId} como entregue (${resU?.status}).`);
+  }
+  return { cardId, comentado: Boolean(comentario), entregue: Boolean(marcarEntregue) };
+}
