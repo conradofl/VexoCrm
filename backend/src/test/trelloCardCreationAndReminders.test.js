@@ -249,6 +249,15 @@ describe("Tool abrir_card_trello e Régua de Cobrança Condicional (Trello)", ()
         }),
       };
 
+      // Trello responde de verdade (sem card simulado desde que o card falso foi tirado).
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+        const u = String(url);
+        if (u.includes("/lists")) return { ok: true, json: async () => [{ id: "list_prod", name: "Em Produção / Design" }, { id: "list_backlog", name: "Backlog & Briefings" }] };
+        if (u.includes("/members")) return { ok: true, json: async () => [{ id: "mem_gabriel", username: "gabriel" }] };
+        if (u.includes("/cards")) return { ok: true, json: async () => ({ id: "card_onb_1", shortUrl: "https://trello.com/c/onb1", name: "Onboarding" }) };
+        return { ok: true, json: async () => ({}) };
+      });
+
       const res = await executarOnboardingCliente(
         { cliente_nome: "Cliente Teste Trello", criar_card_trello: true },
         mockPool,
