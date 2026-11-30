@@ -32,10 +32,10 @@ export const DEFAULT_BRIEFING_FIELDS: BriefingField[] = [
       ] 
     },
     { id: "logo", label: "Logomarca em alta resolução", placeholder: "Link do Google Drive ou Dropbox contendo arquivos editáveis (.ai, .eps, vector)", status: "pending", value: "", confidence: 0, type: "text" },
-    { id: "instagram", label: "Login e senha Instagram", placeholder: "Acesso administrativo (@usuario / senha)", status: "pending", value: "", confidence: 0, type: "text" },
-    { id: "facebook", label: "Login e senha Facebook", placeholder: "Acesso à página comercial vinculada", status: "pending", value: "", confidence: 0, type: "text" },
+    { id: "instagram", label: "Usuário do Instagram", placeholder: "usuário ou @; nunca a senha", status: "pending", value: "", confidence: 0, type: "text" },
+    { id: "facebook", label: "Página do Facebook", placeholder: "link da página ou e-mail do admin; nunca a senha", status: "pending", value: "", confidence: 0, type: "text" },
     { id: "possui_bm", label: "Possui BM?", placeholder: "Business Manager configurada?", status: "pending", value: "", confidence: 0, type: "radio", options: ["Sim", "Não", "Não sei"] },
-    { id: "google", label: "Login e senha Google", placeholder: "Acesso ao Google Ads / Analytics", status: "pending", value: "", confidence: 0, type: "text" },
+    { id: "google", label: "Conta Google", placeholder: "ID da conta ou e-mail; nunca a senha", status: "pending", value: "", confidence: 0, type: "text" },
     { id: "site", label: "Site", placeholder: "Domínio ativo (ex: www.empresa.com.br)", status: "pending", value: "", confidence: 0, type: "text" },
     { id: "dominios_dns", label: "Domínios DNS", placeholder: "Servidor de hospedagem DNS (ex: Cloudflare, Registro.br)", status: "pending", value: "", confidence: 0, type: "text" },
     { id: "whatsapp", label: "WhatsApp Business", placeholder: "Número comercial completo com DDD", status: "pending", value: "", confidence: 0, type: "text" },

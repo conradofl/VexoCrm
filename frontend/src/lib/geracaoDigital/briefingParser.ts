@@ -200,20 +200,26 @@ export function deriveExtractedValues(transcriptText: string): Record<string, st
       else if (dnsAns.toLowerCase().includes("hostgator")) dominios_dns = "Hostgator";
       else if (dnsAns.toLowerCase().includes("registro.br")) dominios_dns = "Registro.br";
 
-      const igAns = getAnswerForKeywords(["instagram", "insta"], "");
+      // Senha nunca entra no briefing: corta o valor na primeira menção a senha.
+      const semSenha = (t: string) => {
+        const m = t.match(/\b(senhas?|password|passwd|pwd|pass|token)\b/i);
+        return m ? t.slice(0, m.index).replace(/(?:[\s|/,;:(\-]+(?:e|com|a|é)?)+$/i, "").trim() : t;
+      };
+
+      const igAns = semSenha(getAnswerForKeywords(["instagram", "insta"], ""));
       let instagram = "Será enviado no grupo";
       if (igAns && !igAns.toLowerCase().includes("grupo") && !igAns.toLowerCase().includes("enviado")) {
         const match = igAns.match(/@([a-zA-Z0-9._]+)/);
         instagram = match ? `@${match[1]}` : igAns;
       }
 
-      const fbAns = getAnswerForKeywords(["facebook", "face"], "");
+      const fbAns = semSenha(getAnswerForKeywords(["facebook", "face"], ""));
       let facebook = "Será enviado no grupo";
       if (fbAns && !fbAns.toLowerCase().includes("grupo") && !fbAns.toLowerCase().includes("enviado")) {
         facebook = fbAns;
       }
 
-      const googleAns = getAnswerForKeywords(["google", "ads"], "");
+      const googleAns = semSenha(getAnswerForKeywords(["google", "ads"], ""));
       let google = "Enviado pelo grupo";
       if (googleAns && !googleAns.toLowerCase().includes("grupo") && !googleAns.toLowerCase().includes("enviado")) {
         google = googleAns;
