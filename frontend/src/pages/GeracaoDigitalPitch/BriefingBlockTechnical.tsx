@@ -129,7 +129,7 @@ export function BriefingBlockTechnical({
                   id={instagramField.id}
                   value={instagramField.value || ""}
                   onChange={(e) => onUpdateField(instagramField.id, e.target.value)}
-                  placeholder="@usuario / senha"
+                  placeholder="usuário ou @; nunca a senha"
                   className="h-10 text-sm border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -144,7 +144,7 @@ export function BriefingBlockTechnical({
                   id={facebookField.id}
                   value={facebookField.value || ""}
                   onChange={(e) => onUpdateField(facebookField.id, e.target.value)}
-                  placeholder="E-mail / senha da página"
+                  placeholder="link da página ou e-mail do admin; nunca a senha"
                   className="h-10 text-sm border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -159,7 +159,7 @@ export function BriefingBlockTechnical({
                   id={googleField.id}
                   value={googleField.value || ""}
                   onChange={(e) => onUpdateField(googleField.id, e.target.value)}
-                  placeholder="ID da conta Google Ads ou e-mail"
+                  placeholder="ID da conta ou e-mail; nunca a senha"
                   className="h-10 text-sm border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
               </div>

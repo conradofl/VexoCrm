@@ -64,10 +64,10 @@ const CAMPOS = {
 
   // Bloco D - Técnico & Acessos
   logo: "Onde está a logomarca em alta resolução ou link de drive/vetores",
-  instagram: "Login, usuário (@usuario) ou forma de acesso ao Instagram",
-  facebook: "Login, link ou forma de acesso à página comercial do Facebook",
+  instagram: "Usuário (@usuario) do Instagram. NUNCA a senha",
+  facebook: "Link ou nome da página comercial do Facebook, ou e-mail do administrador. NUNCA a senha",
   possui_bm: "Se a empresa possui Business Manager configurada. Responda exatamente: Sim, Não ou Não sei",
-  google: "Login ou forma de acesso ao Google Ads / Analytics / Perfil da Empresa",
+  google: "ID da conta ou e-mail do Google Ads / Analytics / Perfil da Empresa. NUNCA a senha",
   site: "Endereço do site ou página web ativa da empresa",
   dominios_dns: "Onde o domínio/DNS está hospedado (ex: Cloudflare, Registro.br, Hostgator, etc.)",
   localizacao: "Região, bairros, cidade ou abrangência geográfica de atendimento",
@@ -100,7 +100,25 @@ const SYSTEM_PROMPT = [
   "   deixe no mais específico e retorne vazio no outro.",
   "6. Responda de forma curta e direta, com o fato, não com a narrativa da conversa.",
   "7. Nos campos que pedem uma opção exata, use exatamente uma das opções indicadas.",
+  "8. NUNCA inclua senha, código de verificação, token ou qualquer credencial em nenhum campo,",
+  "   mesmo que a transcrição cite. Nos campos de acesso escreva só usuário, @, e-mail, ID ou link.",
 ].join(" ");
+
+// Campos onde o cliente costuma ditar senha junto com o usuário.
+const CAMPOS_DE_ACESSO = new Set(["instagram", "facebook", "google", "site", "dominios_dns", "logo", "email"]);
+
+// Rede de segurança: senha nunca vai para o briefing, nem se a IA desobedecer a regra 8.
+// Corta o valor a partir da primeira menção a senha/credencial e limpa o separador que sobrar.
+const MARCA_DE_SENHA = /\b(senhas?|password|passwd|pwd|pass|c[oó]digo de (verifica[cç][aã]o|acesso)|token)\b/i;
+export function removerSenha(texto) {
+  const t = String(texto || "");
+  const m = t.match(MARCA_DE_SENHA);
+  if (!m) return t;
+  return t
+    .slice(0, m.index)
+    .replace(/(?:[\s|/,;:(\-–—]+(?:e|com|a|sua|da|do|é)?)+$/i, "")
+    .trim();
+}
 
 export async function extractBriefingFields(req, res) {
   try {
@@ -193,7 +211,8 @@ export async function extractBriefingFields(req, res) {
     const out = {};
     for (const chave of Object.keys(CAMPOS)) {
       const bruto = parsed?.[paraChaveIA(chave)] ?? parsed?.[chave];
-      out[chave] = typeof bruto === "string" ? limparFalante(bruto) : "";
+      const valor = typeof bruto === "string" ? limparFalante(bruto) : "";
+      out[chave] = CAMPOS_DE_ACESSO.has(chave) ? removerSenha(valor) : valor;
     }
 
     // Aliases bidirecionais para compatibilidade total front/back
