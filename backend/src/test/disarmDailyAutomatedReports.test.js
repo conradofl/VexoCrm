@@ -4,15 +4,22 @@ import { resolve } from "node:path";
 import { HELOISA_TOOLS } from "../domains/goclaw/heloisaEngine.js";
 
 describe("Corte de relatórios automáticos diários (economia de tokens)", () => {
-  it("server.js NÃO inicia startGdVigiaScheduler nem startTrelloSlackScheduler no boot", () => {
+  it("server.js NÃO inicia o relatório do Trello nem o de Customer Success no boot", () => {
     const serverSrc = readFileSync(resolve("src/server.js"), "utf8");
     const fnMatch = serverSrc.match(/function startBackgroundServices\(\)\s*\{([\s\S]*?)\n\}/);
     expect(fnMatch).not.toBeNull();
     const fnBody = fnMatch[1];
 
-    expect(fnBody).not.toMatch(/\bstartGdVigiaScheduler\s*\(/);
     expect(fnBody).not.toMatch(/\bstartTrelloSlackScheduler\s*\(/);
     expect(fnBody).not.toMatch(/\bstartGdCustomerSuccessScheduler\s*\(/);
+  });
+
+  it("Tião (Vigia GD) volta a nascer no boot (30/11/2026) e continua preso a GD_VIGIA_SCHEDULE_ENABLED", async () => {
+    const serverSrc = readFileSync(resolve("src/server.js"), "utf8");
+    const fnBody = serverSrc.match(/function startBackgroundServices\(\)\s*\{([\s\S]*?)\n\}/)[1];
+    expect(fnBody).toMatch(/\bstartGdVigiaScheduler\s*\(/);
+    const schedulerSrc = readFileSync(resolve("src/services/gdVigiaScheduler.js"), "utf8");
+    expect(schedulerSrc).toMatch(/GD_VIGIA_SCHEDULE_ENABLED/);
   });
 
   it("goclaw/goclaw.yaml NÃO possui schedules automáticos 09h00/18h00 para whatsapp:donos", () => {

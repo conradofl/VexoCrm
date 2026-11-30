@@ -96,7 +96,7 @@ import { closeSlackQueue } from "./geracaoDigital/slackQueue.js";
 import { startDueDispatchScheduler, stopDueDispatchScheduler } from "./campaign/dueDispatchScheduler.js";
 import { startEtapaAtrasadaScheduler, stopEtapaAtrasadaScheduler } from "./campaign/etapaAtrasadaFila.js";
 import { stopTrelloSlackScheduler } from "./services/trelloSlackScheduler.js";
-import { stopGdVigiaScheduler } from "./services/gdVigiaScheduler.js";
+import { startGdVigiaScheduler, stopGdVigiaScheduler } from "./services/gdVigiaScheduler.js";
 import { startGdBriefingReminderScheduler, stopGdBriefingReminderScheduler } from "./services/gdBriefingReminderService.js";
 import { startTrafficCollectorScheduler, stopTrafficCollectorScheduler } from "./traffic/collectorScheduler.js";
 import { loadKnownLeadsColumns } from "./services/leadUpsert.js";
@@ -770,9 +770,13 @@ function startBackgroundServices() {
   });
   // Fila da etapa de campanha que chegou atrasada (campaign/etapaAtrasadaFila.js): sai aos poucos, na janela.
   startEtapaAtrasadaScheduler({ pool: pgDatabasePool });
-  // Relatórios diários automáticos (09h00 e 18h00) permanentemente desarmados para eliminar gasto ocioso de tokens:
-  // relatórios operacionais só saem sob demanda quando solicitados à Heloísa.
-  console.log("[daily-reports] Agendadores diários automáticos (Vigia GD e Trello 09h00/18h00) DESARMADOS — apenas sob demanda.");
+  // Relatório diário do Trello (09h00 e 18h00) segue desarmado desde 24/11/2026 para economia de tokens:
+  // sai só sob demanda, quando pedido à Heloísa.
+  // Tião (Vigia de Prazos GD) religado em 30/11/2026 com o "pode" do Conrado: 09h00 e 18h00, dias úteis,
+  // só avisa a equipe (Slack + GD_VIGIA_WHATSAPP_NUMBERS) e respeita GD_VIGIA_SCHEDULE_ENABLED.
+  // Não gasta IA quando GOCLAW_GATEWAY_TOKEN não está no ambiente (usa o resumo fixo).
+  console.log("[daily-reports] Relatório Trello 09h00/18h00 DESARMADO (sob demanda). Tião (Vigia GD) segue GD_VIGIA_SCHEDULE_ENABLED.");
+  startGdVigiaScheduler();
   startGdBriefingReminderScheduler();
   startTrafficCollectorScheduler();
   // Diário do chip (services/chipDiary.js): lê na Evolution a última queda de cada chip e grava em
