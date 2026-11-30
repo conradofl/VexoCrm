@@ -694,6 +694,11 @@ export async function executarCicloVigia({
   let origemDescricao = "";
 
   if (!listaClientes) {
+    // Envio real nunca usa os clientes de demonstração: sem token ou com a API fora do ar,
+    // o ciclo falha (o agendador registra FALHA no log) em vez de mandar relatório falso à equipe.
+    if (dispatch && !isMockExplicit && !token) {
+      throw new Error("Vigia GD: GOCLAW_READ_TOKEN ausente; envio real cancelado (sem dados simulados).");
+    }
     if (isMockExplicit || !token) {
       if (!token && !isMockExplicit) {
         console.warn("⚠️  GOCLAW_READ_TOKEN não encontrado no ambiente. Executando em modo de demonstração com dados simulados.");
@@ -705,6 +710,9 @@ export async function executarCicloVigia({
         listaClientes = await buscarClientesVigia({ apiUrl, token });
         origemDescricao = `${apiUrl}/api/gd/clientes/vigia`;
       } catch (err) {
+        if (dispatch) {
+          throw new Error(`Vigia GD: API dos clientes falhou (${err.message}); envio real cancelado (sem dados simulados).`);
+        }
         console.error(`❌ Não foi possível consultar a API real (${err.message}). Alternando para dados simulados.`);
         listaClientes = CLIENTES_MOCK;
         origemDescricao = "Simulação de Contingência (Mock)";

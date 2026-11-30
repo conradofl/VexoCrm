@@ -180,9 +180,9 @@ const LANES_METADATA = [
   },
   {
     key: "demandas_cron",
-    nome: "Vigia GD (Auditor Sob Demanda)",
-    descricao: "Auditoria operacional acionada sob demanda (envios automáticos das 09h00 e 18h00 desativados para economia de tokens).",
-    tag: "Sob Demanda",
+    nome: "Tião (Vigia de Prazos GD)",
+    descricao: "Confere os prazos dos clientes às 09h00 e às 18h00 (dias úteis) e avisa só a equipe, no Slack e no WhatsApp. Nunca escreve para cliente.",
+    tag: "Automação Cron",
     cor: "amber",
   },
   {
