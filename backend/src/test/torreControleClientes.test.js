@@ -11,10 +11,7 @@ import {
   isGdTorreAccessEnabled,
 } from "../domains/superadmin/torreClientesService.js";
 
-describe("Torre de Controle de Clientes Vexo OS · Horário do Contato, Futuro Contato, Campanhas e Chips", () => {
-  it("registra evolução de Horário do Contato e Futuro Contato por cliente e consolida campanhas, fila e limite de chips", async () => {
-    const db = new PGlite();
-    await db.exec(`
+const SCHEMA_TORRE = `
       CREATE TABLE public.heloisa_config (
         chave VARCHAR(100) PRIMARY KEY,
         valor JSONB NOT NULL,
@@ -86,7 +83,12 @@ describe("Torre de Controle de Clientes Vexo OS · Horário do Contato, Futuro C
         message_timestamp TIMESTAMPTZ,
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
-    `);
+`;
+
+describe("Torre de Controle de Clientes Vexo OS · Horário do Contato, Futuro Contato, Campanhas e Chips", () => {
+  it("registra evolução de Horário do Contato e Futuro Contato por cliente e consolida campanhas, fila e limite de chips", async () => {
+    const db = new PGlite();
+    await db.exec(SCHEMA_TORRE);
 
     await db.query(`INSERT INTO public.leads_clients (id, name) VALUES ('tinge-brasil', 'Tinge Brasil')`);
     await db.query(
@@ -196,6 +198,49 @@ describe("Torre de Controle de Clientes Vexo OS · Horário do Contato, Futuro C
     expect(classifyFuturoContatoStatus("2026-11-25T15:00:00Z", refNow)).toBe("atrasado");
     expect(classifyFuturoContatoStatus("2026-11-26T18:00:00Z", refNow)).toBe("hoje");
     expect(classifyFuturoContatoStatus("2026-11-29T18:00:00Z", refNow)).toBe("agendado");
+
+    await db.close();
+  });
+
+  it("não acusa inatividade de quem disparou hoje e terminou as campanhas (bug do '0 dia(s) sem disparar')", async () => {
+    const db = new PGlite();
+    await db.exec(SCHEMA_TORRE);
+    await db.query(`INSERT INTO public.leads_clients (id, name) VALUES ('em-dia', 'Em Dia'), ('parada', 'Parada')`);
+    await db.query(
+      `INSERT INTO public.lead_client_evolution_instances (id, client_id, name, active, is_default, connection_state)
+       VALUES ('chip-em-dia', 'em-dia', 'Chip', true, true, 'open'), ('chip-parada', 'parada', 'Chip', true, true, 'open')`
+    );
+    await db.query(
+      `INSERT INTO public.campaigns (id, client_id, name, status, created_at)
+       VALUES ('camp-em-dia', 'em-dia', 'Concluída hoje', 'done', '2026-11-25T12:00:00Z'),
+              ('camp-parada', 'parada', 'Concluída faz tempo', 'done', '2026-11-18T12:00:00Z')`
+    );
+    await db.query(
+      `INSERT INTO public.campaign_dispatches (id, campaign_id, client_id, status, total_leads, sent_count, failed_count, skipped_count)
+       VALUES ('disp-em-dia', 'camp-em-dia', 'em-dia', 'done', 2, 2, 0, 0),
+              ('disp-parada', 'camp-parada', 'parada', 'done', 1, 1, 0, 0)`
+    );
+    await db.query(
+      `INSERT INTO public.campaign_dispatch_runs (dispatch_id, phone, status, sent_at)
+       VALUES ('disp-em-dia', '5534990000001', 'sent', '2026-11-26T12:00:00Z'),
+              ('disp-em-dia', '5534990000002', 'sent', '2026-11-26T12:05:00Z'),
+              ('disp-parada', '5534990000003', 'sent', '2026-11-20T12:00:00Z')`
+    );
+
+    const overview = await buildTorreClientesOverview(db, { now: new Date("2026-11-26T15:30:00Z") });
+    const emDia = overview.clientes.find((c) => c.id === "em-dia");
+    const parada = overview.clientes.find((c) => c.id === "parada");
+
+    expect(emDia.disparos.diasSemDisparo).toBe(0);
+    expect(emDia.campanhas.ativas).toBe(0);
+    expect(emDia.campanhas.filaRestante).toBe(0);
+    expect(emDia.alertas.some((a) => /sem disparar/.test(a))).toBe(false);
+    expect(overview.quadroAlertas.some((a) => a.id === "al-inativo-em-dia")).toBe(false);
+
+    // A regra de verdade continua valendo: 3 dias ou mais sem disparo ainda alerta.
+    expect(parada.disparos.diasSemDisparo).toBe(6);
+    expect(overview.quadroAlertas.some((a) => a.id === "al-inativo-parada")).toBe(true);
+    expect(overview.resumoGlobal.empresasInativasTotal).toBe(1);
 
     await db.close();
   });
