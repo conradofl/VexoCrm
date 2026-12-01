@@ -986,7 +986,9 @@ export async function buildTorreClientesOverview(pool, { now = new Date() } = {}
       });
     }
 
-    if (diasSemDisparo === null || diasSemDisparo >= 3 || (activeCampaignsCount === 0 && clientTotalQueueRemaining === 0)) {
+    // Inatividade é só tempo sem disparar. "Sem campanha ativa e fila zerada" sozinho acusava "0 dia(s) sem disparar"
+    // para quem tinha acabado de concluir a campanha no mesmo dia.
+    if (diasSemDisparo === null || diasSemDisparo >= 3) {
       if (semaforo !== "critico") semaforo = "atencao";
       const textoInatividade =
         diasSemDisparo === null
