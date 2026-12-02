@@ -493,7 +493,7 @@ describe("rotas da lista de leads (base de 25.000)", () => {
       const texto = await res.text();
       const linhas = texto.replace(/^﻿/, "").trim().split("\n");
       expect(linhas.length - 1).toBe(BASE);
-      expect(linhas[0]).toContain('"Nome","Telefone"');
+      expect(linhas[0]).toContain("Nome;Telefone;");
     }, SLOW);
 
     it("export respeita o filtro da tela (tag + aba) e o escopo do operador", async () => {

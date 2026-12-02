@@ -31,6 +31,8 @@ function getRouteHandler(deps, path, method = "get") {
   return handler;
 }
 
+const MOTIVO_LONGO = 'Falha ao enviar: número 5534999990003 rejeitado pela Evolution depois de 3 tentativas no chip "Comercial Almeida Advogados" (ERR_INVALID_JID)';
+
 describe("GET /api/campaigns/:campaignId/recipients", () => {
   const campaignId = "camp-uuid-1";
   const clientId = "tenant-alpha";
@@ -105,7 +107,8 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
         phone: "5534999990003",
         status: "failed",
         sent_at: null,
-        error_message: "ERR_INVALID_JID",
+        // Motivo longo de verdade (02/12/2026): a planilha cortava em 80 caracteres ("pulado por de...").
+        error_message: MOTIVO_LONGO,
       },
     ];
 
@@ -217,7 +220,7 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
 
     const r3 = res.body.recipients.find((r) => r.leadId === "lead-3");
     expect(r3.status).toBe("failed");
-    expect(r3.failureReason).toBeTruthy();
+    expect(r3.failureReason).toBe(MOTIVO_LONGO);
 
     expect(pool.query).toHaveBeenCalledWith(
       expect.stringContaining("interval '14 days'"),
@@ -292,9 +295,11 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
     expect(res.headers["Content-Type"]).toBe("text/csv; charset=utf-8");
     expect(res.headers["Content-Disposition"]).toContain("destinatarios-Bia_do_Spazio.csv");
 
-    const lines = res.body.split("\n");
-    expect(lines[0]).toBe("Nome,Telefone,Status,Data de Envio,Respondeu,Data da Resposta,Última Mensagem,Motivo Falha,Lote");
-    expect(lines[1]).toContain("João Silva,5534999990001,Enviado");
+    // Planilha pt-BR (02/12/2026): BOM, ponto e vírgula e \r\n.
+    expect(res.body.startsWith("\uFEFF")).toBe(true);
+    const lines = res.body.replace(/^\uFEFF/, "").split("\r\n");
+    expect(lines[0]).toBe("Nome;Telefone;Status;Data de Envio;Respondeu;Data da Resposta;Última Mensagem;Motivo Falha;Lote");
+    expect(lines[1]).toContain("João Silva;5534999990001;Enviado");
     expect(lines[1]).toContain("Sim");
     expect(lines[1]).toContain("Com certeza, me liga!");
     expect(lines[1]).toContain("Lote 1");

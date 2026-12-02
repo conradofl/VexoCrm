@@ -11,6 +11,10 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ getIdToken: getIdTokenMock }),
 }));
 
+// Exportação vira .xlsx (02/12/2026): o teste confere o que vai para a planilha, sem gravar arquivo.
+const baixarXlsxMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/planilha", async (orig) => ({ ...(await orig<typeof import("@/lib/planilha")>()), baixarXlsx: baixarXlsxMock }));
+
 vi.mock("@/components/ui/use-toast", () => ({
   toast: vi.fn(),
 }));
@@ -243,7 +247,11 @@ describe("BLOCO 2 — Relatório & Auditoria Universal por Campanha", () => {
 
     fireEvent.click(exportBtn);
 
-    expect(createObjectURLMock).toHaveBeenCalled();
+    expect(baixarXlsxMock).toHaveBeenCalled();
+    const [nome, cabecalho, linhas] = baixarXlsxMock.mock.calls.at(-1)!;
+    expect(String(nome)).toMatch(/^auditoria-campanha-/);
+    expect(cabecalho).toEqual(["Nome", "Telefone", "Status", "Lote", "Data de Envio", "Data de Resposta", "Preview da Mensagem", "Motivo da Falha"]);
+    expect(linhas.length).toBeGreaterThan(0);
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
         title: "Relatório exportado!",
@@ -334,10 +342,10 @@ describe("BLOCO 2 — Relatório & Auditoria Universal por Campanha", () => {
     // Exportar selecionados
     const exportSelectedBtn = screen.getByTestId("export-selected-campaign-recipients");
     fireEvent.click(exportSelectedBtn);
-    expect(createObjectURLMock).toHaveBeenCalled();
+    expect(baixarXlsxMock.mock.calls.at(-1)![2]).toHaveLength(4);
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
-        description: "4 registros exportados em CSV com sucesso.",
+        description: "4 registros exportados em planilha (.xlsx).",
       })
     );
 

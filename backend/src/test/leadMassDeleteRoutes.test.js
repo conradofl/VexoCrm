@@ -223,9 +223,9 @@ describe("POST /api/leads/mass-delete/export", () => {
     expect(res.headers.get("x-exported-count")).toBe("10");
     const csv = await res.text();
     expect(csv.trim().split("\n")).toHaveLength(11);
-    for (const l of repo.store.leads.filter((x) => x.client_id === "A" && x.id.startsWith("A-l"))) expect(csv).toContain(`"${l.id}"`);
-    expect(csv).not.toContain('"A-m0"'); // multi-importação
-    expect(csv).not.toContain('"A-g0"'); // com mensagem
+    for (const l of repo.store.leads.filter((x) => x.client_id === "A" && x.id.startsWith("A-l"))) expect(csv).toContain(`;${l.id}\r\n`);
+    expect(csv).not.toContain(';A-m0\r\n'); // multi-importação
+    expect(csv).not.toContain(';A-g0\r\n'); // com mensagem
     expect(csv).not.toContain("B-l"); // outro cliente
     expect(repo.store.leads).toHaveLength(21); // exportar não apaga
   });

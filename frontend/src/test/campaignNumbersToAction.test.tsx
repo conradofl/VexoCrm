@@ -227,7 +227,7 @@ describe("BLOCO 1 — Números que viram ação (NumberStat e Diálogo)", () => 
 
     expect(screen.getByText(/Destinatários da Campanha/)).toBeTruthy();
     expect(screen.getByText(/Bia do Spazio/)).toBeTruthy();
-    expect(screen.getByText("Exportar CSV")).toBeTruthy();
+    expect(screen.getByText("Exportar planilha")).toBeTruthy();
 
     // Abas de contagem
     expect(screen.getByText("Todos (117)")).toBeTruthy();

@@ -5,6 +5,7 @@ import type {
   CommercialMetricRow,
   InsightItem,
 } from "@/hooks/useCommercialIntelligence";
+import { baixarXlsx } from "@/lib/planilha";
 
 export type TabId = "performance" | "equipe" | "ia-config";
 export type SortOrder = "asc" | "desc";
@@ -182,26 +183,11 @@ export function exportRows(filename: string, rows: Array<Record<string, unknown>
     }, new Set<string>()),
   );
 
-  const csv = [
-    columns.join(";"),
-    ...rows.map((row) =>
-      columns
-        .map((column) => {
-          const raw = row[column];
-          const value = Array.isArray(raw) ? raw.join(", ") : raw ?? "";
-          return `"${String(value).replace(/"/g, '""')}"`;
-        })
-        .join(";"),
-    ),
-  ].join("\n");
-
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.setAttribute("download", filename);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  const linhas = rows.map((row) =>
+    columns.map((column) => {
+      const raw = row[column];
+      return Array.isArray(raw) ? raw.join(", ") : (raw as string | number | null | undefined) ?? "";
+    }),
+  );
+  baixarXlsx(filename, columns, linhas, "Visão");
 }

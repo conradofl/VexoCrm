@@ -28,6 +28,7 @@ import {
   type MassDeleteReport,
 } from "@/lib/leadMassDelete";
 import { TagMultiSelect } from "@/components/leads/TagMultiSelect";
+import { baixarTextoCsvComoXlsx } from "@/lib/planilha";
 
 interface MassDeleteDialogProps {
   open: boolean;
@@ -35,15 +36,6 @@ interface MassDeleteDialogProps {
   clientId: string;
   /** Tag já escolhida (ex.: atalho vindo de uma planilha). */
   initialTag?: string;
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 export function MassDeleteDialog({ open, onOpenChange, clientId, initialTag }: MassDeleteDialogProps) {
@@ -97,7 +89,7 @@ export function MassDeleteDialog({ open, onOpenChange, clientId, initialTag }: M
     try {
       const { blob, count } = await exporter.mutateAsync({ clientId, criterion, options });
       const tagSuffix = selectedTags.slice(0, 3).join("_").replace(/[^\w-]+/g, "_") || "tags";
-      downloadBlob(blob, `leads-a-apagar-${tagSuffix}.csv`);
+      baixarTextoCsvComoXlsx(await blob.text(), `leads-a-apagar-${tagSuffix}`, "Leads a apagar");
       setExportedCount(count);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível exportar.");

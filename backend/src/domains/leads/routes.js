@@ -116,6 +116,7 @@ import {
   importClosedSalesBatch,
   DEFAULT_FUNNEL_VOCABULARY,
 } from "./funnelService.js";
+import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
 
 /**
  * A CAUSA de um erro, para o corpo das respostas 500 das rotas de lista e de importação do Banco. Sem isso o 500 só diz "falhou" e o erro
@@ -2941,17 +2942,16 @@ export function registerLeadsRoutes(app, deps) {
       return;
     }
     const scope = resolveLeadListScope(req, clientId);
-    const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
     try {
       const customKeyList = await queryCustomKeys(pgDatabasePool, { scope, filters: parsed.filters });
       const baseHeaders = ["Nome", "Telefone", "Estágio", "Temperatura", "Tags", "Última Interação", "Resumo Chat"];
-      const csvHeader = [...baseHeaders, ...customKeyList].map(csvCell).join(",") + "\n";
+      const csvHeader = csvLine([...baseHeaders, ...customKeyList]) + "\r\n";
 
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="leads_export_${clientId}_${Date.now()}.csv"`);
       res.status(200);
-      res.write("\uFEFF" + csvHeader);
+      res.write(CSV_BOM + csvHeader);
 
       let wrote = 0;
       for await (const block of iterateLeadsForExport(pgDatabasePool, { scope, filters: parsed.filters })) {
@@ -2962,15 +2962,15 @@ export function registerLeadsRoutes(app, deps) {
             l.stage || "cold",
             l.temperature || "warm",
             Array.isArray(l.tags) ? l.tags.join("; ") : "",
-            l.last_interaction_at ? new Date(l.last_interaction_at).toLocaleString("pt-BR") : "",
+            formatDataHoraBR(l.last_interaction_at),
             l.raw_chat_summary || "",
           ];
           const campos = (l.dados && typeof l.dados === "object" && l.dados.campos) || {};
           const custom = customKeyList.map((k) => (campos[k] !== undefined && campos[k] !== null ? String(campos[k]) : ""));
-          return [...base, ...custom].map(csvCell).join(",");
+          return csvLine([...base, ...custom]);
         });
         wrote += lines.length;
-        res.write(lines.join("\n") + "\n");
+        res.write(lines.join("\r\n") + "\r\n");
       }
       console.log(`[leads-export] ${wrote} leads exportados (client ${clientId})`);
       res.end();

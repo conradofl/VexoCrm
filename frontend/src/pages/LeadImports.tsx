@@ -127,6 +127,7 @@ import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
 import { DispatchPromptDialog } from "./LeadImports/DispatchPromptDialog";
 import { MagicCreatorModal } from "@/components/campaigns/MagicCreatorModal";
 import { LEAD_INTERVAL_DEFAULT_MAX_SECONDS, LEAD_INTERVAL_DEFAULT_MIN_SECONDS, validateLeadInterval, withLeadIntervalDefaults } from "@/lib/leadInterval";
+import { baixarCsvDoServidorComoXlsx, nomeArquivoSeguro } from "@/lib/planilha";
 
 type SheetTab = "campanha" | "enviadas" | "agendamentos" | "relatorios";
 type CampaignTemplateStrategy = "single" | "ai_variations";
@@ -2212,16 +2213,8 @@ export default function LeadImports({
       const res = await fetch(`${API_BASE_URL}/api/campaigns/dispatches/${disp.id}/failed?format=csv`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) throw new Error(await readApiErrorMessage(res, "Falha ao gerar CSV"));
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.setAttribute("download", `falhas-${disp.name.toLowerCase().replace(/\s+/g, "-")}-${disp.id}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      if (!res.ok) throw new Error(await readApiErrorMessage(res, "Falha ao gerar a planilha"));
+      await baixarCsvDoServidorComoXlsx(res, `falhas-${nomeArquivoSeguro(disp.name)}-${disp.id}`, "Falhas");
     } catch (err) {
       toast({ title: "Erro de download", description: err instanceof Error ? err.message : "Não foi possível obter o CSV de falhas.", variant: "destructive" });
     }

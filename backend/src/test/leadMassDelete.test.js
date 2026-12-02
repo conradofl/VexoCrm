@@ -377,8 +377,8 @@ describe("Exportação: a planilha traz exatamente os leads que seriam apagados"
     const selection = await selectMassDeleteTargets(repo, poolOf(repo), { clientId: "A", criterion: CRIT, options: NONE });
     const csv = buildDeletableCsv(selection.deletable);
 
-    for (const l of limpos) expect(csv, l.id).toContain(`"${l.id}"`);
-    for (const l of [...multi, ...comMsg]) expect(csv, l.id).not.toContain(`"${l.id}"`);
+    for (const l of limpos) expect(csv, l.id).toContain(`;${l.id}\r\n`);
+    for (const l of [...multi, ...comMsg]) expect(csv, l.id).not.toContain(`;${l.id}\r\n`);
     expect(csv.trim().split("\n")).toHaveLength(1 + 10); // cabeçalho + 10
     // e é o mesmo conjunto que a execução apaga
     const antes = new Set(repo.store.leads.map((l) => l.id));
@@ -393,7 +393,7 @@ describe("Exportação: a planilha traz exatamente os leads que seriam apagados"
 
     const csv = buildDeletableCsv(sel.deletable);
 
-    for (const l of multi) expect(csv).toContain(`"${l.id}"`);
+    for (const l of multi) expect(csv).toContain(`;${l.id}\r\n`);
   });
 
   it("protege contra injeção de fórmula em planilha e escapa aspas", () => {

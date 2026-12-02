@@ -47,6 +47,7 @@ import {
   type DeliveryState,
   type LegacyDispatchCampaign,
 } from "@/lib/importAudit";
+import { baixarXlsx, formatDataHoraBR, nomeArquivoSeguro } from "@/lib/planilha";
 
 type RunStatus = "pending" | "claimed" | "sent" | "failed" | "skipped" | "invalid_number";
 
@@ -370,38 +371,23 @@ export function LeadImportAuditReport({
       "Motivo da Falha",
     ];
 
-    const escapeCsv = (str: string | null | undefined) => {
-      if (!str) return "\"\"";
-      const clean = String(str).replace(/"/g, "\"\"");
-      return `"${clean}"`;
-    };
-
+    // .xlsx de verdade (02/12/2026): o CSV com vírgula abria todo na coluna A no Excel em português.
     const rows = recipientsToExport.map((r) => [
-      escapeCsv(r.nome),
-      escapeCsv(r.telefone),
-      escapeCsv(r.replied ? "Respondido" : r.status),
-      escapeCsv(r.dispatchName),
-      escapeCsv(r.sentAt ? new Date(r.sentAt).toLocaleString("pt-BR") : ""),
-      escapeCsv(r.repliedAt ? new Date(r.repliedAt).toLocaleString("pt-BR") : ""),
-      escapeCsv(r.lastInboundText),
-      escapeCsv(r.failureReason),
+      r.nome,
+      r.telefone,
+      r.replied ? "Respondido" : (r.statusLabel || r.status),
+      r.dispatchName,
+      formatDataHoraBR(r.sentAt),
+      formatDataHoraBR(r.repliedAt),
+      r.lastInboundText,
+      r.failureReason,
     ]);
 
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((row) => row.join(","))].join("\r\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    const safeName = campaignName.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `auditoria-campanha-${safeName}-${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    baixarXlsx(`auditoria-campanha-${nomeArquivoSeguro(campaignName)}-${new Date().toISOString().slice(0, 10)}`, headers, rows, "Auditoria");
 
     toast({
       title: "Relatório exportado!",
-      description: `${recipientsToExport.length} registros exportados em CSV com sucesso.`,
+      description: `${recipientsToExport.length} registros exportados em planilha (.xlsx).`,
     });
   };
 
@@ -1119,7 +1105,7 @@ export function LeadImportAuditReport({
                       data-testid="export-campaign-csv"
                     >
                       <Download className="h-3.5 w-3.5 text-indigo-500" />
-                      <span>Exportar CSV</span>
+                      <span>Exportar planilha</span>
                     </Button>
                   </div>
                 </div>

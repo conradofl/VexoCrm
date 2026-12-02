@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/contexts/AuthContext";
 import { API_BASE_URL, readApiErrorMessage } from "@/lib/api";
+import { baixarCsvDoServidorComoXlsx } from "@/lib/planilha";
 
 // Separar a base em lotes para campanha, direto do Banco de Dados (backend: services/leadBatchSeparation.js).
 // Substitui o caminho manual: exportar Excel, tirar fixo e quem não tem WhatsApp, partir em planilhas, importar de novo.
@@ -232,12 +233,7 @@ export function SepararLotesDialog({
         body: JSON.stringify({ clientId, criterion: CRITERIO_LIMPEZA, options: {} }),
       });
       if (!res.ok) throw new Error(await readApiErrorMessage(res, "Não foi possível baixar a lista"));
-      const url = URL.createObjectURL(await res.blob());
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `numeros-que-nao-servem-${clientId}.csv`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      await baixarCsvDoServidorComoXlsx(res, `numeros-que-nao-servem-${clientId}`, "Números");
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Falha ao baixar a lista");
     }

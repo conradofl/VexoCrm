@@ -21,6 +21,7 @@
 
 import { SQL_CANONICAL_PHONE, toCanonicalPhone } from "./canonicalPhone.js";
 import { inutilizaveisSql } from "./leadBatchSeparation.js";
+import { buildCsv, formatDataHoraBR } from "./planilhaPtBr.js";
 
 /** Acima disso o usuário precisa digitar o número para confirmar. */
 export const TYPED_CONFIRMATION_THRESHOLD = 500;
@@ -277,26 +278,16 @@ export async function previewMassDelete(repo, db, { clientId, criterion, options
 /** CSV dos leads que SERIAM apagados (mesma seleção). Protege contra injeção de fórmula em planilha. */
 export function buildDeletableCsv(deletable) {
   const header = ["nome", "telefone", "tags", "estagio", "temperatura", "criado_em", "id"];
-  const cell = (v) => {
-    let s = v === null || v === undefined ? "" : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-    return `"${s.replace(/"/g, '""')}"`;
-  };
-  const lines = deletable.map((l) =>
-    [
-      l.nome,
-      l.telefone || l.phone,
-      normalizeTags(l.tags).join("; "),
-      l.stage,
-      l.temperature,
-      l.created_at instanceof Date ? l.created_at.toISOString() : l.created_at,
-      l.id,
-    ]
-      .map(cell)
-      .join(",")
-  );
-  // BOM: o Excel abre acentuação em UTF-8 corretamente
-  return `﻿${header.map(cell).join(",")}\n${lines.join("\n")}${lines.length ? "\n" : ""}`;
+  const rows = deletable.map((l) => [
+    l.nome,
+    l.telefone || l.phone,
+    normalizeTags(l.tags).join("; "),
+    l.stage,
+    l.temperature,
+    formatDataHoraBR(l.created_at),
+    l.id,
+  ]);
+  return buildCsv(header, rows);
 }
 
 export const MASS_DELETE_ERRORS = {

@@ -318,7 +318,7 @@ describe("Plano de ação — rotas, banco real", () => {
       expect(res.headers.get("content-disposition")).toMatch(/^attachment; filename="plano-esperando-resposta-\d{4}-\d{2}-\d{2}\.csv"$/);
       // BOM em bytes (o Excel precisa dele para ler acento); fetch.text() o removeria ao decodificar.
       expect([...res.buffer.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
-      expect(res.buffer.subarray(3).toString("utf8")).toBe("Nome;Telefone;Chip;Esperando desde\r\nJéssica;5534991110001;Comercial;18/11/2026, 08:00\r\n");
+      expect(res.buffer.subarray(3).toString("utf8")).toBe("Nome;Telefone;Chip;Esperando desde\r\nJéssica;5534991110001;Comercial;18/11/2026 08:00\r\n");
       // a fila inteira, não as cinco da tela
       expect(queueCalls[0][1]).toMatchObject({ clientId: A, oldestLimit: plan.PLAN_EXPORT_WAITING_LIMIT });
       // o registro diz quem e quantas linhas, sem nome nem telefone
