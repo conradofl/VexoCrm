@@ -28,7 +28,7 @@ import { REPEAT_DECISION, REPEAT_PAUSE_MARKER, findLeadsReachedByOtherCampaigns,
 import { createDueDispatchRunner } from "../../campaign/dueDispatchScheduler.js";
 import { describeSendWindowRefusal, evaluateManualSendWindow, evaluateCampaignSendGate, evaluateDirectSendGate } from "../../campaign/sendGate.js";
 import { createCampaignDispatchEngine } from "../../campaign/dispatchEngine.js";
-import { PAUSE_REASON, WINDOW_PAUSE_MARKER, isAutoResumablePause, pauseReasonOf } from "../../services/pauseReason.js";
+import { PAUSE_REASON, TEAM_ACTION_MARKERS, WINDOW_PAUSE_MARKER, isAutoResumablePause, pauseReasonOf, teamActionMessage } from "../../services/pauseReason.js";
 import { registerCampaignAgentRoutes } from "../../campaign/agentDraft.js";
 import { createLeadMessaging, isGroupJid } from "../shared/leadMessaging.js";
 import { buildPhoneLookupVariants } from "../../services/leadImport.js";
@@ -2234,14 +2234,14 @@ export function registerCampaignsRoutes(app, deps) {
       if (pgDatabasePool) {
         await pgDatabasePool.query(
           `UPDATE public.campaign_dispatches
-           SET status = 'cancelled', updated_at = now()
+           SET status = 'cancelled', error_message = $3, updated_at = now()
            WHERE campaign_id = $1 AND client_id = $2 AND status IN ('draft', 'scheduled', 'paused')`,
-          [id, authorizedClientId]
+          [id, authorizedClientId, teamActionMessage("archive")]
         ).catch((err) => console.warn("[campaign-delete] error cancelling batches:", err?.message || err));
       } else {
         await supabase
           .from("campaign_dispatches")
-          .update({ status: "cancelled", updated_at: nowIso })
+          .update({ status: "cancelled", error_message: teamActionMessage("archive"), updated_at: nowIso })
           .eq("campaign_id", id)
           .eq("client_id", authorizedClientId)
           .in("status", ["draft", "scheduled", "paused"]);
@@ -2375,21 +2375,26 @@ export function registerCampaignsRoutes(app, deps) {
         return;
       }
 
-      // Reativa os lotes cancelados para paused
+      // Reativa (pausados) SÓ os lotes que o arquivamento cancelou. Antes voltavam TODOS os cancelados, inclusive os que a
+      // equipe tinha cancelado de propósito ("Cancelar o que falta", "Encerrar"): no Retomar eles enviavam de novo.
+      // Lote arquivado antes do motivo existir (sem texto) volta se foi cancelado no momento do arquivamento.
       if (pgDatabasePool) {
         await pgDatabasePool.query(
           `UPDATE public.campaign_dispatches
-           SET status = 'paused', updated_at = now()
-           WHERE campaign_id = $1 AND client_id = $2 AND status = 'cancelled'`,
-          [id, authorizedClientId]
+           SET status = 'paused', error_message = $4, updated_at = now()
+           WHERE campaign_id = $1 AND client_id = $2 AND status = 'cancelled'
+             AND (error_message LIKE $3 || '%'
+                  OR (error_message IS NULL AND $5::timestamptz IS NOT NULL AND updated_at >= $5::timestamptz - interval '1 minute'))`,
+          [id, authorizedClientId, TEAM_ACTION_MARKERS.archive, teamActionMessage("restore"), campaign.archived_at || null]
         ).catch((err) => console.warn("[campaign-restore] error reactivating batches:", err?.message || err));
       } else {
         await supabase
           .from("campaign_dispatches")
-          .update({ status: "paused", updated_at: nowIso })
+          .update({ status: "paused", error_message: teamActionMessage("restore"), updated_at: nowIso })
           .eq("campaign_id", id)
           .eq("client_id", authorizedClientId)
-          .eq("status", "cancelled");
+          .eq("status", "cancelled")
+          .like("error_message", `${TEAM_ACTION_MARKERS.archive}%`);
       }
 
       res.json({ success: true, restored: true });
@@ -3671,18 +3676,23 @@ export function registerCampaignsRoutes(app, deps) {
       let query;
       let params;
       if (action === "pause") {
+        // Também o lote que JÁ estava pausado pela máquina para voltar sozinho (fora da janela, cota do chip): sem isso ele
+        // seguia com o texto da máquina e parecia pausa automática. Pausa da equipe grava o motivo e nunca volta sozinha.
+        // Outras pausas (freio, chip, decisão de repetição) guardam o texto delas: são a explicação do que fazer.
         query = `
           UPDATE public.campaign_dispatches
-          SET status = 'paused', updated_at = now()
-          WHERE campaign_id = $1 AND client_id = $2 AND status = ANY($3::text[])
+          SET status = 'paused', error_message = $4, updated_at = now()
+          WHERE campaign_id = $1 AND client_id = $2
+            AND (status = ANY($3::text[])
+                 OR (status = 'paused' AND (error_message ILIKE '%' || $5 || '%' OR error_message ILIKE '%' || $6 || '%')))
           RETURNING id, target_count
         `;
-        params = [campaignId, authorizedClientId, PAUSE_TARGET_STATUSES];
+        params = [campaignId, authorizedClientId, PAUSE_TARGET_STATUSES, teamActionMessage("pause"), WINDOW_PAUSE_MARKER, QUOTA_PAUSE_MARKER];
       } else if (action === "resume") {
         if (resumeAt) {
           query = `
             UPDATE public.campaign_dispatches
-            SET status = 'scheduled', scheduled_at = $4, updated_at = now()
+            SET status = 'scheduled', scheduled_at = $4, error_message = NULL, updated_at = now()
             WHERE campaign_id = $1 AND client_id = $2 AND status = ANY($3::text[])
             RETURNING id, target_count
           `;
@@ -3692,6 +3702,7 @@ export function registerCampaignsRoutes(app, deps) {
             UPDATE public.campaign_dispatches
             SET status = 'scheduled',
                 scheduled_at = CASE WHEN scheduled_at IS NULL OR scheduled_at < now() THEN now() ELSE scheduled_at END,
+                error_message = NULL,
                 updated_at = now()
             WHERE campaign_id = $1 AND client_id = $2 AND status = ANY($3::text[])
             RETURNING id, target_count
@@ -3701,11 +3712,11 @@ export function registerCampaignsRoutes(app, deps) {
       } else {
         query = `
           UPDATE public.campaign_dispatches
-          SET status = 'cancelled', updated_at = now()
+          SET status = 'cancelled', error_message = $4, updated_at = now()
           WHERE campaign_id = $1 AND client_id = $2 AND status = ANY($3::text[])
           RETURNING id, target_count
         `;
-        params = [campaignId, authorizedClientId, CANCEL_TARGET_STATUSES];
+        params = [campaignId, authorizedClientId, CANCEL_TARGET_STATUSES, teamActionMessage(action === "end" ? "end" : "cancel")];
       }
 
       const { rows } = await pgDatabasePool.query(query, params);

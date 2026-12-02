@@ -33,3 +33,31 @@ export function pauseReasonOf(dispatch) {
 export function isAutoResumablePause(dispatch) {
   return AUTO_RESUME_PAUSE_REASONS.includes(pauseReasonOf(dispatch));
 }
+
+// ── Motivo de ação da EQUIPE (F1 da reforma do disparo, 02/12/2026) ──
+// Pausar, Cancelar o que falta, Encerrar, Arquivar e Restaurar mudavam o estado do lote sem dizer por quê: a tela
+// mostrava "Pausada" sem motivo, e um lote que já estava pausado "fora da janela" continuava com esse texto depois do
+// Pausar (parecia pausa da máquina). Agora toda ação da equipe grava o motivo com data e hora de Brasília, e Retomar
+// limpa. Os textos NÃO contêm os marcadores de retomada automática (janela, cota): pausa da equipe nunca volta sozinha.
+export const TEAM_ACTION_MARKERS = Object.freeze({
+  pause: "Pausado pela equipe",
+  cancel: "Cancelado pela equipe (Cancelar o que falta)",
+  end: "Encerrado pela equipe",
+  archive: "Cancelado porque a campanha foi arquivada",
+  restore: "Restaurado do arquivo",
+});
+
+const quandoBrasilia = (now) =>
+  new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+    .format(now)
+    .replace(",", "");
+
+/** Texto gravado em campaign_dispatches.error_message quando a equipe age sobre o lote. */
+export function teamActionMessage(action, now = new Date()) {
+  const marker = TEAM_ACTION_MARKERS[action];
+  if (!marker) return null;
+  const quando = quandoBrasilia(now);
+  if (action === "pause") return `${marker} em ${quando}. Clique em Retomar para voltar a enviar.`;
+  if (action === "restore") return `${marker} em ${quando}: pausado até alguém clicar em Retomar.`;
+  return `${marker} em ${quando}.`;
+}
