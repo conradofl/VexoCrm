@@ -162,7 +162,7 @@ import {
 import { syncDailyStalledNotificationsForAllTenants } from "../../services/leadReactivationEngine.js";
 import { isRunInternalNote, markRunSendStarted, markRunSequenceCut, runErrorForDisplay } from "../../services/runSendMarker.js";
 import { comEnvioRegistrado } from "../../services/shutdownSignal.js";
-import { getNextLeadSend, validateLeadInterval } from "../../campaign/leadInterval.js";
+import { getNextLeadSend, resolveLeadInterval, validateLeadInterval } from "../../campaign/leadInterval.js";
 import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
 
 export {
@@ -3382,7 +3382,11 @@ export function registerCampaignsRoutes(app, deps) {
             array_agg(d.status ORDER BY d.created_at ASC) AS statuses,
             (array_agg(d.evolution_instance_id ORDER BY d.created_at DESC))[1] AS evolution_instance_id,
             MIN(d.scheduled_at) FILTER (WHERE d.status IN ('draft','scheduled')) AS next_scheduled_at,
-            MAX(d.updated_at) AS last_updated_at
+            MAX(d.updated_at) AS last_updated_at,
+            -- Intervalo entre envios do lote mais novo e da campanha: a previsão de término conta o ritmo, não só a cota.
+            -- to_jsonb(linha) -> campo: não quebra se a coluna faltar (schema vivo já divergiu das migrations antes).
+            (array_agg(to_jsonb(d) -> 'dispatch_options' ORDER BY d.created_at DESC))[1] AS lote_dispatch_options,
+            (array_agg(to_jsonb(c) -> 'analytics_meta' -> 'dispatchOptions'))[1] AS campanha_dispatch_options
           FROM public.campaign_dispatches d
           JOIN public.campaigns c ON c.id = d.campaign_id
           LEFT JOIN (
@@ -3527,7 +3531,12 @@ export function registerCampaignsRoutes(app, deps) {
           dailyLimit,
           sentToday,
           windowDays: sendWindowConfig.days,
+          windowStart: sendWindowConfig.start,
           windowEnd: sendWindowConfig.end,
+          avgIntervalSeconds: (() => {
+            const faixa = resolveLeadInterval(row.lote_dispatch_options, row.campanha_dispatch_options);
+            return (faixa.minSeconds + faixa.maxSeconds) / 2;
+          })(),
         });
         return {
           campaignId: row.campaign_id,

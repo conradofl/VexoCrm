@@ -1,4 +1,4 @@
-// 02/12/2026: intervalo entre envios sorteado entre mínimo e máximo (padrão 3 a 8 min, mínimo absoluto 2 min).
+// 02/12/2026: intervalo entre envios sorteado entre mínimo e máximo (padrão 3 a 8 min, mínimo absoluto 1 min).
 import { describe, it, expect } from "vitest";
 import { useState } from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
@@ -12,10 +12,10 @@ import {
 } from "@/lib/leadInterval";
 
 describe("regras do intervalo", () => {
-  it("recusa abaixo de 2 min, acima de 60 min e máximo menor que mínimo", () => {
+  it("recusa abaixo de 1 min, acima de 60 min e máximo menor que mínimo", () => {
     expect(validateLeadInterval({ minWaitSeconds: 180, maxWaitSeconds: 480 })).toBeNull();
-    expect(validateLeadInterval({ minWaitSeconds: 120, maxWaitSeconds: 120 })).toBeNull();
-    expect(validateLeadInterval({ minWaitSeconds: 15, maxWaitSeconds: 45 })).toMatch(/2 minutos/);
+    expect(validateLeadInterval({ minWaitSeconds: 60, maxWaitSeconds: 60 })).toBeNull();
+    expect(validateLeadInterval({ minWaitSeconds: 15, maxWaitSeconds: 45 })).toMatch(/1 minuto/);
     expect(validateLeadInterval({ minWaitSeconds: 180, maxWaitSeconds: 3601 })).toMatch(/60 minutos/);
     expect(validateLeadInterval({ minWaitSeconds: 300, maxWaitSeconds: 200 })).toMatch(/maior ou igual/);
     expect(validateLeadInterval({ minWaitSeconds: 300 })).toMatch(/mínimo e o máximo/);
@@ -59,9 +59,9 @@ describe("campos na tela de disparo", () => {
     expect(screen.getByTestId("lead-interval-resumo").textContent).toContain("entre 3 min 30 s e 5 min 24 s");
   });
 
-  it("avisa quando o mínimo fica abaixo de 2 min", () => {
+  it("avisa quando o mínimo fica abaixo de 1 min", () => {
     render(<Harness initial={{ minWaitSeconds: 180, maxWaitSeconds: 480 }} />);
-    fireEvent.change(screen.getByTestId("lead-interval-minimo-min"), { target: { value: "1" } });
-    expect(screen.getByTestId("lead-interval-erro").textContent).toMatch(/2 minutos/);
+    fireEvent.change(screen.getByTestId("lead-interval-minimo-min"), { target: { value: "0" } });
+    expect(screen.getByTestId("lead-interval-erro").textContent).toMatch(/1 minuto/);
   });
 });

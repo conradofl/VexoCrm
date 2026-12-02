@@ -73,7 +73,7 @@ export function LeadIntervalFields({ dispatchOptions, setDispatchOptions }: Prop
     <div className="space-y-1.5 pt-1" data-testid="lead-interval-fields">
       <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground flex items-center gap-1">
         Intervalo entre envios
-        <InfoTip text="Cada contato espera um tempo sorteado entre o mínimo e o máximo, com segundos quebrados, para o envio não ficar com ritmo de robô. Mínimo permitido: 2 minutos." />
+        <InfoTip text="Cada contato espera um tempo sorteado entre o mínimo e o máximo, com segundos quebrados, para o envio não ficar com ritmo de robô. Mínimo permitido: 1 minuto." />
       </p>
       <div className="flex flex-wrap items-end gap-4">
         <MinSecInput label="Mínimo" total={min} onChange={set("minWaitSeconds")} testId="lead-interval-minimo" />
