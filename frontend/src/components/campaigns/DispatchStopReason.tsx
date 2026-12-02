@@ -12,7 +12,11 @@ export function describeDispatchStop(status: string | null | undefined, errorMes
   const msg = (errorMessage || "").trim();
   if (status === "running") return null;
   if (status === "failed") return msg || "O lote falhou e o motor não registrou o motivo.";
-  if (status === "paused" || status === "interrupted" || status === "scheduled" || status === "draft") return msg || null;
+  // Pausa sem motivo gravado: só pausa antiga (antes de 02/12/2026 o botão Pausar não gravava o motivo).
+  if (status === "paused") return msg || "Pausado sem motivo registrado (pausa antiga). Clique em Retomar para voltar a enviar.";
+  if (status === "interrupted" || status === "scheduled" || status === "draft") return msg || null;
+  // Cancelado pela equipe (Cancelar o que falta, Encerrar, Arquivar): diz quem e quando.
+  if (status === "cancelled") return msg || null;
   // done com aviso (ex.: "Chip configurado não encontrado. Enviando por X.") não é parada: não aparece como motivo.
   return null;
 }

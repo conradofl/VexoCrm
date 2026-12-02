@@ -304,6 +304,15 @@ async function mundo({ continuar = continueCampaignLeadFromReply } = {}) {
       return rows[0]?.d?.campaign_progress?.[camp.id] || null;
     },
     estadoCampanha: async () => (await db.query("SELECT status FROM campaigns WHERE id = $1", [camp.id])).rows[0].status,
+    arquivar: () => chamar("DELETE", "/api/campaigns/:id", { params: { id: camp.id } }),
+    restaurar: () => chamar("POST", "/api/campaigns/:id/restore", { params: { id: camp.id } }),
+    lotes: async () => (await db.query("SELECT id, name, status, error_message FROM campaign_dispatches WHERE campaign_id = $1 ORDER BY created_at", [camp.id])).rows,
+    novoLote: async (status, errorMessage = null, name = "Lote extra") =>
+      (await db.query(
+        `INSERT INTO campaign_dispatches (campaign_id, client_id, name, steps, status, "offset", target_count, evolution_instance_id, error_message, scheduled_at)
+         VALUES ($1, $2, $3, $4::jsonb, $5, 29, 29, $6, $7, now() - interval '1 minute') RETURNING *`,
+        [camp.id, T, name, JSON.stringify(PASSOS), status, CHIP_ID, errorMessage]
+      )).rows[0],
   };
   return w;
 }
@@ -454,6 +463,66 @@ describe("etapa segurada pela cota do chip não depende do lead escrever de novo
       getSettings: async () => ({ send_window_enabled: false }), env: {},
     });
     expect(r.envios).toBe(1);
+    await esperarEtapa2(w);
+  }, SLOW);
+});
+
+// F1 da reforma do disparo (02/12/2026): toda ação da equipe grava o motivo no lote (quem e quando), Retomar limpa, pausa
+// da equipe nunca volta sozinha, e Restaurar só reativa o que o arquivamento cancelou.
+describe("motivo da pausa: a tela sempre diz por que o lote parou", () => {
+  it("[OBRIGATÓRIO] Pausar grava 'Pausado pela equipe' também no lote que estava pausado pela janela; Retomar limpa", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const janela = await w.novoLote("paused", "Pausado — fora da janela de envio. Retoma às 08:00.", "Lote janela");
+    expect((await w.acao("pause")).status).toBe(200);
+    const pausado = (await w.lotes()).find((l) => l.id === janela.id);
+    expect(pausado.status).toBe("paused");
+    expect(pausado.error_message).toMatch(/^Pausado pela equipe em \d{2}\/\d{2} \d{2}:\d{2}\./);
+    expect(pausado.error_message).not.toContain("fora da janela"); // não volta sozinho pelo agendador
+
+    expect((await w.acao("resume")).status).toBe(200);
+    const retomado = (await w.lotes()).find((l) => l.id === janela.id);
+    expect(retomado.status).toBe("scheduled");
+    expect(retomado.error_message).toBeNull();
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] pausa de máquina com explicação (chip desconectado) mantém o texto dela ao Pausar", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const chip = await w.novoLote("paused", "Pausado — chip desconectado (Atendimento). Reconecte o chip em Conexões para retomar.");
+    expect((await w.acao("pause")).status).toBe(200);
+    expect((await w.lotes()).find((l) => l.id === chip.id).error_message).toContain("chip desconectado");
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] Cancelar o que falta e Encerrar dizem quem e quando", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const a = await w.novoLote("scheduled", null, "Lote A");
+    expect((await w.acao("cancel")).status).toBe(200);
+    expect((await w.lotes()).find((l) => l.id === a.id).error_message).toMatch(/^Cancelado pela equipe \(Cancelar o que falta\) em /);
+    const b = await w.novoLote("scheduled", null, "Lote B");
+    expect((await w.acao("end")).status).toBe(200);
+    expect((await w.lotes()).find((l) => l.id === b.id).error_message).toMatch(/^Encerrado pela equipe em /);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] Restaurar do arquivo reativa só o que o arquivamento cancelou, não o que a equipe cancelou antes", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const cancelado = await w.novoLote("scheduled", null, "Cancelado de propósito");
+    expect((await w.acao("cancel")).status).toBe(200);
+    const pendente = await w.novoLote("scheduled", null, "Pendente na hora de arquivar");
+    expect((await w.arquivar()).status).toBe(200);
+    expect((await w.lotes()).find((l) => l.id === pendente.id)).toMatchObject({ status: "cancelled" });
+    expect((await w.lotes()).find((l) => l.id === pendente.id).error_message).toMatch(/^Cancelado porque a campanha foi arquivada/);
+
+    expect((await w.restaurar()).status).toBe(200);
+    const lotes = await w.lotes();
+    expect(lotes.find((l) => l.id === pendente.id)).toMatchObject({ status: "paused" });
+    expect(lotes.find((l) => l.id === pendente.id).error_message).toMatch(/^Restaurado do arquivo em .*Retomar/);
+    expect(lotes.find((l) => l.id === cancelado.id).status).toBe("cancelled"); // não ressuscita
+
+    // E o fluxo continua: quem recebeu a abertura e responde depois de restaurar recebe a etapa 2.
+    expect(await w.responder("Sim")).toMatchObject({ status: "campaign_step_dispatched" });
     await esperarEtapa2(w);
   }, SLOW);
 });

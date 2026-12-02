@@ -99,7 +99,16 @@ describe("describeDispatchStop / describePendingRecipient", () => {
     expect(describeDispatchStop("failed", null)).toBe("O lote falhou e o motor não registrou o motivo.");
     expect(describeDispatchStop("running", "qualquer")).toBeNull();
     expect(describeDispatchStop("done", "Chip configurado não encontrado. Enviando por X.")).toBeNull();
-    expect(describeDispatchStop("paused", "")).toBeNull();
+    // Pausa sem motivo (antes de 02/12/2026 o Pausar não gravava) não fica muda.
+    expect(describeDispatchStop("paused", "")).toContain("Pausado sem motivo registrado");
+  });
+
+  it("ação da equipe aparece com quem e quando (Pausar, Cancelar o que falta, Encerrar, Arquivar)", () => {
+    const pausa = "Pausado pela equipe em 02/12 15:00. Clique em Retomar para voltar a enviar.";
+    expect(describeDispatchStop("paused", pausa)).toBe(pausa);
+    expect(describePendingRecipient("paused", pausa)).toBe("Pausado pela equipe em 02/12 15:00");
+    expect(describeDispatchStop("cancelled", "Encerrado pela equipe em 02/12 15:00.")).toBe("Encerrado pela equipe em 02/12 15:00.");
+    expect(describeDispatchStop("cancelled", null)).toBeNull();
   });
 
   it("linha do não processado: primeira frase do motivo, 'na fila' quando roda, e o texto antigo só sem motivo", () => {
