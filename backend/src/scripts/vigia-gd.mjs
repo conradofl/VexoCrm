@@ -225,6 +225,131 @@ export function classificarCliente(cliente, agora = new Date()) {
   };
 }
 
+// ── Vencimento de contrato (regra do Caio, 01/12/2026) ──────────────────────
+// Contratos trimestrais, semestrais e anuais: aviso 20 dias antes do vencimento,
+// lembrete aos 10 e aos 3 dias. O contrato renova em ciclos a partir de
+// contrato_inicio. Mensal não gera aviso. Cliente ATIVO sem data ou sem tipo vira
+// pendência para a equipe preencher. Os avisos saem só no check-in das 09h; na
+// segunda, também cobrem os marcos que caíram no sábado e no domingo.
+export const MESES_POR_PERIODO = { trimestral: 3, semestral: 6, anual: 12 };
+export const MARCOS_CONTRATO = [20, 10, 3];
+const PERIODOS_VALIDOS = new Set(["mensal", "trimestral", "semestral", "anual"]);
+const ESTADOS_SEM_CONTRATO = new Set(["ENCERRADO"]);
+
+function diaEmSaoPaulo(data) {
+  // "YYYY-MM-DD" do dia corrente no fuso da GD.
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Sao_Paulo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(data));
+}
+
+function diaUtc(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ""));
+  if (!m) return null;
+  const d = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d) ? null : d;
+}
+
+function somarMeses(diaMs, meses) {
+  const d = new Date(diaMs);
+  const ano = d.getUTCFullYear();
+  const mes = d.getUTCMonth() + meses;
+  const dia = d.getUTCDate();
+  const ultimoDia = new Date(Date.UTC(ano, mes + 1, 0)).getUTCDate();
+  return Date.UTC(ano, mes, Math.min(dia, ultimoDia));
+}
+
+function formatarDia(diaMs) {
+  const d = new Date(diaMs);
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}/${d.getUTCFullYear()}`;
+}
+
+/**
+ * Próximo vencimento (fim do ciclo corrente) a partir do início e do período.
+ * Devolve null quando não há como calcular.
+ */
+export function calcularVencimentoContrato({ inicio, periodo, agora = new Date() }) {
+  const meses = MESES_POR_PERIODO[periodo];
+  const inicioMs = diaUtc(inicio);
+  const hojeMs = diaUtc(diaEmSaoPaulo(agora));
+  if (!meses || inicioMs == null || hojeMs == null) return null;
+  let ciclos = 1;
+  let venc = somarMeses(inicioMs, meses);
+  while (venc < hojeMs && ciclos < 1000) {
+    ciclos += 1;
+    venc = somarMeses(inicioMs, meses * ciclos);
+  }
+  const diasRestantes = Math.round((venc - hojeMs) / 86400000);
+  return { vencimento: formatarDia(venc), vencimentoIso: new Date(venc).toISOString().slice(0, 10), diasRestantes };
+}
+
+/**
+ * Classifica os contratos da carteira: avisos do dia e pendências de cadastro.
+ */
+export function avaliarContratos(clientes = [], agora = new Date()) {
+  const hojeMs = diaUtc(diaEmSaoPaulo(agora));
+  const diaSemana = new Date(hojeMs).getUTCDay(); // 1 = segunda
+  const avisos = [];
+  const pendencias = [];
+
+  for (const cliente of clientes) {
+    if (ESTADOS_SEM_CONTRATO.has(cliente.estado_atual)) continue;
+    const periodo = cliente.contrato_periodo ? String(cliente.contrato_periodo).toLowerCase() : null;
+    const temInicio = diaUtc(cliente.contrato_inicio) != null;
+    const periodoValido = periodo && PERIODOS_VALIDOS.has(periodo);
+
+    if (!temInicio || !periodoValido) {
+      // Só cobra cadastro de quem já está em regime (contrato assinado e rodando).
+      if (cliente.estado_atual === "ATIVO") {
+        const falta = [!temInicio ? "data de início" : null, !periodoValido ? "tipo" : null].filter(Boolean);
+        pendencias.push({ nome_empresa: cliente.nome_empresa, falta });
+      }
+      continue;
+    }
+    if (!MESES_POR_PERIODO[periodo]) continue; // mensal: sem aviso
+
+    const calc = calcularVencimentoContrato({ inicio: cliente.contrato_inicio, periodo, agora });
+    if (!calc) continue;
+    const marco = MARCOS_CONTRATO.find((m) => calc.diasRestantes === m
+      || (diaSemana === 1 && calc.diasRestantes < m && calc.diasRestantes >= m - 2));
+    if (marco == null) continue;
+    avisos.push({
+      nome_empresa: cliente.nome_empresa,
+      periodo,
+      marco,
+      dias_restantes: calc.diasRestantes,
+      vencimento: calc.vencimento,
+    });
+  }
+
+  avisos.sort((a, b) => a.dias_restantes - b.dias_restantes);
+  return { avisos, pendencias };
+}
+
+/**
+ * Texto fixo do bloco de contratos (anexado ao briefing, não passa pela IA).
+ * Só no check-in da manhã; vazio quando não há nada a dizer.
+ */
+export function gerarBlocoContratos(contratos, periodo) {
+  if (periodo !== "checkin" || !contratos) return "";
+  const { avisos = [], pendencias = [] } = contratos;
+  if (avisos.length === 0 && pendencias.length === 0) return "";
+  const linhas = ["", "📄 *Contratos*"];
+  for (const a of avisos) {
+    const icone = a.dias_restantes <= 3 ? "🚨" : a.dias_restantes <= 10 ? "⚠️" : "🔔";
+    linhas.push(`${icone} *${a.nome_empresa}*: contrato ${a.periodo} vence em ${a.vencimento} (faltam ${a.dias_restantes} dias)`);
+  }
+  if (pendencias.length > 0) {
+    linhas.push(`📝 Sem data ou tipo de contrato (${pendencias.length}): ${pendencias.map((p) => p.nome_empresa).join(", ")}`);
+  }
+  return linhas.join("\n");
+}
+
 /**
  * Calcula os totais do resumo operacional.
  */
@@ -262,7 +387,8 @@ export function gerarRelatorioVigia(clientes = [], agora = new Date()) {
   }));
 
   const resumo = calcularResumo(classificados);
-  return { classificados, resumo, agora };
+  const contratos = avaliarContratos(clientes, agora);
+  return { classificados, resumo, contratos, agora };
 }
 
 /**
@@ -723,12 +849,15 @@ export async function executarCicloVigia({
   const periodoEfetivo = periodo || determinarPeriodo([], agora);
   const relatorio = gerarRelatorioVigia(listaClientes, agora);
 
-  const briefingTexto = await gerarBriefingGoClaw({
+  const briefingBase = await gerarBriefingGoClaw({
     relatorio,
     periodo: periodoEfetivo,
     goclawUrl,
     goclawToken,
   });
+
+  const blocoContratos = gerarBlocoContratos(relatorio.contratos, periodoEfetivo);
+  const briefingTexto = blocoContratos ? `${briefingBase}${blocoContratos}` : briefingBase;
 
   const resultadoDespacho = await despacharVigia({
     briefingTexto,

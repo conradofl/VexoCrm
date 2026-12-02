@@ -34,6 +34,11 @@ const MIGRATION_TRILHA = readFileSync(
   "utf8"
 );
 
+const MIGRATION_CONTRATO = readFileSync(
+  resolve("supabase/migrations/20261202120000_gd_clientes_contrato_vencimento.sql"),
+  "utf8"
+);
+
 const TOKEN_TESTE = "goclaw-secret-token-teste-12345";
 
 let db;
@@ -68,6 +73,7 @@ beforeAll(async () => {
   await db.exec(MIGRATION);
   await db.exec(MIGRATION_CAMPOS);
   await db.exec(MIGRATION_TRILHA);
+  await db.exec(MIGRATION_CONTRATO);
 
   // Inserção de dados de teste: clientes da GD e cliente de outro tenant
   await db.exec(`
@@ -79,6 +85,8 @@ beforeAll(async () => {
 
     SELECT public.gd_registrar_evento('11111111-1111-1111-1111-111111111111', 'PROPOSTA_ENVIADA', '2026-11-01T10:00:00Z', false, 'fluxo', 'sistema', 'seed-1', 'Inicial');
     SELECT public.gd_registrar_evento('22222222-2222-2222-2222-222222222222', 'BRIEFING_AGENDADO', '2026-11-02T14:30:00Z', false, 'fluxo', 'sistema', 'seed-2', 'Inicial');
+    UPDATE public.gd_clientes SET contrato_inicio = '2026-09-15', contrato_periodo = 'trimestral'
+     WHERE id = '11111111-1111-1111-1111-111111111111';
   `);
 
   const app = express();
@@ -208,6 +216,8 @@ describe("endpoint: GET /api/gd/clientes/vigia", () => {
       prazo_contagem: "horas_corridas",
       rotulo_interno: "Briefing agendado",
       acao_do_cliente: false,
+      contrato_inicio: null,
+      contrato_periodo: null,
     });
 
     const clienteAlfa = res.json.clientes.find((c) => c.nome_empresa === "Empresa Alfa");
@@ -222,6 +232,8 @@ describe("endpoint: GET /api/gd/clientes/vigia", () => {
       prazo_contagem: "horas_corridas",
       rotulo_interno: "Proposta enviada",
       acao_do_cliente: false,
+      contrato_inicio: "2026-09-15",
+      contrato_periodo: "trimestral",
     });
   });
 

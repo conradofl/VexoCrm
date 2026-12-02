@@ -460,7 +460,8 @@ export function registerGdClientesRoutes(app, {
     try {
       const { rows } = await pool().query(
         `SELECT c.id, c.nome AS nome_empresa, c.estado_atual, e.fase, e.ordem, c.estado_desde AS entrou_em,
-                e.prazo_horas, e.prazo_contagem, e.rotulo_interno, e.acao_do_cliente
+                e.prazo_horas, e.prazo_contagem, e.rotulo_interno, e.acao_do_cliente,
+                to_char(c.contrato_inicio, 'YYYY-MM-DD') AS contrato_inicio, c.contrato_periodo
            FROM public.gd_clientes c
            LEFT JOIN public.gd_estados e ON e.codigo = c.estado_atual
           WHERE c.dono_client_id = $1
@@ -479,6 +480,8 @@ export function registerGdClientesRoutes(app, {
           prazo_contagem: r.prazo_contagem || null,
           rotulo_interno: r.rotulo_interno || null,
           acao_do_cliente: Boolean(r.acao_do_cliente),
+          contrato_inicio: r.contrato_inicio || null,
+          contrato_periodo: r.contrato_periodo || null,
         })),
       });
     } catch (err) {
