@@ -93,7 +93,8 @@ describe("Campanhas: Soft-Delete (Lixeira 15 dias) e Restauração", () => {
     expect(dispatchesQuery).toBeDefined();
     expect(dispatchesQuery.sql).toContain("UPDATE public.campaign_dispatches");
     expect(dispatchesQuery.sql).toContain("SET status = 'cancelled'");
-    expect(dispatchesQuery.params).toEqual(["camp-123", "tenant-1"]);
+    expect(dispatchesQuery.params.slice(0, 2)).toEqual(["camp-123", "tenant-1"]);
+    expect(dispatchesQuery.params[2]).toMatch(/^Cancelado porque a campanha foi arquivada em /); // motivo na tela (F1, 02/12/2026)
   });
 
   it("DELETE /api/campaigns/:id não falha se status 'archived' for rejeitado pela constraint de status, caindo para 'cancelled' com archived_at", async () => {
@@ -254,7 +255,8 @@ describe("Campanhas: Soft-Delete (Lixeira 15 dias) e Restauração", () => {
     expect(dispatchesQuery).toBeDefined();
     expect(dispatchesQuery.sql).toContain("SET status = 'paused'");
     expect(dispatchesQuery.sql).toContain("status = 'cancelled'");
-    expect(dispatchesQuery.params).toEqual(["camp-restore-1", "tenant-1"]);
+    expect(dispatchesQuery.params.slice(0, 3)).toEqual(["camp-restore-1", "tenant-1", "Cancelado porque a campanha foi arquivada"]);
+    expect(dispatchesQuery.sql).toContain("error_message LIKE $3"); // só o que o arquivamento cancelou (F1, 02/12/2026)
   });
 
   it("POST /api/campaigns/:id/restore recusa restaurar campanha arquivada há mais de 15 dias", async () => {
