@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateReplyContinuation,
   isAutomatedInbound,
+  isCampaignEnded,
   isCampaignStopped,
   isLotStopped,
   isReplyTooOld,
@@ -28,6 +29,11 @@ describe("estado de campanha e lote", () => {
     expect(isLotStopped("cancelled")).toBe(true);
     expect(isLotStopped("done")).toBe(false);
     expect(isLotStopped("scheduled")).toBe(false);
+  });
+
+  it("encerrada (cancelled/archived) é diferente de pausada: só encerrada barra a etapa depois da resposta", () => {
+    for (const s of ["cancelled", "CANCELLED", "cancelada", "archived", "arquivada"]) expect(isCampaignEnded(s)).toBe(true);
+    for (const s of ["paused", "pausada", "active", "draft", "failed", null, undefined]) expect(isCampaignEnded(s)).toBe(false);
   });
 
   it("fila só inicia lead novo sem lotes ou com lote vivo", () => {
@@ -103,7 +109,7 @@ describe("evaluateReplyContinuation", () => {
     expect(evaluateReplyContinuation({ ...base, lot: null, lotChipExists: null })).toEqual({ allowed: true });
   });
 
-  it("caso HS Consórcios 02/12: barra (lote pausado já basta)", () => {
+  it("caso HS Consórcios 02/12: barra (chip apagado, 26 dias e robô; lote pausado sozinho não barra mais)", () => {
     const hs = {
       campaign: { status: "active" },
       lot: { status: "paused", evolution_instance_id: "5e6eb8d0" },
@@ -113,12 +119,28 @@ describe("evaluateReplyContinuation", () => {
       nowMs: NOW,
     };
     expect(evaluateReplyContinuation(hs).allowed).toBe(false);
-    expect(evaluateReplyContinuation(hs).reason).toBe("lot_stopped");
+    expect(evaluateReplyContinuation(hs).reason).toBe("lot_chip_missing");
+    expect(evaluateReplyContinuation({ ...hs, lotChipExists: true }).reason).toBe("reply_too_old");
+    expect(evaluateReplyContinuation({ ...hs, lotChipExists: true, progress: { updatedAt: dias(0.01) } }).reason).toBe("automated_inbound");
+  });
+
+  it("caso Advocacia Almeida 02/12: campanha pausada para editar, lote cancelado, 'Sim' 1h20 depois LIBERA a etapa", () => {
+    const rose = {
+      campaign: { status: "paused" },
+      lot: { status: "cancelled", evolution_instance_id: "chip-almeida" },
+      lotChipExists: true,
+      progress: { status: "aguardando_usuario", nextStepIndex: 1, updatedAt: new Date(NOW - 79 * 60000).toISOString() },
+      inbound: { messageType: "conversation", text: "Sim." },
+      nowMs: NOW,
+    };
+    expect(evaluateReplyContinuation(rose)).toEqual({ allowed: true });
+    expect(evaluateReplyContinuation({ ...rose, lot: { ...rose.lot, status: "paused" } })).toEqual({ allowed: true });
+    expect(evaluateReplyContinuation({ ...rose, campaign: { status: "cancelled" } }).reason).toBe("campaign_ended");
   });
 
   it("cada trava sozinha barra", () => {
-    expect(evaluateReplyContinuation({ ...base, campaign: { status: "paused" } }).reason).toBe("campaign_stopped");
-    expect(evaluateReplyContinuation({ ...base, lot: { ...base.lot, status: "cancelled" } }).reason).toBe("lot_stopped");
+    expect(evaluateReplyContinuation({ ...base, campaign: { status: "cancelled" } }).reason).toBe("campaign_ended");
+    expect(evaluateReplyContinuation({ ...base, campaign: { status: "archived" } }).reason).toBe("campaign_ended");
     expect(evaluateReplyContinuation({ ...base, lotChipExists: false }).reason).toBe("lot_chip_missing");
     expect(evaluateReplyContinuation({ ...base, progress: { updatedAt: dias(26) } }).reason).toBe("reply_too_old");
     expect(evaluateReplyContinuation({ ...base, inbound: { text: HS } }).reason).toBe("automated_inbound");

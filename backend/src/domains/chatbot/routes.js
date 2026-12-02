@@ -3290,6 +3290,13 @@ export function registerChatbotRoutes(app, deps) {
       const e = entradaDaCampanha;
       entradaDaCampanha = null;
       if (!e) return;
+      // Etapa segurada pela cota do chip (continueCampaignLeadFromReply devolve held/chip_quota_exhausted): antes ficava
+      // esperando o lead escrever DE NOVO. Container LED, 30/11/2026 (domingo da Black Friday): 7 leads disseram "Bom dia",
+      // "Ok", "Tá bom" com a cota esgotada e nenhum recebeu a etapa 2. Agora a resposta entra na fila da etapa atrasada
+      // (campaign/etapaAtrasadaFila.js), que tenta a cada 3 min, na janela, até a cota liberar (ou a equipe responder antes).
+      if (!erro && progression?.held && progression?.reason === "chip_quota_exhausted" && e.msgKey) {
+        await enfileirarEtapaAtrasada(pgDatabasePool, { clientId: e.clientId, waMessageId: e.msgKey }).catch(() => {});
+      }
       const status = erro ? "falhou" : progression?.continued ? "respondida" : "descartada";
       const motivo = erro ? `campanha: ${erro?.message || erro}`.slice(0, 200) : progression?.continued ? "passo_de_campanha" : `campanha: ${progression?.reason || "sem_avanco"}`;
       await finalizarEntradas({ pool: pgDatabasePool, clientId: e.clientId, chaves: [e.msgKey], status, motivo }).catch(() => {});
