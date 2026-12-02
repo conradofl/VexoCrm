@@ -161,7 +161,7 @@ describe("Troca de empresa nao contamina a configuracao de disparo", () => {
     expect(opcoesDaB?.dispatchChipIds ?? [], "lista de chips da A na chave da B").not.toContain("chip-da-a");
     expect(opcoesDaB?.leadDelaySeconds, "atraso da A na chave da B").toBe(2);
     expect(opcoesDaB?.dailyQuotaPerChip, "cota da A na chave da B").toBe(200);
-    expect(opcoesDaB?.minWaitSeconds, "espera da A na chave da B").toBe(15);
+    expect(opcoesDaB?.minWaitSeconds, "espera da A na chave da B").toBe(180);
 
     // Varredura: qualquer chave da B que carregue marca da A, nao so as que lembrei de citar.
     const chavesDaB = Object.keys(window.localStorage).filter((k) => k.endsWith("_empresa-b"));

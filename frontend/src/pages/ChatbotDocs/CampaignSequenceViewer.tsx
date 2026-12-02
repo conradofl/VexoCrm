@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import { useLeadClients } from "@/hooks/useLeadClients";
 import { useCampanhas } from "@/hooks/useCampanhas";
 import { TRIGGER_MODE_LABELS } from "@/lib/chatbotDocs/constants";
+import { formatIntervalSeconds, withLeadIntervalDefaults } from "@/lib/leadInterval";
 
 // Extraído de src/pages/ChatbotDocs.tsx (Onda 4 Run F8) — movimento puro, sem alteração de forma.
 
@@ -80,8 +81,11 @@ export function CampaignSequenceViewer() {
           {dispatchOptions && (
             <div className="flex flex-wrap gap-3 rounded-lg border border-slate-100 bg-slate-50 p-3 dark:border-white/8 dark:bg-white/[0.03]">
               <span className="text-xs text-slate-500">
-                <span className="font-medium text-slate-700 dark:text-slate-300">Delay entre leads:</span>{" "}
-                {dispatchOptions.leadDelaySeconds}s
+                <span className="font-medium text-slate-700 dark:text-slate-300">Intervalo entre leads:</span>{" "}
+                {(() => {
+                  const faixa = withLeadIntervalDefaults(dispatchOptions);
+                  return `${formatIntervalSeconds(Number(faixa.minWaitSeconds))} a ${formatIntervalSeconds(Number(faixa.maxWaitSeconds))} (sorteado)`;
+                })()}
               </span>
               {dispatchOptions.waitForReply && (
                 <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">Aguarda resposta</span>

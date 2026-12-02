@@ -76,6 +76,7 @@ import { useViewMode } from "@/hooks/useViewMode";
 import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { RecordView, type RecordField } from "@/components/records/RecordView";
 import { DispatchKpiCardsView } from "./DispatchKpiCards";
+import { formatNextSend } from "@/lib/leadInterval";
 
 // A aba carrega TODAS as campanhas de uma vez (a busca e os filtros rodam no navegador e precisam ver tudo).
 // O servidor limita a 5000 por página; só acima disso a paginação volta a aparecer, com aviso no filtro.
@@ -95,6 +96,11 @@ const renderDispatchNextAndEta = (c: DispatchSummaryCampaign) => {
       <span className="font-medium text-slate-800 dark:text-slate-200">
         {nextText}
       </span>
+      {formatNextSend(c.nextSendAt) && (
+        <span className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5" data-testid={`next-send-${c.campaignId}`}>
+          {formatNextSend(c.nextSendAt)}
+        </span>
+      )}
       {c.eta?.label && (
         <span className="text-[11px] text-muted-foreground mt-0.5" title="Previsão de conclusão de toda a campanha">
           Término: {c.eta.label}
@@ -852,6 +858,12 @@ export function CampaignDetails({
           <p className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
             <Clock className="h-3 w-3 shrink-0 text-amber-500" />
             <span>Próximo lote: {formatDateTime(campaign.nextScheduledAt)}</span>
+          </p>
+        )}
+        {formatNextSend(campaign.nextSendAt) && (
+          <p className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400" data-testid="next-send-detail">
+            <Clock className="h-3 w-3 shrink-0 text-emerald-500" />
+            <span>{formatNextSend(campaign.nextSendAt)}</span>
           </p>
         )}
         {campaign.eta && (

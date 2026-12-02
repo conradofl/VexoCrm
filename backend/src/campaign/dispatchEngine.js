@@ -13,6 +13,7 @@ import { chipIdFromDispatchSettings, createRunChipTracker, finalizeRunSent } fro
 import { isEvolutionOpenState, resolveInstanceIdentifier } from "../services/evolution.js";
 import { ANTIBLOQUEIO, carregarInexistentesConhecidos, limparLeadsDoLote, notasDasPlanilhas, planilhasDosItens } from "./antiBloqueio.js";
 import { markRunSendStarted, markRunSequenceCut } from "../services/runSendMarker.js";
+import { clearNextLeadSend, createLeadIntervalProvider, resolveLeadInterval } from "./leadInterval.js";
 import { isWithinSendWindow, resolveSendWindowConfig } from "../services/sendWindow.js";
 import { extractCampaignProgress, findLeadsAlreadyReachedInCycle, isLeadBlockedByActiveCycleProgress, markCampaignLeadWaitingReply, resolveCampaignImportSelection, resolveCampaignImportSelectionStrict, resolveDispatchLeadLimit, resolveEffectiveCampaignSequence } from "./dispatch.js";
 import { isPhoneOptedOut } from "./queueOptOut.js";
@@ -1274,10 +1275,14 @@ export function createCampaignDispatchEngine(deps) {
         }
       },
       shouldContinue: isDispatchStillRunning,
-      leadDelayProvider: Number.isFinite(dispatch.dispatch_options?.leadDelaySeconds)
-        ? () => Math.max(Number(dispatch.dispatch_options.leadDelaySeconds), 0) * 1000
-        : () => 30_000 + Math.floor(Math.random() * 60_001),
+      // Espera entre contatos sorteada entre o mínimo e o máximo da campanha (padrão 3 a 8 min, nunca abaixo de 2 min).
+      // Antes era o "Atraso entre envios" fixo (15 s) ou 30–90 s: ritmo de robô (campaign/leadInterval.js).
+      leadDelayProvider: createLeadIntervalProvider(
+        resolveLeadInterval(dispatch.dispatch_options, analyticsMeta?.dispatchOptions, campaign?.analytics_meta?.dispatchOptions),
+        { dispatchId }
+      ),
     });
+    clearNextLeadSend(dispatchId);
 
     // Desligamento (SIGTERM, 21/11/2026): o motor parou no fim do passo atual. O lote fica 'running' como está, sem
     // nenhuma consulta a mais: o boot o pausa e a conferência decide os claimed (orphanRecovery.js, claimedConference.js).
