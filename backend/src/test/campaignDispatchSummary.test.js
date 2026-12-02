@@ -9,6 +9,7 @@ import {
   aggregateDispatchStatus,
   isCampaignActive,
   estimateDispatchCompletion,
+  paceCapacity,
 } from "../services/campaignDispatchSummary.js";
 
 describe("aggregateDispatchStatus — status agregado por precedência", () => {
@@ -132,6 +133,28 @@ describe("estimateDispatchCompletion — previsão aproximada, nunca minuto exat
 
   it("sem leads pendentes: nenhuma previsão (nada a estimar)", () => {
     expect(estimateDispatchCompletion({ pendingLeads: 0, dailyLimit: 500 })).toBeNull();
+  });
+
+  // 02/12/2026: com intervalo de 3 a 8 min (média 5 min 30 s) o ritmo limita antes da cota. A previsão dizia "hoje"
+  // para 200 contatos com cota de 500, mas na janela de 08h às 20h cabem ~131 por dia.
+  it("ritmo do intervalo limita o dia: 200 contatos a 5 min 30 s não terminam hoje", () => {
+    const base = { pendingLeads: 200, dailyLimit: 500, sentToday: 0, windowStart: "08:00", windowEnd: "20:00", now: seg9h };
+    expect(estimateDispatchCompletion(base).label).toBe("hoje, por volta das 20h"); // sem ritmo: só a cota (antigo)
+    const eta = estimateDispatchCompletion({ ...base, avgIntervalSeconds: 330 });
+    expect(eta.isToday).toBe(false);
+    expect(eta.label).toBe("terça-feira, por volta das 20h");
+  });
+
+  it("campanha curta com intervalo de 1 min termina hoje", () => {
+    const eta = estimateDispatchCompletion({ pendingLeads: 200, dailyLimit: 500, sentToday: 0, windowEnd: "20:00", avgIntervalSeconds: 60, now: seg9h });
+    expect(eta.label).toBe("hoje, por volta das 20h");
+  });
+
+  it("capacidade pelo ritmo: dia cheio e resto do dia", () => {
+    expect(paceCapacity({ avgIntervalSeconds: 330, windowStart: "08:00", windowEnd: "20:00" })).toBe(131);
+    expect(paceCapacity({ avgIntervalSeconds: 330, windowStart: "08:00", windowEnd: "20:00", fromMinute: 9 * 60 })).toBe(121);
+    expect(paceCapacity({ avgIntervalSeconds: 330, windowEnd: "20:00", fromMinute: 21 * 60 })).toBe(0);
+    expect(paceCapacity({ avgIntervalSeconds: null })).toBe(Infinity);
   });
 
   it("cota zerada/negativa: avisa em vez de dividir por zero", () => {

@@ -99,7 +99,7 @@ export function aggregateDispatchStatus(dispatchStatuses, options = {}) {
 }
 
 /**
- * Estimativa aproximada de término, pela cota diária do chip: leads na fila
+ * Estimativa aproximada de término, pela cota diária do chip e pelo ritmo do intervalo entre envios: leads na fila
  * dividido pelo que sobra da cota, em dias — respeitando os dias da semana
  * da janela de envio do tenant. Nunca devolve minuto exato: a hora que sai é
  * sempre o FIM da janela de envio daquele dia (o pior caso, não uma previsão
@@ -107,12 +107,41 @@ export function aggregateDispatchStatus(dispatchStatuses, options = {}) {
  *
  * @returns {null | { isToday: boolean, weekday: string|null, label: string }}
  */
+const hhmmToMinutes = (hhmm, fallback) => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || "").trim());
+  return m ? Number(m[1]) * 60 + Number(m[2]) : fallback;
+};
+
+function minutesOfDayInSaoPaulo(date) {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value || 0);
+  return get("hour") * 60 + get("minute");
+}
+
+/**
+ * Quantos contatos cabem na janela pelo RITMO (intervalo médio entre envios, 02/12/2026). Sem intervalo informado,
+ * não limita (comportamento antigo: só a cota). fromMinute: a partir de que minuto do dia (hoje = agora).
+ */
+export function paceCapacity({ avgIntervalSeconds, windowStart = "08:00", windowEnd = "20:00", fromMinute = null }) {
+  const avg = Number(avgIntervalSeconds);
+  if (!Number.isFinite(avg) || avg <= 0) return Infinity;
+  const start = hhmmToMinutes(windowStart, 8 * 60);
+  const end = hhmmToMinutes(windowEnd, 20 * 60);
+  const from = fromMinute === null ? start : Math.max(fromMinute, start);
+  const minutes = end - from;
+  if (minutes <= 0) return 0;
+  // +1: o primeiro contato sai logo no começo da janela, sem esperar.
+  return Math.floor((minutes * 60) / avg) + 1;
+}
+
 export function estimateDispatchCompletion({
   pendingLeads,
   dailyLimit,
   sentToday = 0,
   windowDays = ["mon", "tue", "wed", "thu", "fri"],
+  windowStart = "08:00",
   windowEnd = "20:00",
+  avgIntervalSeconds = null,
   now = new Date(),
 }) {
   const pending = Math.max(Number(pendingLeads) || 0, 0);
@@ -134,7 +163,10 @@ export function estimateDispatchCompletion({
   // Teto de 60 dias: além disso a resposta certa é "revise a cota", não uma data.
   for (let guard = 0; guard < 60; guard++) {
     const weekday = WEEKDAYS_ORDER[cursor.getDay()];
-    const capacityToday = isFirstDay ? Math.max(limit - used, 0) : limit;
+    // Cota do chip E ritmo do intervalo: o que for menor manda (com 3 a 8 min, ~130 por dia numa janela de 12 h).
+    const quotaToday = isFirstDay ? Math.max(limit - used, 0) : limit;
+    const paceToday = paceCapacity({ avgIntervalSeconds, windowStart, windowEnd, fromMinute: isFirstDay ? minutesOfDayInSaoPaulo(now) : null });
+    const capacityToday = Math.min(quotaToday, paceToday);
     const inWindow = days.includes(weekday);
 
     if (inWindow && capacityToday > 0) {

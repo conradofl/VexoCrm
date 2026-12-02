@@ -1,5 +1,5 @@
 // Intervalo entre contatos do disparo (campaign/leadInterval.js): sorteado entre mínimo e máximo, padrão 3 a 8 min,
-// com segundos quebrados, nunca abaixo de 2 min, e sem repetir quase o mesmo valor em seguida.
+// com segundos quebrados, nunca abaixo de 1 min, e sem repetir quase o mesmo valor em seguida.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS,
@@ -18,13 +18,13 @@ describe("validação do mínimo e do máximo", () => {
   it("aceita 2 a 60 min com máximo >= mínimo; sem campos não reclama", () => {
     expect(validateLeadInterval({})).toBeNull();
     expect(validateLeadInterval({ minWaitSeconds: 180, maxWaitSeconds: 480 })).toBeNull();
-    expect(validateLeadInterval({ minWaitSeconds: 120, maxWaitSeconds: 120 })).toBeNull();
+    expect(validateLeadInterval({ minWaitSeconds: 60, maxWaitSeconds: 60 })).toBeNull();
     expect(validateLeadInterval({ minWaitSeconds: "200", maxWaitSeconds: "3600" })).toBeNull();
   });
 
-  it("recusa abaixo de 2 min, acima de 60 min, máximo menor que mínimo e campo faltando", () => {
-    expect(validateLeadInterval({ minWaitSeconds: 15, maxWaitSeconds: 45 })).toMatch(/2 minutos/);
-    expect(validateLeadInterval({ minWaitSeconds: 119, maxWaitSeconds: 480 })).toMatch(/2 minutos/);
+  it("recusa abaixo de 1 min, acima de 60 min, máximo menor que mínimo e campo faltando", () => {
+    expect(validateLeadInterval({ minWaitSeconds: 15, maxWaitSeconds: 45 })).toMatch(/1 minuto/);
+    expect(validateLeadInterval({ minWaitSeconds: 59, maxWaitSeconds: 480 })).toMatch(/1 minuto/);
     expect(validateLeadInterval({ minWaitSeconds: 180, maxWaitSeconds: 3601 })).toMatch(/60 minutos/);
     expect(validateLeadInterval({ minWaitSeconds: 300, maxWaitSeconds: 200 })).toMatch(/maior ou igual/);
     expect(validateLeadInterval({ minWaitSeconds: 180 })).toMatch(/mínimo e o máximo/);
@@ -80,7 +80,7 @@ describe("sorteio", () => {
     }
   });
 
-  it("nunca abaixo de 2 minutos, mesmo pedindo menos", () => {
+  it("nunca abaixo de 1 minuto, mesmo pedindo menos", () => {
     for (let i = 0; i < 200; i += 1) {
       expect(pickLeadIntervalMs({ minSeconds: 10, maxSeconds: 30 })).toBeGreaterThanOrEqual(LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS * 1000);
     }

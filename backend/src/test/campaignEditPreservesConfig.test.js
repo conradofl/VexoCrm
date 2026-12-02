@@ -209,7 +209,7 @@ describe("editar campanha nao apaga configuracao (PATCH /api/campaigns/:id)", ()
   });
 });
 
-// 02/12/2026: intervalo entre envios fora da regra (mínimo 2 min, máximo 60 min, máximo >= mínimo) é recusado.
+// 02/12/2026: intervalo entre envios fora da regra (mínimo 1 min, máximo 60 min, máximo >= mínimo) é recusado.
 describe("intervalo entre envios fora do limite é recusado", () => {
   it("mínimo de 15 s: 400 INVALID_LEAD_INTERVAL e nada gravado", async () => {
     const { patch, gravacoes } = montarRota(campanhaSalva());

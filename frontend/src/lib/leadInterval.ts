@@ -1,10 +1,10 @@
 // Intervalo entre um contato e o próximo no disparo em massa (02/12/2026). Espelho das regras do backend
 // (backend/src/campaign/leadInterval.js): o motor sorteia cada espera entre mínimo e máximo, com segundos quebrados.
-// Padrão 3 a 8 minutos; mínimo absoluto 2 minutos; máximo absoluto 60 minutos.
+// Padrão 3 a 8 minutos; mínimo absoluto 1 minuto; máximo absoluto 60 minutos.
 
 export const LEAD_INTERVAL_DEFAULT_MIN_SECONDS = 180;
 export const LEAD_INTERVAL_DEFAULT_MAX_SECONDS = 480;
-export const LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS = 120;
+export const LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS = 60;
 export const LEAD_INTERVAL_ABSOLUTE_MAX_SECONDS = 3600;
 
 type IntervalFields = { minWaitSeconds?: number | null; maxWaitSeconds?: number | null };
@@ -21,7 +21,7 @@ export function validateLeadInterval(options: IntervalFields | null | undefined)
   const max = toInt(options?.maxWaitSeconds);
   if (min === null && max === null) return null;
   if (min === null || max === null) return "Informe o intervalo mínimo e o máximo entre envios.";
-  if (min < LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS) return "O intervalo mínimo entre envios é de 2 minutos.";
+  if (min < LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS) return "O intervalo mínimo entre envios é de 1 minuto.";
   if (max > LEAD_INTERVAL_ABSOLUTE_MAX_SECONDS) return "O intervalo máximo entre envios é de 60 minutos.";
   if (max < min) return "O intervalo máximo precisa ser maior ou igual ao mínimo.";
   return null;

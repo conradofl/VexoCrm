@@ -5,12 +5,12 @@
 // maxWaitSeconds existiam no estado da tela, mas o motor nunca os lia.
 //
 // Agora: cada espera é sorteada entre mínimo e máximo da campanha, com segundos quebrados (3 min 30 s, 5 min 24 s...).
-// Padrão 3 a 8 minutos. Mínimo absoluto 2 minutos; máximo absoluto 60 minutos. Duas esperas seguidas nunca ficam
+// Padrão 3 a 8 minutos. Mínimo absoluto 1 minuto (era 2 até 02/12; Conrado pediu 1 para campanha curta); máximo absoluto 60 minutos. Duas esperas seguidas nunca ficam
 // quase iguais (diferença mínima de 20 s quando a faixa permite).
 
 export const LEAD_INTERVAL_DEFAULT_MIN_SECONDS = 180;
 export const LEAD_INTERVAL_DEFAULT_MAX_SECONDS = 480;
-export const LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS = 120;
+export const LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS = 60;
 export const LEAD_INTERVAL_ABSOLUTE_MAX_SECONDS = 3600;
 const MIN_DIFF_FROM_PREVIOUS_SECONDS = 20;
 
@@ -33,7 +33,7 @@ export function validateLeadInterval(options = {}) {
   const min = toInt(rawMin);
   const max = toInt(rawMax);
   if (min === null || max === null) return "Informe o intervalo mínimo e o máximo entre envios.";
-  if (min < LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS) return "O intervalo mínimo entre envios é de 2 minutos.";
+  if (min < LEAD_INTERVAL_ABSOLUTE_MIN_SECONDS) return "O intervalo mínimo entre envios é de 1 minuto.";
   if (max > LEAD_INTERVAL_ABSOLUTE_MAX_SECONDS) return "O intervalo máximo entre envios é de 60 minutos.";
   if (max < min) return "O intervalo máximo precisa ser maior ou igual ao mínimo.";
   return null;
