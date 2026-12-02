@@ -80,6 +80,8 @@ interface MessageSequenceStepProps {
   onAddStepButton: (stepId: string) => void;
   onRemoveStepButton: (stepId: string, btnIndex: number) => void;
   onUpdateStepButton: (stepId: string, btnIndex: number, patch: Partial<StepActionButton>) => void;
+  /** Mostra só este passo, sem o cabeçalho e sem os botões de adicionar (painel da Jornada). */
+  onlyStepId?: string;
 }
 
 export function MessageSequenceStep({
@@ -102,6 +104,7 @@ export function MessageSequenceStep({
   onAddStepButton,
   onRemoveStepButton,
   onUpdateStepButton,
+  onlyStepId,
 }: MessageSequenceStepProps) {
   // Insere emoji e variavel na POSICAO DO CURSOR, nao no fim: escrever no meio do texto
   // e o uso normal, e concatenar quebraria a frase. Campo que nunca recebeu foco cai para
@@ -145,7 +148,8 @@ export function MessageSequenceStep({
   const riscoMedio = !riscoAlto && repeticoesPorDia > 20;
 
   return (
-    <Card className="border-border bg-card shadow-sm text-card-foreground rounded-2xl">
+    <Card className={cn("border-border bg-card shadow-sm text-card-foreground rounded-2xl", onlyStepId && "border-0 shadow-none bg-transparent")}>
+      {!onlyStepId && (
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-[10px] text-white">2</span>
@@ -153,19 +157,23 @@ export function MessageSequenceStep({
         </CardTitle>
         <CardDescription>Escreva a mensagem. Adicione mais passos de texto ou imagem para criar uma sequência</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-4">
+      )}
+      <CardContent className={cn("space-y-4", onlyStepId && "p-0")}>
         <input ref={sequenceImageInputRef} type="file" accept="image/*" className="sr-only" onChange={onSequenceImageChange} />
 
         {/* Vertical Step cards */}
-        <div className="space-y-4 relative border-l border-slate-200/80 dark:border-white/10 ml-3.5 pl-5">
+        <div className={cn("space-y-4 relative", !onlyStepId && "border-l border-slate-200/80 dark:border-white/10 ml-3.5 pl-5")}>
           {campaignSequence.map((step, index) => {
+            if (onlyStepId && step.id !== onlyStepId) return null;
             const chromatic = getStepChromaticStyle(step.order, step.type);
             return (
               <div key={step.id} className={cn("relative space-y-3 p-4", chromatic.container)}>
                 {/* Left icon marker */}
+                {!onlyStepId && (
                 <span className={cn("absolute -left-[30px] top-4 flex h-5 w-5 items-center justify-center rounded-full font-mono text-[9px] font-bold shadow-xs", chromatic.marker)}>
                   {step.order}
                 </span>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -527,6 +535,7 @@ export function MessageSequenceStep({
           })}
         </div>
 
+        {!onlyStepId && (
         <div className="flex flex-wrap gap-2 pt-2">
           <Button
             type="button"
@@ -556,6 +565,7 @@ export function MessageSequenceStep({
             <Link2 className="h-3.5 w-3.5" /> + Envio de Link
           </Button>
         </div>
+        )}
       </CardContent>
     </Card>
   );

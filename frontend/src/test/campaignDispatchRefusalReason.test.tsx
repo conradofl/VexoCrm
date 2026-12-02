@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 // readApiErrorMessage REAL: é ela que tira a frase do corpo. Dublá-la esconderia o defeito.
@@ -227,6 +228,7 @@ describe("recusa do servidor ao registrar o lote chega ao toast", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
     await waitFor(() => expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument());
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar e Disparar Agora/i }));
   }

@@ -15,6 +15,7 @@ import {
   campaignLocalDateTimeToUtcIso,
   campaignUtcIsoToLocalDateTime,
 } from "@/lib/leadImports/spreadsheet";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -223,6 +224,7 @@ describe("Bloco 2 — Salvar conserta campanha do Banco sem origem", () => {
       expect(screen.getByText(/Público do Banco de Dados Ativo/i)).toBeInTheDocument();
     });
 
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /Salvar Alterações de Campanha/i }));
     const confirmBtn = screen.queryByRole("button", { name: /Criar mesmo assim/i });
     if (confirmBtn) fireEvent.click(confirmBtn);

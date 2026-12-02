@@ -27,7 +27,12 @@ import type {
 import { darkSelectContentClass, darkSelectItemClass } from "./styles";
 import { LeadIntervalFields } from "./LeadIntervalFields";
 
+/** Partes do formulário. A Jornada mostra cada parte num painel separado. */
+export type SchedulingSection = "ritmo" | "lotes" | "resposta" | "bastao" | "agenda" | "momento" | "salvar";
+
 interface SchedulingStepProps {
+  /** Sem valor, mostra tudo (formulário antigo). Com valor, mostra só essas partes e sem o cabeçalho do cartão. */
+  sections?: SchedulingSection[];
   dispatchOptions: CampaignDispatchOptions;
   setDispatchOptions: Dispatch<SetStateAction<CampaignDispatchOptions>>;
   evolutionInstanceOptions: { 
@@ -121,6 +126,7 @@ interface SchedulingStepProps {
 }
 
 export function SchedulingStep({
+  sections,
   dispatchOptions,
   setDispatchOptions,
   evolutionInstanceOptions,
@@ -384,8 +390,11 @@ export function SchedulingStep({
       .replace(/\{\{\s*empresa\s*\}\}/gi, "Acme Corp");
   };
 
+  const mostra = (parte: SchedulingSection) => !sections || sections.includes(parte);
+
   return (
-    <Card className="rounded-2xl border-slate-100 dark:border-white/5 shadow-sm">
+    <Card className={cn("rounded-2xl border-slate-100 dark:border-white/5 shadow-sm", sections && "border-0 shadow-none bg-transparent")}>
+      {!sections && (
       <CardHeader className="pb-3">
         <CardTitle className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-[10px] text-white">3</span>
@@ -393,7 +402,9 @@ export function SchedulingStep({
         </CardTitle>
         <CardDescription>Defina a instância do WhatsApp, revezamento de agendas e data de envio</CardDescription>
       </CardHeader>
-      <CardContent className="space-y-5">
+      )}
+      <CardContent className={cn("space-y-5", sections && "p-0")}>
+        {mostra("ritmo") && (<>
         <div className="space-y-4">
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -476,7 +487,9 @@ export function SchedulingStep({
             </div>
           </div>
         )}
+        </>)}
 
+        {mostra("lotes") && (<>
         {/* Batch sending (Loteamento) config */}
         <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4 dark:border-white/5 dark:bg-slate-900/10 space-y-3">
           <div className="flex items-center justify-between">
@@ -570,7 +583,9 @@ export function SchedulingStep({
             </div>
           )}
         </div>
+        </>)}
 
+        {mostra("resposta") && (<>
         {/* Quando o lead responder — qual cérebro atende */}
         <div className="rounded-xl border border-slate-100 bg-slate-50/50 p-4 dark:border-white/5 dark:bg-slate-900/10 space-y-3">
           <div className="space-y-0.5">
@@ -677,7 +692,9 @@ export function SchedulingStep({
             </div>
           )}
         </div>
+        </>)}
 
+        {mostra("bastao") && (<>
         {/* Passagem de Bastão (Transbordo de Chip) - Modelo A */}
         <div className="border-emerald-300/90 dark:border-emerald-700/80 bg-gradient-to-br from-emerald-50/70 via-teal-50/30 to-white dark:from-emerald-950/40 dark:via-teal-950/20 dark:to-slate-900/90 p-5 rounded-xl border shadow-xs space-y-3.5">
           <div className="flex items-center justify-between">
@@ -928,7 +945,9 @@ export function SchedulingStep({
             </div>
           )}
         </div>
+        </>)}
 
+        {mostra("agenda") && (<>
         {/* Round-Robin Calendly/Agenda Integration */}
         <div className="rounded-xl border border-indigo-100 bg-indigo-50/20 p-4 dark:border-indigo-950 dark:bg-indigo-950/10 space-y-3">
           <div className="flex items-center justify-between">
@@ -1024,7 +1043,9 @@ export function SchedulingStep({
             </div>
           )}
         </div>
+        </>)}
 
+        {mostra("momento") && (<>
         {/* Trigger Types */}
         <div className="space-y-3 border-t border-slate-100 dark:border-white/5 pt-4">
           <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground">Momento do disparo</p>
@@ -1146,7 +1167,9 @@ export function SchedulingStep({
             )}
           </div>
         </div>
+        </>)}
 
+        {mostra("salvar") && (<>
         {/* Aviso de Auditoria Pré-Disparo (não bloqueia o envio) */}
         {preDispatchAudit && preDispatchAudit.heldLeadsCount > 0 && (
           <div className="rounded-xl border border-amber-300/60 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200 space-y-2">
@@ -1250,6 +1273,7 @@ export function SchedulingStep({
             Criar nova campanha (limpa o formulário)
           </Button>
         </div>
+        </>)}
 
         {/* Modal de Confirmação de Disparo Imediato na Edição */}
         <Dialog open={showConfirmDispatchModal} onOpenChange={setShowConfirmDispatchModal}>

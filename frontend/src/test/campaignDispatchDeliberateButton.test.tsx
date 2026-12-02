@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -228,6 +229,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
 
+    abrirPontoDaJornada("inicio");
     const saveChangesBtn = screen.getByRole("button", { name: /Salvar Alterações de Campanha/i });
     fireEvent.click(saveChangesBtn);
 
@@ -259,6 +261,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
 
+    abrirPontoDaJornada("inicio");
     const dispatchNowBtn = screen.getByRole("button", { name: /^Salvar e Disparar Agora/i });
     fireEvent.click(dispatchNowBtn);
 
@@ -307,6 +310,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
     await waitFor(() => expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument());
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar e Disparar Agora/i }));
     const texto = await screen.findByTestId("repeat-contacts-text");
@@ -340,7 +344,9 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
 
+    abrirPontoDaJornada("ritmo");
     fireEvent.change(await screen.findByTestId("dispatch-cap-input"), { target: { value: "1" } });
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar e Disparar Agora/i }));
 
@@ -383,6 +389,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
       expect(screen.getByDisplayValue("Campanha Sem Origem")).toBeInTheDocument();
     });
 
+    abrirPontoDaJornada("inicio");
     const dispatchNowBtn = screen.getByRole("button", { name: /^Salvar e Disparar Agora/i });
     expect(dispatchNowBtn).toBeDisabled();
     expect(
@@ -433,6 +440,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar e Disparar Agora/i }));
   }
@@ -482,6 +490,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
         expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
       });
 
+      abrirPontoDaJornada("inicio");
       fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora/i }));
 
       await waitFor(() => {

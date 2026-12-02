@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
+import { abrirPontoDaJornada, painelDaJornada } from "./helpers/jornada";
 
 // O que a tela pinta e o que sai no POST, na tela real: o botao marcado nao prova envio.
 
@@ -160,7 +161,7 @@ const campanha = (dispatchOptions: Record<string, unknown>): Campaign =>
     },
   }) as unknown as Campaign;
 
-const botaoDoChip = (nome: RegExp) => screen.getByRole("button", { name: nome });
+const botaoDoChip = (nome: RegExp) => painelDaJornada().getByRole("button", { name: nome });
 const marcado = (nome: RegExp) => {
   const botao = botaoDoChip(nome);
   return botao.getAttribute("aria-pressed") === "true" && botao.className.split(/\s+/).includes("bg-indigo-600");
@@ -202,9 +203,12 @@ describe("Chip marcado na tela é o chip que sai no POST", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
     await waitFor(() => expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument());
+    // Os chips moram no ponto Ritmo da Jornada.
+    abrirPontoDaJornada("ritmo");
   }
 
   async function dispararECapturar() {
+    abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Confirmar e Disparar Agora/i }));
     await waitFor(() => expect(lotesCriados.length).toBe(1));

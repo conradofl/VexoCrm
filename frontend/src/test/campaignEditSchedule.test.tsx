@@ -18,6 +18,7 @@ import {
   campaignLocalDateTimeToUtcIso,
   campaignUtcIsoToLocalDateTime,
 } from "@/lib/leadImports/spreadsheet";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -264,6 +265,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
 
     // O input de data e hora deve estar preenchido com a data e hora certas locais
     await waitFor(() => {
+      abrirPontoDaJornada("inicio");
       const dateInput = screen.getByLabelText(/Data e Hora do Agendamento/i) as HTMLInputElement;
       expect(dateInput).toBeInTheDocument();
       expect(dateInput.value).toBe(scheduledLocal);
@@ -305,6 +307,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     const pad = (n: number) => String(n).padStart(2, "0");
     const currentMinuteLocal = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
+    abrirPontoDaJornada("inicio");
     const dateInput = await screen.findByLabelText(/Data e Hora do Agendamento/i);
     fireEvent.change(dateInput, { target: { value: currentMinuteLocal } });
 
@@ -345,6 +348,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     });
 
     // Altera o input para uma data no passado
+    abrirPontoDaJornada("inicio");
     const dateInput = await screen.findByLabelText(/Data e Hora do Agendamento/i);
     fireEvent.change(dateInput, { target: { value: "2020-01-01T10:00" } });
 
@@ -363,7 +367,9 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     });
 
     // O formulário NÃO foi limpo
+    abrirPontoDaJornada("publico");
     expect(screen.getByDisplayValue("Black Friday Antecipada")).toBeInTheDocument();
+    abrirPontoDaJornada("inicio");
     expect(screen.getByDisplayValue("2020-01-01T10:00")).toBeInTheDocument();
     expect(mockUpdateCampaign).not.toHaveBeenCalled();
   });
@@ -395,6 +401,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     const pad = (n: number) => String(n).padStart(2, "0");
     const futureLocal = `${futureDate.getFullYear()}-${pad(futureDate.getMonth() + 1)}-${pad(futureDate.getDate())}T10:00`;
 
+    abrirPontoDaJornada("inicio");
     const dateInput = await screen.findByLabelText(/Data e Hora do Agendamento/i);
     fireEvent.change(dateInput, { target: { value: futureLocal } });
 
