@@ -1,7 +1,7 @@
 // Regras da "Fila de Hoje" da Torre de Clientes: quem precisa do Conrado hoje, por quê e o que fazer.
 // Puro (sem React) para ser testado direto. Os limites seguem os alertas do backend (torreClientesService.js),
 // com duas mudanças de propósito: "sem futuro contato agendado" não é problema (vira contador nos Lembretes) e
-// a inatividade só conta a partir de 7 dias, para a fila não encher de empresa que disparou ontem.
+// a inatividade só conta a partir de 15 dias (escolha do Conrado: parar alguns dias é proposital).
 import type { TorreClienteItem } from "./types";
 
 export type CasoKey = "chip" | "campanha" | "leads" | "contato" | "falha";
@@ -25,6 +25,9 @@ export const CASOS: Array<{ key: CasoKey; rotulo: string; acao: string }> = [
 ];
 
 const ORDEM_CASO: Record<CasoKey, number> = { chip: 0, campanha: 1, leads: 2, contato: 3, falha: 4 };
+
+/** A partir de quantos dias sem disparar a empresa entra na fila como "Disparo parado". */
+export const DIAS_SEM_DISPARO_ALERTA = 15;
 
 export const fmtNum = (n: number) => Number(n || 0).toLocaleString("pt-BR");
 const fmtPct = (n: number) => String(n).replace(".", ",");
@@ -75,7 +78,7 @@ export function problemasDaEmpresa(c: TorreClienteItem): Problema[] {
       frase: "Campanha parada",
       detalhe: `${fmtNum(fila)} esperando${typeof dias === "number" && dias > 0 ? ` · ${dias}d sem disparo` : ""}`,
     });
-  } else if (dias === null || dias === undefined || dias >= 7) {
+  } else if (dias === null || dias === undefined || dias >= DIAS_SEM_DISPARO_ALERTA) {
     const nunca = dias === null || dias === undefined;
     out.push({
       caso: "campanha",

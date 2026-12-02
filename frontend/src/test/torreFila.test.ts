@@ -75,9 +75,10 @@ describe("problemasDaEmpresa", () => {
     expect(p).toEqual([]);
   });
 
-  it("7 dias ou mais sem disparar entra para hoje", () => {
-    const p = problemasDaEmpresa(cliente({ campanhas: { ativas: 0 }, disparos: { diasSemDisparo: 9 } }));
-    expect(p[0]).toMatchObject({ caso: "campanha", gravidade: 2, frase: "9 dias sem disparar" });
+  it("15 dias ou mais sem disparar entra para hoje; 14 ainda não (escolha do Conrado)", () => {
+    expect(problemasDaEmpresa(cliente({ campanhas: { ativas: 0 }, disparos: { diasSemDisparo: 14 } }))).toEqual([]);
+    const p = problemasDaEmpresa(cliente({ campanhas: { ativas: 0 }, disparos: { diasSemDisparo: 15 } }));
+    expect(p[0]).toMatchObject({ caso: "campanha", gravidade: 2, frase: "15 dias sem disparar" });
   });
 
   it("empresa que nunca disparou aparece", () => {
