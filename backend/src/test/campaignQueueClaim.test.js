@@ -64,6 +64,10 @@ const SCHEMA = `
     lead_id UUID, claimed_at TIMESTAMPTZ, lead_import_item_id UUID
   );
   CREATE TABLE public.leads_clients (id TEXT PRIMARY KEY, name TEXT);
+  CREATE TABLE public.campaign_dispatches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(), campaign_id UUID, client_id TEXT, status TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
   CREATE TABLE public.lead_messages (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(), client_id TEXT NOT NULL, lead_id UUID, campaign_id UUID, phone TEXT,
     sender_type TEXT, direction TEXT, engagement_signal TEXT, message_text TEXT, delivered_at TIMESTAMPTZ,
@@ -113,7 +117,7 @@ afterAll(async () => {
 
 async function mundo({ leads = 3 } = {}) {
   const db = dbCompartilhado;
-  await db.exec("TRUNCATE public.leads, public.lead_import_items, public.campaign_dispatch_runs, public.lead_messages, public.leads_clients");
+  await db.exec("TRUNCATE public.leads, public.lead_import_items, public.campaign_dispatch_runs, public.lead_messages, public.leads_clients, public.campaign_dispatches");
   await db.query("INSERT INTO public.leads_clients (id, name) VALUES ($1, 'Fila')", [T]);
   const pool = { query: (sql, params) => db.query(sql, params) };
   _setPgDatabasePoolForTesting(pool);
@@ -186,5 +190,33 @@ describe("fila de leads por resposta — claim antes de enviar", () => {
     expect(rows[0].direction).toBe("outbound");
     expect(rows[0].meta.source).toBe("campaign_queue");
     expect(rows[0].meta.stepId).toBe("passo-1");
+  });
+});
+
+// GD 1 (26/11/2026): com 9 lotes pausados e 1 concluído, a fila mandou o passo 1 frio a 3 contatos do Caio.
+describe("fila de leads por resposta — campanha parada não inicia ninguém", () => {
+  it("todos os lotes pausados ou concluídos: não envia", async () => {
+    const { db, campaign, startNext } = await mundo();
+    await db.query("INSERT INTO public.campaign_dispatches (campaign_id, client_id, status) VALUES ($1,$2,'paused'),($1,$2,'done')", [CAMP, T]);
+    const res = await startNext({ campaign, clientId: T });
+    expect(res).toMatchObject({ started: false, reason: "no_live_lot" });
+    expect(enviados).toEqual([]);
+  });
+
+  it("com um lote ainda agendado: envia como antes", async () => {
+    const { db, campaign, startNext } = await mundo({ leads: 1 });
+    await db.query("INSERT INTO public.campaign_dispatches (campaign_id, client_id, status) VALUES ($1,$2,'paused'),($1,$2,'scheduled')", [CAMP, T]);
+    const res = await startNext({ campaign, clientId: T });
+    expect(res.started).toBe(true);
+    expect(enviados).toEqual([FONE(1)]);
+  });
+
+  it("campanha pausada ou cancelada: não envia", async () => {
+    const { campaign, startNext } = await mundo({ leads: 1 });
+    for (const status of ["paused", "cancelled"]) {
+      const res = await startNext({ campaign: { ...campaign, status }, clientId: T });
+      expect(res).toMatchObject({ started: false, reason: "campaign_stopped" });
+    }
+    expect(enviados).toEqual([]);
   });
 });

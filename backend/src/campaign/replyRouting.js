@@ -3,6 +3,7 @@
 // escolher a mesma campanha que o webhook escolheria.
 import { getCampaignStepPlan } from "../campaign-outbound.js";
 import { normalizeCampaignPendingStepIndex } from "./dispatch.js";
+import { isCampaignStopped } from "./replyGuard.js";
 
 /** @param campaignReplyContext retorno de findCampaignReplyMatches({ clientId, phone }) */
 export function pickCampaignAwaitingReply(campaignReplyContext) {
@@ -15,7 +16,8 @@ export function pickCampaignAwaitingReply(campaignReplyContext) {
 
   // Prioriza a campanha que efetivamente possui progresso pendente e passos a enviar (não pausada nem superada por campanha já concluída)
   return allCandidates.find((c) => {
-    if (!c || c.status === "pausada" || c.supersededByCompletedCampaign) return false;
+    // Campanha parada (pausada, cancelada, arquivada) não é escolhida: antes só "pausada", que o banco nunca usa (02/12/2026).
+    if (!c || isCampaignStopped(c.status) || c.supersededByCompletedCampaign) return false;
     const progress = c.leadImportItem?.progress || {};
     const hasProgress = progress && Object.keys(progress).length > 0;
     if (!hasProgress) return false;
@@ -26,7 +28,7 @@ export function pickCampaignAwaitingReply(campaignReplyContext) {
     const steps = stepPlan.enabledSteps || [];
     return nextStepIndex < steps.length;
   }) || (
-    campaignReplyContext.processingWaitForReplyMatches?.[0]?.status !== "pausada" &&
+    !isCampaignStopped(campaignReplyContext.processingWaitForReplyMatches?.[0]?.status) &&
     !campaignReplyContext.processingWaitForReplyMatches?.[0]?.supersededByCompletedCampaign
       ? campaignReplyContext.processingWaitForReplyMatches?.[0]
       : null

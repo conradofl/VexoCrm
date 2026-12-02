@@ -48,13 +48,14 @@ export async function enfileirarEtapaAtrasada(pool, { clientId, waMessageId }) {
 export const SQL_FILA = `
   WITH pendentes AS (
     SELECT DISTINCT ON (client_id, ${SQL_CANONICAL_PHONE("phone")})
-           id, client_id, phone, message_timestamp, created_at, ${SQL_CANONICAL_PHONE("phone")} AS canon
+           id, client_id, phone, message_timestamp, created_at, message_text, meta->>'rawType' AS raw_type,
+           ${SQL_CANONICAL_PHONE("phone")} AS canon
       FROM public.lead_messages
      WHERE direction = 'inbound'
        AND meta->>'etapa_atrasada' = 'pendente'
      ORDER BY client_id, ${SQL_CANONICAL_PHONE("phone")}, created_at DESC
   )
-  SELECT p.id, p.client_id, p.phone, p.message_timestamp, p.created_at,
+  SELECT p.id, p.client_id, p.phone, p.message_timestamp, p.created_at, p.message_text, p.raw_type,
          p.created_at < now() - make_interval(days => $1::int) AS expirada,
          EXISTS (
            SELECT 1 FROM public.lead_messages o
@@ -127,7 +128,7 @@ export async function runEtapaAtrasadaTick({
     empresasComEnvio.add(l.client_id);
     let r;
     try {
-      r = await continueReply({ clientId: l.client_id, phone: l.phone, repliedAt: new Date(l.message_timestamp || l.created_at).toISOString(), campaignMatch: campanha, replyPayload: {} });
+      r = await continueReply({ clientId: l.client_id, phone: l.phone, repliedAt: new Date(l.message_timestamp || l.created_at).toISOString(), campaignMatch: campanha, replyPayload: { message: l.message_text || "", rawType: l.raw_type || null } });
     } catch (err) {
       await resolver(pool, l, `erro: ${err?.message || err}`);
       acoes.push({ clientId: l.client_id, acao: "erro" });

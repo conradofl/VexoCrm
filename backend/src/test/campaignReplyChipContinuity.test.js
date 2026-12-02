@@ -279,3 +279,79 @@ describe("Blindagem Anti-Troca de Chip em Campanhas (Step 2 em diante)", () => {
     });
   });
 });
+
+// GD 1 (02/12/2026): robô de fatura da HS Consórcios liberou a etapa 2 de um lote pausado cujo chip foi apagado.
+describe("trava da resposta (campaign/replyGuard.js) dentro de continueCampaignLeadFromReply", () => {
+  const match = () => ({
+    id: "camp-nous-1",
+    leadImportItem: {
+      id: "item-123",
+      progress: { waitForReply: true, status: "aguardando_usuario", nextStepIndex: 1, dispatchId: "disp-origin-1", updatedAt: new Date().toISOString() },
+    },
+  });
+  const chamar = (replyPayload = { instance: "nous-gestao-nous-moacir", message: "Boa tarde, tudo bem" }, campaignMatch = match()) =>
+    continueCampaignLeadFromReply({ clientId: "tenant-nous", phone: "5534984400049", repliedAt: new Date().toISOString(), campaignMatch, replyPayload });
+
+  beforeEach(() => {
+    mockDispatchedCalls = [];
+    mockCampaignData = {
+      id: "camp-nous-1",
+      name: "Campanha",
+      client_id: "tenant-nous",
+      status: "active",
+      analytics_meta: {
+        sequence: [
+          { id: "s1", type: "text", order: 1, text: "Olá! Tudo bem?", triggerMode: "immediate", enabled: true },
+          { id: "s2", type: "text", order: 2, text: "Passo 2", triggerMode: "after_reply", enabled: true },
+        ],
+        dispatchOptions: { waitForReply: true, evolutionInstanceId: "chip-moacir-uuid" },
+      },
+    };
+    mockDispatchData = { id: "disp-origin-1", status: "done", evolution_instance_id: "chip-moacir-uuid" };
+  });
+
+  it("campanha 'paused' (nome do banco): não envia", async () => {
+    mockCampaignData.status = "paused";
+    const res = await chamar();
+    expect(res).toMatchObject({ continued: false, reason: "campaign_paused" });
+    expect(mockDispatchedCalls).toHaveLength(0);
+  });
+
+  it("lote do lead pausado: não envia", async () => {
+    mockDispatchData.status = "paused";
+    const res = await chamar();
+    expect(res).toMatchObject({ continued: false, reason: "lot_stopped" });
+    expect(mockDispatchedCalls).toHaveLength(0);
+  });
+
+  it("chip do lote apagado: não envia", async () => {
+    mockDispatchData.evolution_instance_id = "chip-apagado-uuid";
+    const res = await chamar();
+    expect(res).toMatchObject({ continued: false, reason: "lot_chip_missing" });
+    expect(mockDispatchedCalls).toHaveLength(0);
+  });
+
+  it("mensagem de modelo do WhatsApp oficial (fatura): não envia", async () => {
+    const res = await chamar({
+      instance: "nous-gestao-nous-moacir",
+      data: { messageType: "templateMessage" },
+      message: "✅ Olá, esse é o canal oficial da *HS Consórcios* para *envio de sua Fatura* no WhatsApp!",
+    });
+    expect(res).toMatchObject({ continued: false, reason: "automated_inbound" });
+    expect(mockDispatchedCalls).toHaveLength(0);
+  });
+
+  it("resposta 26 dias depois do passo 1: não envia", async () => {
+    const velho = match();
+    velho.leadImportItem.progress.updatedAt = new Date(Date.now() - 26 * 86400000).toISOString();
+    const res = await chamar(undefined, velho);
+    expect(res).toMatchObject({ continued: false, reason: "reply_too_old" });
+    expect(mockDispatchedCalls).toHaveLength(0);
+  });
+
+  it("resposta de gente, no prazo, lote concluído e chip vivo: envia o passo 2", async () => {
+    const res = await chamar();
+    expect(res.continued).not.toBe(false);
+    expect(mockDispatchedCalls.length).toBeGreaterThan(0);
+  });
+});

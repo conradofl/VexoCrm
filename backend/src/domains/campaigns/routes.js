@@ -3593,8 +3593,8 @@ export function registerCampaignsRoutes(app, deps) {
     const campaignId = normalizeString(req.params.campaignId);
     if (!campaignId) return sendError(res, 400, "MISSING_ID", "Missing campaign id");
     const action = normalizeString(req.body?.action);
-    if (!["pause", "resume", "cancel"].includes(action)) {
-      return sendError(res, 400, "INVALID_ACTION", 'action deve ser "pause", "resume" ou "cancel"');
+    if (!["pause", "resume", "cancel", "end"].includes(action)) {
+      return sendError(res, 400, "INVALID_ACTION", 'action deve ser "pause", "resume", "cancel" ou "end"');
     }
     if (!pgDatabasePool) return sendError(res, 503, "DB_UNAVAILABLE", "Database unavailable");
 
@@ -3623,7 +3623,7 @@ export function registerCampaignsRoutes(app, deps) {
       if (!authorizedClientId) return;
 
       await ensureCampaignDispatchEvolutionInstanceColumn();
-      if (action === "pause" || action === "cancel") {
+      if (action === "pause" || action === "cancel" || action === "end") {
         await ensureCampaignDispatchPausedStatusAllowed();
       }
 
@@ -3675,7 +3675,28 @@ export function registerCampaignsRoutes(app, deps) {
       const { rows } = await pgDatabasePool.query(query, params);
       const affectedLeads = rows.reduce((sum, r) => sum + (Number(r.target_count) || 0), 0);
 
-      if (action === "resume" && rows.length === 0) {
+      // Estado da CAMPANHA acompanha a ação (02/12/2026): antes só os lotes mudavam e a campanha ficava "active" —
+      // "Campanhas Configuradas" mostrava Ativa e "Acompanhar Disparos" mostrava Pausada, e a etapa depois da
+      // resposta continuava saindo. Pausar = campanha "paused"; encerrar = "cancelled" (nada mais sai, nem etapa
+      // depois da resposta). "cancel" (cancelar o que falta) só mexe nos lotes, como sempre.
+      const campaignStatusByAction = { pause: "paused", end: "cancelled" };
+      const newCampaignStatus = campaignStatusByAction[action] || null;
+      if (newCampaignStatus) {
+        await pgDatabasePool.query(
+          `UPDATE public.campaigns SET status = $3, updated_at = now() WHERE id = $1 AND client_id = $2 AND status IS DISTINCT FROM $3`,
+          [campaignId, authorizedClientId, newCampaignStatus]
+        );
+      }
+      let campaignWasPaused = false;
+      if (action === "resume") {
+        const { rows: pausada } = await pgDatabasePool.query(
+          `UPDATE public.campaigns SET status = 'active', updated_at = now() WHERE id = $1 AND client_id = $2 AND status = 'paused' RETURNING id`,
+          [campaignId, authorizedClientId]
+        );
+        campaignWasPaused = pausada.length > 0;
+      }
+
+      if (action === "resume" && rows.length === 0 && !campaignWasPaused) {
         return sendError(
           res,
           400,

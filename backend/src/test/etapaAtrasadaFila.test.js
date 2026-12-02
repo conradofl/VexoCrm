@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 async function banco() {
-  db = await createPgliteDb(`CREATE TABLE public.lead_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), client_id text, phone text,
+  db = await createPgliteDb(`CREATE TABLE public.lead_messages (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), client_id text, phone text, message_text text,
     direction text, wa_message_id text, message_timestamp timestamptz, created_at timestamptz DEFAULT now(), meta jsonb DEFAULT '{}'::jsonb);`);
   return { query: (sql, p) => db.query(sql, p) };
 }

@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { Copy, Pencil, Trash2, ChevronDown, History, Smartphone } from "lucide-react";
+import { Copy, Pencil, Trash2, ChevronDown, History, Smartphone, Pause, Play, Ban } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/leadImports/spreadsheet";
 import { describeCampaignLeads } from "@/lib/leadImports/dispatchVolume";
+import { campaignStateActions, effectiveCampaignStatus } from "@/lib/leadImports/campaignState";
 import { getStableColor } from "@/lib/stableColor";
 import { CAMPAIGN_STATUS_LABELS, type Campaign, type CampaignDispatch } from "@/hooks/useCampanhas";
 import { formatRecurrenceBadge, recurrenceStatusText, getCampaignNextRunLabel } from "@/lib/campaignRecurrence";
@@ -34,7 +35,14 @@ import {
 export function buildCampaignFields(dispatches?: CampaignDispatch[]): RecordField<Campaign>[] {
   return [
     { key: "name", label: "Campanha", render: (c) => c.name },
-    { key: "state", label: "Estado", render: (c) => CAMPAIGN_STATUS_LABELS[c.status] ?? c.status ?? "Rascunho" },
+    {
+      key: "state",
+      label: "Estado",
+      render: (c) => {
+        const status = effectiveCampaignStatus(c, dispatches);
+        return CAMPAIGN_STATUS_LABELS[status] ?? status ?? "Rascunho";
+      },
+    },
     { key: "mode", label: "Modo", render: (c) => (c.mode === "agente" ? "Agente IA" : "Disparo Direto") },
     { key: "leads", label: "Leads", render: (c) => describeCampaignLeads(c.id, dispatches) },
     { key: "date", label: "Criada em", render: (c) => formatDateTime(c.created_at) },
@@ -63,6 +71,11 @@ interface CampaignsTableProps {
   onEditCampaign: (campaign: Campaign) => void;
   onDuplicateCampaign: (campaign: Campaign) => void;
   onDeleteCampaign: (campaign: Campaign) => void;
+  /** Pausar: pausa os lotes e a campanha (nada sai, nem etapa depois da resposta). */
+  onPauseCampaign?: (campaign: Campaign) => Promise<void> | void;
+  onResumeCampaign?: (campaign: Campaign) => Promise<void> | void;
+  /** Encerrar: cancela o que falta e marca a campanha como cancelada. */
+  onEndCampaign?: (campaign: Campaign) => Promise<void> | void;
 }
 
 const NO_DISPATCHES: CampaignDispatch[] = [];
@@ -80,6 +93,9 @@ export function CampaignsTable({
   onEditCampaign,
   onDuplicateCampaign,
   onDeleteCampaign,
+  onPauseCampaign,
+  onResumeCampaign,
+  onEndCampaign,
 }: CampaignsTableProps) {
   const { toast } = useToast();
   const [optimisticChips, setOptimisticChips] = useState<Record<string, string>>({});
@@ -255,6 +271,52 @@ export function CampaignsTable({
             <span>Envios</span>
           </Button>
         )}
+        {(() => {
+          const acoes = campaignStateActions(effectiveCampaignStatus(c, effectiveDispatches));
+          return (
+            <>
+              {onPauseCampaign && acoes.pause && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1 rounded-xl text-xs"
+                  data-testid={`campaign-pause-${c.id}`}
+                  title="Pausar: nada desta campanha sai, nem a etapa depois da resposta"
+                  onClick={() => void onPauseCampaign(c)}
+                >
+                  <Pause className="h-3.5 w-3.5" />
+                  <span>Pausar</span>
+                </Button>
+              )}
+              {onResumeCampaign && acoes.resume && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1 rounded-xl text-xs"
+                  data-testid={`campaign-resume-${c.id}`}
+                  title="Retomar: os lotes pausados voltam para a fila"
+                  onClick={() => void onResumeCampaign(c)}
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Retomar</span>
+                </Button>
+              )}
+              {onEndCampaign && acoes.end && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1 rounded-xl text-xs text-amber-600 border-amber-200/40 hover:bg-amber-50 dark:hover:bg-amber-950/20"
+                  data-testid={`campaign-end-${c.id}`}
+                  title="Encerrar: cancela o que falta e para a campanha de vez. O histórico fica."
+                  onClick={() => void onEndCampaign(c)}
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  <span>Encerrar</span>
+                </Button>
+              )}
+            </>
+          );
+        })()}
         <Button
           size="sm"
           variant="outline"
@@ -400,9 +462,9 @@ export function CampaignsTable({
               variant="outline"
               className={cn(
                 "text-[10px] font-bold uppercase",
-                c.status === "active"
+                effectiveCampaignStatus(c, effectiveDispatches) === "active"
                   ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : c.status === "paused"
+                  : effectiveCampaignStatus(c, effectiveDispatches) === "paused"
                   ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                   : "border-slate-300/80 bg-slate-100/50 text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-300"
               )}

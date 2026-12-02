@@ -62,6 +62,7 @@ import { buildQuotaGateForWebhook } from "../services/campaignQuotaGate.js";
 import { getLeadClientN8nSettings } from "../services/n8nSettings.js";
 import { evaluateReplySendGate } from "./sendGate.js";
 import { phoneSpellingsOf } from "../services/canonicalPhone.js";
+import { evaluateReplyContinuation, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
 
 const { appendLeadMessage } = createLeadMessaging({
   supabase,
@@ -920,6 +921,29 @@ export async function startNextCampaignLeadInQueue({ campaign, clientId, replied
   const steps = analyticsMeta.sequence.filter((step) => step.enabled);
   if (analyticsMeta.dispatchOptions?.waitForReply !== true || steps.length === 0) {
     return { started: false, reason: "campaign_not_wait_for_reply" };
+  }
+
+  // Campanha parada não inicia ninguém; com lotes, só inicia se ainda houver lote vivo (campaign/replyGuard.js).
+  // A GD 1 mandou mensagem fria a 3 contatos do Caio em 26/11 com todos os lotes pausados ou concluídos.
+  if (isCampaignStopped(campaign.status)) {
+    logCampaignReplyFlow("info", "queue_blocked_campaign_stopped", { clientId, campaignId: campaign.id, status: campaign.status });
+    return { started: false, reason: "campaign_stopped" };
+  }
+  {
+    const { data: lotes, error: lotesError } = await supabase
+      .from("campaign_dispatches")
+      .select("status")
+      .eq("campaign_id", campaign.id);
+    if (lotesError && !isMissingSchemaError(lotesError)) {
+      // Sem saber o estado dos lotes, não inicia envio frio (nunca libera no escuro). Tabela de lotes ausente (banco sem
+      // o sistema de lotes) = campanha sem lotes, como antes.
+      console.error("[campaigns] proximo da fila recusado: lotes ilegiveis", { campaignId: campaign.id, error: lotesError.message });
+      return { started: false, reason: "lots_unreadable" };
+    }
+    if (!queueAllowedByLots((lotesError ? [] : lotes || []).map((l) => l.status))) {
+      logCampaignReplyFlow("info", "queue_blocked_no_live_lot", { clientId, campaignId: campaign.id });
+      return { started: false, reason: "no_live_lot" };
+    }
   }
 
   // Sem origem, buildDispatchLeads devolveria a base inteira de planilhas. Mesma regra dos outros pontos de lote
@@ -2577,12 +2601,9 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
       return { continued: false, reason: "campaign_not_found" };
     }
 
-    // Trava de campanha pausada: interrompe imediatamente
-    const isPaused =
-      campaign.status === "pausada" ||
-      String(campaign.status || "").toLowerCase() === "pausada" ||
-      campaignMatch?.status === "pausada" ||
-      String(campaignMatch?.status || "").toLowerCase() === "pausada";
+    // Trava de campanha parada: interrompe imediatamente. Antes comparava só com "pausada", palavra que o banco nunca
+    // usa ("paused", "cancelled"...): a GD 1 pausada seguiu mandando etapa (02/12/2026). Regra em campaign/replyGuard.js.
+    const isPaused = isCampaignStopped(campaign.status) || isCampaignStopped(campaignMatch?.status);
 
     if (isPaused) {
       console.log("[continueCampaignLeadFromReply] Campanha pausada — interrompendo avanço de lead:", {
@@ -2654,7 +2675,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     try {
       let { data: dispRec, error: dispErr } = await supabase
         .from("campaign_dispatches")
-        .select("id, steps, dispatch_options, evolution_instance_id")
+        .select("id, status, steps, dispatch_options, evolution_instance_id")
         .eq("id", dispatchId)
         .maybeSingle();
       if (dispErr && (dispErr.code === "42703" || String(dispErr.message || "").includes("dispatch_options"))) {
@@ -2663,7 +2684,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         );
         const retry = await supabase
           .from("campaign_dispatches")
-          .select("id, steps, evolution_instance_id")
+          .select("id, status, steps, evolution_instance_id")
           .eq("id", dispatchId)
           .maybeSingle();
         dispRec = retry.data;
@@ -2671,6 +2692,53 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
       if (dispRec) dispatchSnapshot = dispRec;
     } catch (err) {
       console.warn("[continueCampaignLeadFromReply] failed to load dispatch snapshot:", err?.message || err);
+    }
+  }
+
+  // Trava do envio liberado pela resposta (campaign/replyGuard.js): lote pausado ou cancelado, chip do lote apagado,
+  // resposta que chega mais de 7 dias depois do passo 1, ou mensagem de robô (fatura, cobrança, resposta automática).
+  // Nada é escrito no progresso: o lead continua esperando e uma resposta de gente, dentro do prazo, ainda libera.
+  {
+    let lotChipExists = null;
+    const lotChipId = normalizeString(dispatchSnapshot?.evolution_instance_id);
+    if (lotChipId) {
+      try {
+        const chips = await getLeadClientEvolutionInstances(clientId);
+        lotChipExists = Array.isArray(chips) ? chips.some((chip) => String(chip?.id) === lotChipId) : null;
+      } catch {
+        lotChipExists = null; // leitura falhou: não dá para afirmar que o chip sumiu
+      }
+    }
+    let firstSentAt = null;
+    if (pgDatabasePool) {
+      try {
+        const phoneVariants = Array.from(buildPhoneLookupVariants(phone) || [phone]);
+        const { rows } = await pgDatabasePool.query(
+          `SELECT min(coalesce(sent_at, created_at)) AS first_sent_at FROM public.campaign_dispatch_runs
+           WHERE campaign_id::text = $1 AND phone = ANY($2::text[]) AND status = 'sent'`,
+          [String(campaign.id), phoneVariants]
+        );
+        firstSentAt = rows?.[0]?.first_sent_at ? new Date(rows[0].first_sent_at).toISOString() : null;
+      } catch {
+        firstSentAt = null;
+      }
+    }
+    const guard = evaluateReplyContinuation({
+      campaign,
+      lot: dispatchSnapshot,
+      lotChipExists,
+      progress: firstSentAt ? { ...progress, firstSentAt } : progress,
+      inbound: readInboundShape(replyPayload),
+    });
+    if (!guard.allowed) {
+      logCampaignReplyFlow("info", "reply_progression_blocked", {
+        clientId,
+        campaignId: campaign.id,
+        dispatchId: dispatchSnapshot?.id || dispatchId || null,
+        phone: maskPhoneForLog(phone),
+        reason: guard.reason,
+      });
+      return { continued: false, reason: guard.reason };
     }
   }
 

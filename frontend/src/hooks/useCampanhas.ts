@@ -1516,7 +1516,7 @@ export function useDispatchSummary(
 
 export interface DispatchBulkActionResult {
   success: boolean;
-  action: "pause" | "resume" | "cancel";
+  action: "pause" | "resume" | "cancel" | "end";
   affectedDispatches: number;
   affectedLeads: number;
   // Só vem preenchido quando "resume" foi pedido com uma data/hora — é o
@@ -1535,7 +1535,8 @@ export function useCampaignDispatchBulkAction() {
       scheduledAt,
     }: {
       campaignId: string;
-      action: "pause" | "resume" | "cancel";
+      // "end" = encerrar: cancela os lotes que faltam e marca a campanha como cancelada (nada mais sai).
+      action: "pause" | "resume" | "cancel" | "end";
       // ISO — só faz sentido com action "resume". Omitido = retomar agora
       // (comportamento de sempre).
       scheduledAt?: string;
@@ -1553,6 +1554,8 @@ export function useCampaignDispatchBulkAction() {
       qc.invalidateQueries({ queryKey: ["dispatch-summary"] });
       qc.invalidateQueries({ queryKey: ["all-dispatches"] });
       qc.invalidateQueries({ queryKey: ["campaign-dispatches"] });
+      // Pausar/encerrar também muda o estado da campanha: "Campanhas Configuradas" precisa ler de novo.
+      qc.invalidateQueries({ queryKey: ["campaigns"] });
     },
   });
 }

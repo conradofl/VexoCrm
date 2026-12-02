@@ -177,12 +177,13 @@ async function mundo({ falharContagem = false } = {}) {
     }
     return d;
   };
-  const retomar = async () => {
+  const acao = async (action) => {
     const out = { status: 200, body: null };
     const res = { status(c) { out.status = c; return res; }, json(b) { out.body = b; return res; } };
-    await handlers["POST /api/campaigns/:campaignId/dispatches/bulk-action"]({ params: { campaignId: camp.id }, body: { action: "resume" }, authAccess: { uid: "u" } }, res);
+    await handlers["POST /api/campaigns/:campaignId/dispatches/bulk-action"]({ params: { campaignId: camp.id }, body: { action }, authAccess: { uid: "u" } }, res);
     return out;
   };
+  const retomar = () => acao("resume");
   const rodar = async (dispatch) => {
     const { rows: [campanha] } = await db.query("SELECT * FROM campaigns WHERE id = $1", [camp.id]);
     await routes.runCampaignDispatch({ dispatch, campaign: campanha, supabase });
@@ -191,7 +192,7 @@ async function mundo({ falharContagem = false } = {}) {
   const conferir = (dispatchIds) => conferirClaimedDoBoot(pool, { dispatchIds, esperaMs: 0 });
   const estado = async (id) =>
     (await db.query("SELECT status, error_message, sent_count, finished_at FROM campaign_dispatches WHERE id = $1", [id])).rows[0];
-  return { db, camp, leads, lote, retomar, rodar, estado, routes, boot, conferir };
+  return { db, camp, leads, lote, retomar, acao, rodar, estado, routes, boot, conferir };
 }
 
 describe("SPEC 13 — Retomar lote 'interrupted' (Postgres real, agendador de verdade)", () => {
@@ -361,5 +362,45 @@ describe("SPEC 13 — boot (recoverOrphanDispatches): lote completo fecha 'done'
     await w.routes.runDueIndependentDispatches({ limit: 10 });
     expect(enviados).not.toContain(w.leads[2].telefone);
     expect(enviados).toHaveLength(4);
+  }, SLOW);
+});
+
+// 02/12/2026 (GD 1): pausar só mexia nos lotes; a campanha ficava "active" e a etapa depois da resposta seguia saindo.
+describe("Pausar / retomar / encerrar mudam a CAMPANHA também", () => {
+  const estadoCampanha = async (w) => (await w.db.query("SELECT status FROM campaigns WHERE id = $1", [w.camp.id])).rows[0].status;
+
+  it("pausar → campanha 'paused'; retomar → 'active'; encerrar → 'cancelled' e lotes pendentes cancelados", async () => {
+    const w = await mundo();
+    const d = await w.lote({ status: "scheduled" });
+    await w.db.query("UPDATE campaigns SET status = 'active' WHERE id = $1", [w.camp.id]);
+
+    expect((await w.acao("pause")).status).toBe(200);
+    expect(await estadoCampanha(w)).toBe("paused");
+    expect((await w.estado(d.id)).status).toBe("paused");
+
+    expect((await w.acao("resume")).status).toBe(200);
+    expect(await estadoCampanha(w)).toBe("active");
+
+    const fim = await w.acao("end");
+    expect(fim.status).toBe(200);
+    expect(await estadoCampanha(w)).toBe("cancelled");
+    expect((await w.estado(d.id)).status).toBe("cancelled");
+  }, SLOW);
+
+  it("retomar campanha pausada sem lote para retomar: volta a 'active' sem erro", async () => {
+    const w = await mundo();
+    await w.lote({ status: "done", enviadosAntes: 7 });
+    await w.db.query("UPDATE campaigns SET status = 'paused' WHERE id = $1", [w.camp.id]);
+    const out = await w.acao("resume");
+    expect(out.status).toBe(200);
+    expect(await estadoCampanha(w)).toBe("active");
+  }, SLOW);
+
+  it("cancelar o que falta (cancel) não mexe no estado da campanha", async () => {
+    const w = await mundo();
+    await w.lote({ status: "scheduled" });
+    await w.db.query("UPDATE campaigns SET status = 'active' WHERE id = $1", [w.camp.id]);
+    expect((await w.acao("cancel")).status).toBe(200);
+    expect(await estadoCampanha(w)).toBe("active");
   }, SLOW);
 });
