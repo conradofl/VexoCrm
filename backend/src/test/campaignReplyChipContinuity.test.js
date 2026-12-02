@@ -310,18 +310,21 @@ describe("trava da resposta (campaign/replyGuard.js) dentro de continueCampaignL
     mockDispatchData = { id: "disp-origin-1", status: "done", evolution_instance_id: "chip-moacir-uuid" };
   });
 
-  it("campanha 'paused' (nome do banco): não envia", async () => {
-    mockCampaignData.status = "paused";
-    const res = await chamar();
-    expect(res).toMatchObject({ continued: false, reason: "campaign_paused" });
+  it("campanha encerrada ('cancelled' ou 'archived'): não envia", async () => {
+    for (const status of ["cancelled", "archived"]) {
+      mockCampaignData.status = status;
+      const res = await chamar();
+      expect(res).toMatchObject({ continued: false, reason: "campaign_ended" });
+    }
     expect(mockDispatchedCalls).toHaveLength(0);
   });
 
-  it("lote do lead pausado: não envia", async () => {
-    mockDispatchData.status = "paused";
+  it("campanha 'paused' (pausada para editar) ou lote pausado/cancelado: a etapa de quem respondeu NÃO é barrada", async () => {
+    mockCampaignData.status = "paused";
+    mockDispatchData.status = "cancelled";
     const res = await chamar();
-    expect(res).toMatchObject({ continued: false, reason: "lot_stopped" });
-    expect(mockDispatchedCalls).toHaveLength(0);
+    expect(res.continued).not.toBe(false);
+    expect(mockDispatchedCalls.length).toBeGreaterThan(0);
   });
 
   it("chip do lote apagado: não envia", async () => {

@@ -62,7 +62,7 @@ import { buildQuotaGateForWebhook } from "../services/campaignQuotaGate.js";
 import { getLeadClientN8nSettings } from "../services/n8nSettings.js";
 import { evaluateReplySendGate } from "./sendGate.js";
 import { phoneSpellingsOf } from "../services/canonicalPhone.js";
-import { evaluateReplyContinuation, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
+import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
 
 const { appendLeadMessage } = createLeadMessaging({
   supabase,
@@ -2601,18 +2601,18 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
       return { continued: false, reason: "campaign_not_found" };
     }
 
-    // Trava de campanha parada: interrompe imediatamente. Antes comparava só com "pausada", palavra que o banco nunca
-    // usa ("paused", "cancelled"...): a GD 1 pausada seguiu mandando etapa (02/12/2026). Regra em campaign/replyGuard.js.
-    const isPaused = isCampaignStopped(campaign.status) || isCampaignStopped(campaignMatch?.status);
+    // Campanha ENCERRADA (cancelada, arquivada): interrompe. Pausada segue: pausar para as aberturas, não a etapa de quem
+    // já recebeu o passo 1 e respondeu (Advocacia Almeida, 02/12/2026). Regra em campaign/replyGuard.js, PAUSAR x ENCERRAR.
+    const isEnded = isCampaignEnded(campaign.status) || isCampaignEnded(campaignMatch?.status);
 
-    if (isPaused) {
-      console.log("[continueCampaignLeadFromReply] Campanha pausada — interrompendo avanço de lead:", {
+    if (isEnded) {
+      console.log("[continueCampaignLeadFromReply] Campanha encerrada — interrompendo avanço de lead:", {
         clientId,
         campaignId: campaign.id,
         campaignName: campaign.name,
         status: campaign.status,
       });
-      return { continued: false, reason: "campaign_paused" };
+      return { continued: false, reason: "campaign_ended" };
     }
 
   const leadImportItem = campaignMatch.leadImportItem || null;
@@ -2695,7 +2695,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     }
   }
 
-  // Trava do envio liberado pela resposta (campaign/replyGuard.js): lote pausado ou cancelado, chip do lote apagado,
+  // Trava do envio liberado pela resposta (campaign/replyGuard.js): campanha encerrada, chip do lote apagado,
   // resposta que chega mais de 7 dias depois do passo 1, ou mensagem de robô (fatura, cobrança, resposta automática).
   // Nada é escrito no progresso: o lead continua esperando e uma resposta de gente, dentro do prazo, ainda libera.
   {

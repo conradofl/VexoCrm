@@ -71,7 +71,7 @@ interface CampaignsTableProps {
   onEditCampaign: (campaign: Campaign) => void;
   onDuplicateCampaign: (campaign: Campaign) => void;
   onDeleteCampaign: (campaign: Campaign) => void;
-  /** Pausar: pausa os lotes e a campanha (nada sai, nem etapa depois da resposta). */
+  /** Pausar: para as aberturas (lotes e campanha pausados); quem já recebeu a abertura e responder ainda recebe a etapa seguinte. */
   onPauseCampaign?: (campaign: Campaign) => Promise<void> | void;
   onResumeCampaign?: (campaign: Campaign) => Promise<void> | void;
   /** Encerrar: cancela o que falta e marca a campanha como cancelada. */
@@ -281,7 +281,7 @@ export function CampaignsTable({
                   variant="outline"
                   className="h-8 gap-1 rounded-xl text-xs"
                   data-testid={`campaign-pause-${c.id}`}
-                  title="Pausar: nada desta campanha sai, nem a etapa depois da resposta"
+                  title="Pausar: para de mandar a abertura para gente nova. Quem já recebeu e responder ainda recebe a próxima etapa. Para parar tudo, use Encerrar."
                   onClick={() => void onPauseCampaign(c)}
                 >
                   <Pause className="h-3.5 w-3.5" />

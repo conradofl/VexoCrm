@@ -7,8 +7,8 @@
 // "pausada", palavra que o banco nunca usa (o banco usa "active", "paused", "cancelled"...), então nada barrava.
 //
 // Regras (funções puras, testadas em test/campaignReplyGuard.test.js):
-//  1. campanha parada (pausada, cancelada, arquivada, com falha) não envia;
-//  2. lote do lead pausado ou cancelado não envia;
+//  1. campanha ENCERRADA (cancelada ou arquivada) não envia;
+//  2. (removida em 02/12/2026, ver abaixo) lote pausado ou cancelado NÃO barra mais;
 //  3. lote cujo chip não existe mais não envia ("sem chip");
 //  4. resposta que chega mais de REPLY_MAX_AGE_DAYS depois do passo 1 não libera etapa;
 //  5. mensagem de robô (modelo do WhatsApp oficial, botões, resposta automática, boleto, cobrança) não conta como
@@ -16,18 +16,35 @@
 
 export const REPLY_MAX_AGE_DAYS = 7;
 
+//
+// PAUSAR x ENCERRAR (02/12/2026, tarde, Advocacia Almeida, "Terço de férias - Servidor Público - 3"): com as regras 1 e 2
+// valendo para "pausada" e para lote parado, a Rose Mary recebeu a abertura às 14:29, a equipe pausou a campanha para
+// mexer no intervalo (lotes antigos cancelados, novos criados pausados) e o "Sim" dela às 15:48 não liberou a etapa 2.
+// Lote pausa sozinho por cota do chip, fim da janela ou chip caído, e editar a campanha cancela lotes: a etapa de quem JÁ
+// está na conversa não pode depender disso. Regra desde então:
+//  - PAUSAR (campanha "paused", lote pausado/cancelado) para as ABERTURAS (passo 1 para gente nova, fila do próximo lead);
+//    quem já recebeu a abertura e responde dentro de REPLY_MAX_AGE_DAYS recebe a etapa seguinte;
+//  - ENCERRAR (campanha "cancelled") ou ARQUIVAR para tudo, inclusive a etapa depois da resposta.
+// O caso da GD 1 continua barrado pelas regras 3, 4 e 5 (chip apagado, 26 dias, robô de fatura).
+
 const CAMPAIGN_STOPPED = new Set(["paused", "pausada", "cancelled", "cancelada", "archived", "arquivada", "failed"]);
+const CAMPAIGN_ENDED = new Set(["cancelled", "cancelada", "archived", "arquivada"]);
 const LOT_STOPPED = new Set(["paused", "pausado", "pausada", "cancelled", "cancelado", "cancelada"]);
 const LOT_LIVE = new Set(["scheduled", "running", "processing"]);
 
 const norm = (v) => String(v ?? "").trim().toLowerCase();
 
-/** Campanha em estado que não pode enviar nada (nem etapa depois da resposta, nem próximo da fila). */
+/** Campanha em estado que não pode ABRIR conversa nova (passo 1, fila do próximo lead). Pausada entra aqui. */
 export function isCampaignStopped(status) {
   return CAMPAIGN_STOPPED.has(norm(status));
 }
 
-/** Lote em estado que não pode enviar. */
+/** Campanha encerrada ou arquivada: nem a etapa depois da resposta sai. Pausada NÃO entra aqui. */
+export function isCampaignEnded(status) {
+  return CAMPAIGN_ENDED.has(norm(status));
+}
+
+/** Lote em estado que não pode enviar ABERTURA. Não barra a etapa depois da resposta (ver PAUSAR x ENCERRAR). */
 export function isLotStopped(status) {
   return LOT_STOPPED.has(norm(status));
 }
@@ -142,8 +159,7 @@ export function isReplyTooOld(progress, nowMs = Date.now(), maxAgeDays = REPLY_M
  * lotChipExists: false quando o chip do lote foi apagado; null/undefined quando não deu para saber (não barra).
  */
 export function evaluateReplyContinuation({ campaign, lot = null, lotChipExists = null, progress = {}, inbound = {}, nowMs = Date.now() }) {
-  if (isCampaignStopped(campaign?.status)) return { allowed: false, reason: "campaign_stopped" };
-  if (lot && isLotStopped(lot.status)) return { allowed: false, reason: "lot_stopped" };
+  if (isCampaignEnded(campaign?.status)) return { allowed: false, reason: "campaign_ended" };
   if (lot && lot.evolution_instance_id && lotChipExists === false) return { allowed: false, reason: "lot_chip_missing" };
   if (isReplyTooOld(progress, nowMs)) return { allowed: false, reason: "reply_too_old" };
   if (isAutomatedInbound(inbound)) return { allowed: false, reason: "automated_inbound" };
