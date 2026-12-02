@@ -37,6 +37,7 @@ import { useCampaignRecipients, fetchCampaignsApi, type CampaignRecipientItem } 
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
+import { baixarCsvDoServidorComoXlsx, nomeArquivoSeguro } from "@/lib/planilha";
 
 interface CampaignRecipientsDialogProps {
   campaignId: string | null;
@@ -81,21 +82,13 @@ export function CampaignRecipientsDialog({
 
       if (!res.ok) throw new Error("Falha ao exportar relatório CSV");
 
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      const rawName = (data?.campaignName || "campanha").replace(/[^a-zA-Z0-9_-]/g, "_");
+      const rawName = nomeArquivoSeguro(data?.campaignName || "campanha");
       const fileName = statusFilter === "pending"
-        ? `campanha_${rawName}_pendentes_na_fila.csv`
-        : `destinatarios-${rawName}.csv`;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+        ? `campanha_${rawName}_pendentes_na_fila`
+        : `destinatarios-${rawName}`;
+      await baixarCsvDoServidorComoXlsx(res, fileName, "Destinatários");
 
-      toast({ title: "Relatório CSV baixado com sucesso" });
+      toast({ title: "Planilha baixada com sucesso" });
     } catch (err: any) {
       toast({ title: "Erro na exportação", description: err.message, variant: "destructive" });
     } finally {
@@ -200,7 +193,7 @@ export function CampaignRecipientsDialog({
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              Exportar CSV
+              Exportar planilha
             </Button>
           </div>
         </DialogHeader>

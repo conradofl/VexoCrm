@@ -163,6 +163,7 @@ import { syncDailyStalledNotificationsForAllTenants } from "../../services/leadR
 import { isRunInternalNote, markRunSendStarted, markRunSequenceCut, runErrorForDisplay } from "../../services/runSendMarker.js";
 import { comEnvioRegistrado } from "../../services/shutdownSignal.js";
 import { getNextLeadSend, validateLeadInterval } from "../../campaign/leadInterval.js";
+import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
 
 export {
   MESSAGE_EFFECTIVENESS_MIN_SENT,
@@ -3813,7 +3814,8 @@ export function registerCampaignsRoutes(app, deps) {
     if (s.includes("HTTP 500") || s.includes("HTTP 502") || s.includes("HTTP 503")) {
       return "Instabilidade temporária no servidor Evolution";
     }
-    return s.length > 80 ? `${s.slice(0, 77)}...` : s;
+    // Motivo completo (antes cortava em 80 caracteres: "pulado por de..."). Só limita texto técnico gigante.
+    return s.length > 1000 ? `${s.slice(0, 997)}...` : s;
   }
 
   // GET /api/campaigns/dispatches/:dispatchId/recipients — Lista completa de destinatários com status, motivo e exportação
@@ -3923,15 +3925,11 @@ export function registerCampaignsRoutes(app, deps) {
           "Lote",
           "Detalhe tecnico",
         ];
-        const esc = (v) => {
-          const s = v == null ? "" : String(v);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        };
-        const lines = [header.join(",")];
+        const lines = [csvLine(header)];
         for (const r of filteredRecipients) {
-          const sentDateStr = r.sentAt ? new Date(r.sentAt).toLocaleString("pt-BR") : (r.attemptedAt ? new Date(r.attemptedAt).toLocaleString("pt-BR") : "");
+          const sentDateStr = formatDataHoraBR(r.sentAt || r.attemptedAt);
           lines.push(
-            [
+            csvLine([
               r.nome,
               r.telefone,
               r.statusLabel,
@@ -3940,14 +3938,12 @@ export function registerCampaignsRoutes(app, deps) {
               r.campaignName,
               r.dispatchName,
               r.technicalDetails || "",
-            ]
-              .map(esc)
-              .join(",")
+            ])
           );
         }
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", `attachment; filename="destinatarios-${dispatch.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv"`);
-        return res.send(lines.join("\n"));
+        return res.send(CSV_BOM + lines.join("\r\n") + "\r\n");
       }
 
       const sentCount = recipients.filter((r) => r.status === "sent").length;
@@ -4405,16 +4401,12 @@ export function registerCampaignsRoutes(app, deps) {
           "Motivo Falha",
           "Lote",
         ];
-        const esc = (v) => {
-          const s = v == null ? "" : String(v);
-          return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        };
-        const lines = [header.join(",")];
+        const lines = [csvLine(header)];
         for (const r of filtered) {
-          const sentDateStr = r.sentAt ? new Date(r.sentAt).toLocaleString("pt-BR") : "";
-          const repliedDateStr = r.repliedAt ? new Date(r.repliedAt).toLocaleString("pt-BR") : "";
+          const sentDateStr = formatDataHoraBR(r.sentAt);
+          const repliedDateStr = formatDataHoraBR(r.repliedAt);
           lines.push(
-            [
+            csvLine([
               r.nome,
               r.telefone,
               r.statusLabel,
@@ -4424,9 +4416,7 @@ export function registerCampaignsRoutes(app, deps) {
               r.lastInboundText || "",
               r.failureReason || "",
               r.dispatchName || "",
-            ]
-              .map(esc)
-              .join(",")
+            ])
           );
         }
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -4434,7 +4424,7 @@ export function registerCampaignsRoutes(app, deps) {
           "Content-Disposition",
           `attachment; filename="destinatarios-${(campaign.name || "campanha").replace(/[^a-zA-Z0-9_-]/g, "_")}.csv"`
         );
-        return res.send(lines.join("\n"));
+        return res.send(CSV_BOM + lines.join("\r\n") + "\r\n");
       }
 
       // 9. Retorno JSON
@@ -4750,14 +4740,10 @@ export function registerCampaignsRoutes(app, deps) {
       const rawFormat = normalizeString(req.query.format);
       if (rawFormat && rawFormat.toLowerCase() === "csv") {
         const header = ["Nome", "Telefone", "Status", "Data e hora do envio", "Motivo da falha", "Campanha", "Lote", "Detalhe tecnico"];
-        const esc = (v) => {
-          const s = v == null ? "" : String(v);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        };
-        const lines = [header.join(",")];
+        const lines = [csvLine(header)];
         for (const r of formattedRows) {
-          const sentDateStr = r.sent_at ? new Date(r.sent_at).toLocaleString("pt-BR") : (r.created_at ? new Date(r.created_at).toLocaleString("pt-BR") : "");
-          lines.push([
+          const sentDateStr = formatDataHoraBR(r.sent_at || r.created_at);
+          lines.push(csvLine([
             r.nome,
             r.phone,
             "Falhou",
@@ -4766,11 +4752,11 @@ export function registerCampaignsRoutes(app, deps) {
             r.campaignName,
             r.dispatchName,
             r.error_message || "",
-          ].map(esc).join(","));
+          ]));
         }
         res.setHeader("Content-Type", "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", `attachment; filename="falhas-${dispatch.name.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv"`);
-        return res.send(lines.join("\n"));
+        return res.send(CSV_BOM + lines.join("\r\n") + "\r\n");
       }
 
       res.json({ dispatchId, dispatchName: dispatch.name, failedCount: formattedRows.length, items: formattedRows });

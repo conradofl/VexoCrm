@@ -5,6 +5,7 @@ import { fetchApi, readApiErrorMessage } from "@/lib/api";
 import type { DashboardPeriod, DashboardRange } from "@/hooks/useDashboard";
 import { buildDashboardPeriodQuery } from "@/hooks/useDashboard";
 import type { DashboardPlanResponse, PlanExportList, PlanItemInput, StoredPlanItem } from "@/lib/dashboard/plan";
+import { baixarCsvDoServidorComoXlsx } from "@/lib/planilha";
 
 // "unavailable" = o servidor ainda não tem onde guardar o plano (deploy sem a tabela): a aba diz isso e não grava.
 export type DashboardPlanState = { status: "ready"; plan: DashboardPlanResponse } | { status: "unavailable" };
@@ -87,16 +88,8 @@ export function useDownloadPlanSheet(clientId: string) {
       timeoutMs: 60000,
     });
     if (!res.ok) throw new Error(await readApiErrorMessage(res, "Não foi possível baixar a planilha."));
-    const blob = await res.blob();
     const disposition = res.headers.get("content-disposition") || "";
     const filename = /filename="([^"]+)"/.exec(disposition)?.[1] || `plano-${list}.csv`;
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    await baixarCsvDoServidorComoXlsx(res, filename, "Plano");
   };
 }

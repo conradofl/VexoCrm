@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import * as XLSX from "xlsx";
 import {
   Database,
   Phone,
@@ -185,6 +184,7 @@ import { LeadCustomFieldsSection } from "@/components/leads/LeadCustomFieldsSect
 import { ImportCountsSummary } from "@/components/leads/ImportCountsSummary";
 import { countImportRows, formatImportResultMessage, type ImportCounts } from "@/lib/leadImports/importCounts";
 import { OptOutSkipNotice } from "@/components/leads/OptOutSkipNotice";
+import { baixarXlsx, formatDataHoraBR } from "@/lib/planilha";
 
 export function toggleStageFilter(current: string[], stageToToggle: string): string[] {
   if (stageToToggle === "all") {
@@ -1591,8 +1591,8 @@ export default function BancoDeDados() {
           "Temperatura": l.temperature || "warm",
           "Tags": Array.isArray(l.tags) ? l.tags.join(", ") : "",
           "Resumo IA": l.raw_chat_summary || "",
-          "Última Interação": l.last_interaction_at ? new Date(l.last_interaction_at).toLocaleString("pt-BR") : "",
-          "Data de Cadastro": new Date(l.created_at).toLocaleString("pt-BR"),
+          "Última Interação": formatDataHoraBR(l.last_interaction_at),
+          "Data de Cadastro": formatDataHoraBR(l.created_at),
         };
         const campos = (l.dados as any)?.campos;
         customKeyList.forEach((key) => {
@@ -1601,10 +1601,9 @@ export default function BancoDeDados() {
         return row;
       });
 
-      const ws = XLSX.utils.json_to_sheet(exportData);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Leads");
-      XLSX.writeFile(wb, `leads_${clientId}_${Date.now()}.xlsx`);
+      // Toda célula como texto: telefone não vira 5,51E+12 e campo personalizado sai como foi gravado.
+      const colunas = exportData.length > 0 ? Object.keys(exportData[0]) : ["ID", "Nome", "Telefone (E.164)"];
+      baixarXlsx(`leads_${clientId}_${Date.now()}`, colunas, exportData.map((row) => colunas.map((c) => row[c] as string | number | null | undefined)), "Leads");
 
       toast.success(`Planilha Excel (.xlsx) baixada com ${allLeads.length.toLocaleString("pt-BR")} leads!`, { id: progressToast });
     } catch (err: any) {

@@ -1,3 +1,4 @@
+import { buildCsv, formatDataHoraBR } from "./planilhaPtBr.js";
 // backend/src/services/dashboardPlan.js
 //
 // Plano de ação do Dashboard, gravado no servidor (tabela dashboard_action_plans).
@@ -216,28 +217,10 @@ export function isMissingPlanTable(err) {
 // ── Planilha ──────────────────────────────────────────────────────────────
 // Separador ";" e BOM: abre certo no Excel em português. Célula que começa com = + - @ ganha apóstrofo para não
 // virar fórmula quando a planilha é aberta (nome de contato vem de fora).
-function csvCell(value) {
-  let v = value === null || value === undefined ? "" : String(value);
-  if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`;
-  return /[";\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-}
-
-export function buildCsv(header, rows) {
-  return "﻿" + [header, ...rows].map((row) => row.map(csvCell).join(";")).join("\r\n") + "\r\n";
-}
+export { buildCsv };
 
 function formatSaoPaulo(isoString) {
-  if (!isoString) return "";
-  const d = new Date(isoString);
-  if (Number.isNaN(d.getTime())) return "";
-  return new Intl.DateTimeFormat("pt-BR", {
-    timeZone: "America/Sao_Paulo",
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d);
+  return formatDataHoraBR(isoString);
 }
 
 export function waitingCsv(queue) {

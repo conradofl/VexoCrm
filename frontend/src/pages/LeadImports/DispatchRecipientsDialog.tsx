@@ -15,6 +15,7 @@ import { DispatchStopNotice, describePendingRecipient } from "@/components/campa
 import { OutsideSendWindowError } from "@/lib/dispatchTrigger";
 import { useOutsideSendWindowConfirm } from "@/components/campaigns/OutsideSendWindowDialog";
 import { useRepeatContactsGuard } from "@/components/campaigns/RepeatContactsDialog";
+import { baixarCsvDoServidorComoXlsx, nomeArquivoSeguro } from "@/lib/planilha";
 
 interface DispatchRecipientsDialogProps {
   dispatchId: string | null;
@@ -55,16 +56,7 @@ export function DispatchRecipientsDialog({ dispatchId, onClose, onDeleted }: Dis
 
       if (!res.ok) throw new Error("Falha ao exportar relatório CSV");
 
-      const blob = await res.blob();
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      const fileName = `destinatarios-${(data?.dispatchName || "lote").replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      await baixarCsvDoServidorComoXlsx(res, `destinatarios-${nomeArquivoSeguro(data?.dispatchName || "lote")}`, "Destinatários");
 
       toast({ title: "Relatório baixado com sucesso" });
     } catch (err: any) {
@@ -276,7 +268,7 @@ export function DispatchRecipientsDialog({ dispatchId, onClose, onDeleted }: Dis
               className="h-8 border-border rounded-xl text-xs font-semibold gap-1.5"
             >
               {downloadingCsv ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5 text-indigo-500" />}
-              Exportar CSV
+              Exportar planilha
             </Button>
           </div>
         </DialogHeader>
