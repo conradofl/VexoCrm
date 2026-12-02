@@ -28,6 +28,14 @@ describe("pickCampaignAwaitingReply", () => {
     expect(pickCampaignAwaitingReply(ctx([], [{ ...proc, supersededByCompletedCampaign: true }]))).toBeNull();
   });
 
+  it("ignora campanha parada com o nome que o banco usa (paused, cancelled, archived) — GD 1, 02/12/2026", () => {
+    for (const status of ["paused", "cancelled", "archived"]) {
+      expect(pickCampaignAwaitingReply(ctx([{ ...esperando("x"), status }]))).toBeNull();
+      expect(pickCampaignAwaitingReply(ctx([], [{ id: "proc", status }]))).toBeNull();
+    }
+    expect(pickCampaignAwaitingReply(ctx([{ ...esperando("a"), status: "active" }]))?.id).toBe("a");
+  });
+
   it("o webhook usa a função extraída", () => {
     const src = readFileSync(resolve("src/domains/chatbot/routes.js"), "utf8");
     expect(src).toContain("let activeWaitCampaign = pickCampaignAwaitingReply(campaignReplyContext);");

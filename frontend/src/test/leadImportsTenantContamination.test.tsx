@@ -73,6 +73,7 @@ vi.mock("@/hooks/useCampanhas", () => ({
   useCampaignAiStatus: () => ({ data: null, isLoading: false }),
   useCreateCampaign: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useDeleteCampaign: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCampaignDispatchBulkAction: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useGenerateCampaignTemplateVariants: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateCampaign: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCampaignDispatches: () => ({ data: [], isLoading: false }),

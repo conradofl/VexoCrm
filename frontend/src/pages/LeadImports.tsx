@@ -40,6 +40,7 @@ import {
   useCampaignAiStatus,
   useCreateCampaign,
   useDeleteCampaign,
+  useCampaignDispatchBulkAction,
   useGenerateCampaignTemplateVariants,
   useUpdateCampaign,
   useCampaignDispatches,
@@ -806,6 +807,7 @@ export default function LeadImports({
   const createCampaign = useCreateCampaign();
   const updateCampaign = useUpdateCampaign();
   const deleteCampaign = useDeleteCampaign();
+  const campaignStateAction = useCampaignDispatchBulkAction();
   const generateTemplateVariants = useGenerateCampaignTemplateVariants();
   const saveCampaignPrompt = useSaveCampaignPrompt();
   // Usado ao duplicar: a copia leva o TEXTO do roteiro, nao o id, para nascer com
@@ -2539,6 +2541,19 @@ export default function LeadImports({
     }
   };
 
+  // Pausar / retomar / encerrar pela lista de campanhas (antes só dava para excluir). Mesma rota da Fila de Envios.
+  const runCampaignStateAction = async (c: Campaign, action: "pause" | "resume" | "end") => {
+    if (action === "end" && !confirm(`Encerrar a campanha "${c.name}"? Nada mais sai dela, nem a etapa depois da resposta. O histórico fica.`)) return;
+    try {
+      await campaignStateAction.mutateAsync({ campaignId: c.id, action });
+      const titulo = action === "pause" ? "Campanha pausada." : action === "resume" ? "Campanha retomada." : "Campanha encerrada.";
+      toast({ title: titulo });
+      refetchCampaigns();
+    } catch (err) {
+      toast({ title: "Erro", description: err instanceof Error ? err.message : "Não foi possível mudar a campanha.", variant: "destructive" });
+    }
+  };
+
   if (!isCampanhasUnlocked) {
     return (
       <PageShell
@@ -2823,6 +2838,9 @@ export default function LeadImports({
           onEditCampaign={handleEditCampaign}
           onDuplicateCampaign={handleDuplicateCampaign}
           onDeleteCampaign={handleDeleteCampaign}
+          onPauseCampaign={(c) => runCampaignStateAction(c, "pause")}
+          onResumeCampaign={(c) => runCampaignStateAction(c, "resume")}
+          onEndCampaign={(c) => runCampaignStateAction(c, "end")}
         />
       )}
 
