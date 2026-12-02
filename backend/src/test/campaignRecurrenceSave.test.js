@@ -153,9 +153,14 @@ describe("próximo envio e texto da tela", () => {
 describe("quanto cada ocorrência leva (recorrente não tem limite: a cota do chip é o freio)", () => {
   const janelaLivre = { enabled: false };
 
-  it("cota é o freio: 1.482 leads × 1 mensagem com chip de 500/dia → 3 dias", () => {
+  it("cota é o freio: 1.482 leads × 1 mensagem com chip de 200/dia → 8 dias", () => {
+    const e = estimateOccurrenceDuration({ audienceTotal: 1482, messagesPerLead: 1, dailyQuota: 200, sendWindow: janelaLivre });
+    expect(e).toMatchObject({ days: 8, leadsPerDay: 200, limitedBy: "quota" });
+  });
+
+  it("ritmo é o freio com chip grande: 3 a 8 min entre contatos (~5 min 30 s) → 261 por dia, 1.482 leads em 6 dias", () => {
     const e = estimateOccurrenceDuration({ audienceTotal: 1482, messagesPerLead: 1, dailyQuota: 500, sendWindow: janelaLivre });
-    expect(e).toMatchObject({ days: 3, leadsPerDay: 500, limitedBy: "quota" });
+    expect(e).toMatchObject({ days: 6, leadsPerDay: 261, limitedBy: "pace" });
   });
 
   it("mensagens por lead contam: 2 passos dobram o tempo", () => {
@@ -163,13 +168,13 @@ describe("quanto cada ocorrência leva (recorrente não tem limite: a cota do ch
   });
 
   it("janela de envio limita o ritmo e só conta os dias permitidos", () => {
-    // 08:00–12:00 = 4 h = 240 leads/dia no ritmo de ~60 s; seg–sex
+    // 08:00–12:00 = 4 h = 43 leads/dia no ritmo de ~5 min 30 s; seg–sex
     const e = estimateOccurrenceDuration({
       audienceTotal: 1000, messagesPerLead: 1, dailyQuota: 500,
       sendWindow: { enabled: true, start: "08:00", end: "12:00", days: ["mon", "tue", "wed", "thu", "fri"] },
     });
-    expect(e).toMatchObject({ leadsPerDay: 240, limitedBy: "pace" });
-    expect(e.days).toBe(7); // 5 dias de envio = 7 dias de calendário
+    expect(e).toMatchObject({ leadsPerDay: 43, limitedBy: "pace" });
+    expect(e.days).toBe(34); // 24 dias de envio (seg–sex) = 34 dias de calendário
   });
 
   it("chip desconhecido: sem estimativa (não inventa número)", () => {

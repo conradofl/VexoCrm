@@ -7,5 +7,7 @@ export default defineConfig({
   test: {
     testTimeout: 15_000,
     hookTimeout: 30_000,
+    // Espera entre contatos do disparo vira 0 na suíte (o padrão de produção é 3 a 8 min).
+    setupFiles: ["./src/test/setup/leadIntervalForTests.js"],
   },
 });

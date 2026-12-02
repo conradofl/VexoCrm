@@ -1424,6 +1424,8 @@ export interface DispatchSummaryBatch {
   createdAt: string;
   /** Motivo gravado pelo motor/agendador quando o lote parou ou está esperando (null = nada a dizer). */
   errorMessage?: string | null;
+  /** Lote enviando: horário previsto do próximo contato (intervalo sorteado). null fora do envio. */
+  nextSendAt?: string | null;
 }
 
 /** Fila de resposta parada por chip fora do ar (backend campaign/queueResume.js). */
@@ -1458,6 +1460,8 @@ export interface DispatchSummaryCampaign {
   statusLabel: string;
   nextScheduledAt: string | null;
   eta: DispatchSummaryEta | null;
+  /** Próximo contato previsto entre os lotes enviando agora (null quando nenhum está enviando). */
+  nextSendAt?: string | null;
   leadsActionable: { pause: number; resume: number; cancel: number };
   batches: DispatchSummaryBatch[];
   queueBlock?: DispatchQueueBlock | null;

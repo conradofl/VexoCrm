@@ -25,6 +25,7 @@ import type {
   useUpdateConsultantSchedule,
 } from "@/hooks/useConsultantSchedules";
 import { darkSelectContentClass, darkSelectItemClass } from "./styles";
+import { LeadIntervalFields } from "./LeadIntervalFields";
 
 interface SchedulingStepProps {
   dispatchOptions: CampaignDispatchOptions;
@@ -456,19 +457,7 @@ export function SchedulingStep({
             )}
           </div>
 
-          <div className="space-y-1.5 pt-1">
-            <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-muted-foreground flex items-center gap-1">
-              Atraso entre envios (segundos)
-              <InfoTip text="Tempo de espera sugerido entre contatos para evitar bans no WhatsApp." />
-            </p>
-            <Input
-              type="number"
-              min="1"
-              className="h-10 text-xs rounded-xl max-w-xs"
-              value={dispatchOptions.leadDelaySeconds}
-              onChange={(e) => setDispatchOptions(curr => ({ ...curr, leadDelaySeconds: Math.max(1, Number(e.target.value)) }))}
-            />
-          </div>
+          <LeadIntervalFields dispatchOptions={dispatchOptions} setDispatchOptions={setDispatchOptions} />
         </div>
 
         {/* Aviso de cota diária do chip (Anti-Ban) */}

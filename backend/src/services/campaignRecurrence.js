@@ -1,4 +1,5 @@
 import { getPartsInTimezone, createDateInTimezone } from "./sendWindow.js";
+import { LEAD_INTERVAL_DEFAULT_MAX_SECONDS, LEAD_INTERVAL_DEFAULT_MIN_SECONDS } from "../campaign/leadInterval.js";
 
 export const RECURRENCE_PATTERNS = ["daily", "monthly", "weekly", "biweekly"];
 
@@ -396,8 +397,9 @@ export function describeRecurrenceEnd({ endType, endsAt, maxOccurrences, occurre
 // pode levar dias — e, se levar mais que o intervalo da repetição, toda ocorrência seguinte vence com a anterior
 // ainda rodando e é pulada. Esta conta existe para o dono ver o número ANTES de salvar.
 
-// Ritmo do envio agendado: o laço espera 30–90 s entre leads (leadDelayProvider de runCampaignDispatch) → 60 s em média.
-export const SCHEDULED_LEAD_DELAY_AVG_SECONDS = 60;
+// Ritmo do envio agendado: o laço sorteia a espera entre contatos, padrão 3 a 8 min (campaign/leadInterval.js) → 330 s
+// em média. Antes era 30–90 s (60 s em média).
+export const SCHEDULED_LEAD_DELAY_AVG_SECONDS = Math.round((LEAD_INTERVAL_DEFAULT_MIN_SECONDS + LEAD_INTERVAL_DEFAULT_MAX_SECONDS) / 2);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -453,7 +455,7 @@ export function describeOccurrenceLoad({ estimate, intervalDays, chipName, daily
   const dias = estimate.days === Infinity ? "nunca termina" : `leva cerca de ${fmt(estimate.days)} dia${estimate.days === 1 ? "" : "s"}`;
   const freio = estimate.limitedBy === "quota"
     ? `a cota do chip ${chipName ? `"${chipName}" ` : ""}(${fmt(dailyQuota)} mensagens/dia, ${fmt(messagesPerLead)} por lead)`
-    : "o ritmo de envio dentro da janela (1 lead a cada ~60 s)";
+    : "o ritmo de envio dentro da janela (1 lead a cada ~5 min 30 s)";
   const base = `Com ${freio}, cada envio para ${fmt(audienceTotal)} leads ${dias}; sua repetição é a cada ${fmt(intervalDays)} dia${intervalDays === 1 ? "" : "s"}. A conta supõe o chip só com esta campanha: outros envios no mesmo chip deixam mais lento.`;
   const overrun = estimate.days > intervalDays;
   return {

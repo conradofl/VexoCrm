@@ -103,7 +103,7 @@ function draftBody(extra = {}) {
     importId: "__crm__",
     analyticsMeta: {
       sequence: [textStep()],
-      dispatchOptions: { minWaitSeconds: 20, maxWaitSeconds: 60 },
+      dispatchOptions: { minWaitSeconds: 200, maxWaitSeconds: 400 },
     },
     ...extra,
   };
@@ -270,7 +270,7 @@ describe("o agente cria rascunho, e só rascunho", () => {
     expect(rows[0].is_recurring).toBe(false);
     expect(rows[0].created_by_email).toBe("agente-campanha");
     expect(rows[0].analytics_meta.sequence[0].text).toContain("{{primeiro_nome}}");
-    expect(rows[0].analytics_meta.dispatchOptions.minWaitSeconds).toBe(20);
+    expect(rows[0].analytics_meta.dispatchOptions.minWaitSeconds).toBe(200);
     expect(rows[0].analytics_meta.createdByAgent.actor).toBe("agente-campanha");
     expect(await countRows("campaign_dispatches")).toBe(0);
   }, SLOW);
@@ -436,7 +436,7 @@ describe("o agente só edita rascunho", () => {
     expect(rows[0].status).toBe("draft");
     expect(rows[0].analytics_meta.sequence[0].text).toBe("Texto novo {{nome}}");
     // A edição é um PATCH sobre o salvo: a proteção gravada na criação não some.
-    expect(rows[0].analytics_meta.dispatchOptions.minWaitSeconds).toBe(20);
+    expect(rows[0].analytics_meta.dispatchOptions.minWaitSeconds).toBe(200);
 
     const lida = await call("GET", `/api/campaign-agent/drafts/${id}`, { token: TOKEN_A });
     expect(lida.status).toBe(200);

@@ -17,8 +17,8 @@ const CHIPS = ["chip-a", "chip-b", "chip-c"];
 const PROTECAO = {
   dispatchChipIds: CHIPS,
   dailyQuotaPerChip: 200,
-  minWaitSeconds: 15,
-  maxWaitSeconds: 45,
+  minWaitSeconds: 180,
+  maxWaitSeconds: 480,
   maxRepetitionsPerTemplate: 5,
 };
 
@@ -196,7 +196,7 @@ describe("editar campanha nao apaga configuracao (PATCH /api/campaigns/:id)", ()
     const opcoes = gravacoes[0].analytics_meta.dispatchOptions;
     expect(opcoes.dispatchChipIds).toEqual(["chip-a"]);
     expect(opcoes.dailyQuotaPerChip).toBeNull();
-    expect(opcoes.minWaitSeconds).toBe(15);
+    expect(opcoes.minWaitSeconds).toBe(180);
     const campos = res.body.dispatchProtectionWarnings.map((w) => w.field).sort();
     expect(campos).toEqual(["dailyQuotaPerChip", "dispatchChipIds"]);
   });
@@ -206,5 +206,29 @@ describe("editar campanha nao apaga configuracao (PATCH /api/campaigns/:id)", ()
     const res = await salvar(patch, corpoDaTela({ leadDelaySeconds: 2 }));
 
     expect(res.body.dispatchProtectionWarnings).toEqual([]);
+  });
+});
+
+// 02/12/2026: intervalo entre envios fora da regra (mínimo 2 min, máximo 60 min, máximo >= mínimo) é recusado.
+describe("intervalo entre envios fora do limite é recusado", () => {
+  it("mínimo de 15 s: 400 INVALID_LEAD_INTERVAL e nada gravado", async () => {
+    const { patch, gravacoes } = montarRota(campanhaSalva());
+    const res = await salvar(patch, corpoDaTela({ minWaitSeconds: 15, maxWaitSeconds: 45 }));
+    expect(res.statusCode).toBe(400);
+    expect(JSON.stringify(res.body)).toContain("INVALID_LEAD_INTERVAL");
+    expect(gravacoes).toHaveLength(0);
+  });
+
+  it("máximo menor que o mínimo: 400", async () => {
+    const { patch } = montarRota(campanhaSalva());
+    const res = await salvar(patch, corpoDaTela({ minWaitSeconds: 300, maxWaitSeconds: 200 }));
+    expect(res.statusCode).toBe(400);
+  });
+
+  it("3 min 30 s a 5 min 24 s: grava", async () => {
+    const { patch, gravacoes } = montarRota(campanhaSalva());
+    const res = await salvar(patch, corpoDaTela({ minWaitSeconds: 210, maxWaitSeconds: 324 }));
+    expect(res.statusCode).toBe(200);
+    expect(gravacoes[0].analytics_meta.dispatchOptions).toMatchObject({ minWaitSeconds: 210, maxWaitSeconds: 324 });
   });
 });

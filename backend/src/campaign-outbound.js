@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { comEnvioRegistrado, dormirInterrompivel, estaDesligando } from "./services/shutdownSignal.js";
+import { createLeadIntervalProvider, resolveLeadInterval } from "./campaign/leadInterval.js";
 import { isFilterShape, normalizeFilters } from "./segmentation.js";
 import { applyMessagePlaceholders, findUnresolvedPlaceholders, leadCustomData } from "./services/messagePlaceholders.js";
 import { validateOutboundMessage } from "./services/jsonExtractor.js";
@@ -1103,6 +1104,7 @@ async function dispatchCampaignSequenceSemRegistro({
     });
   };
 
+  let defaultLeadDelayProvider = null;
   for (let leadIndex = 0; leadIndex < leads.length; leadIndex += 1) {
     // Desligamento (SIGTERM): nenhum lead novo é reivindicado. O lote fica como o boot já trata.
     if (estaDesligando()) {
@@ -1639,10 +1641,15 @@ async function dispatchCampaignSequenceSemRegistro({
         summary.paused = true;
         break;
       }
+      // Sem provedor (envio direto, agendador antigo): mesma regra do lote — sorteio entre mínimo e máximo da campanha,
+      // padrão 3 a 8 min (campaign/leadInterval.js). O "Atraso entre envios" fixo não vale mais entre contatos.
+      if (typeof leadDelayProvider !== "function" && !defaultLeadDelayProvider) {
+        defaultLeadDelayProvider = createLeadIntervalProvider(resolveLeadInterval(normalizedMeta.dispatchOptions));
+      }
       const leadDelayMs =
         typeof leadDelayProvider === "function"
           ? leadDelayProvider({ leadIndex })
-          : normalizedMeta.dispatchOptions.leadDelaySeconds * 1000;
+          : defaultLeadDelayProvider({ leadIndex });
       await dormirInterrompivel(leadDelayMs);
     }
   }

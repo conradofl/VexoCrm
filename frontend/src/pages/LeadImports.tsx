@@ -126,6 +126,7 @@ import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
 import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
 import { DispatchPromptDialog } from "./LeadImports/DispatchPromptDialog";
 import { MagicCreatorModal } from "@/components/campaigns/MagicCreatorModal";
+import { LEAD_INTERVAL_DEFAULT_MAX_SECONDS, LEAD_INTERVAL_DEFAULT_MIN_SECONDS, validateLeadInterval, withLeadIntervalDefaults } from "@/lib/leadInterval";
 
 type SheetTab = "campanha" | "enviadas" | "agendamentos" | "relatorios";
 type CampaignTemplateStrategy = "single" | "ai_variations";
@@ -219,8 +220,9 @@ const defaultDispatchOptions: CampaignDispatchOptions = {
   templateVariantCount: 0,
   waitForReply: false,
   replyTimeoutSeconds: 60,
-  minWaitSeconds: 15,
-  maxWaitSeconds: 45,
+  // Intervalo sorteado entre um contato e o próximo (padrão 3 a 8 min; o motor lê estes dois campos).
+  minWaitSeconds: LEAD_INTERVAL_DEFAULT_MIN_SECONDS,
+  maxWaitSeconds: LEAD_INTERVAL_DEFAULT_MAX_SECONDS,
   dailyQuotaPerChip: 200,
   maxRepetitionsPerTemplate: 5,
   handoffEnabled: false,
@@ -627,6 +629,11 @@ export default function LeadImports({
   ]);
   const [campaignTemplateStrategy, setCampaignTemplateStrategy] = useLocalStorage<CampaignTemplateStrategy>(`vexo_campaignStrategy_${activeClientId}`, "single");
   const [dispatchOptions, setDispatchOptions] = useLocalStorage<CampaignDispatchOptions>(`vexo_campaignDispatchOpts_${activeClientId}`, defaultDispatchOptions);
+  // Rascunho guardado no navegador antes de 02/12 traz 15 s / 45 s: abre já no padrão de 3 a 8 min.
+  useEffect(() => {
+    setDispatchOptions((curr) => withLeadIntervalDefaults(curr));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClientId]);
 
   const preDispatchAudit = useMemo(() => {
     const messages = campaignSequence
@@ -1648,6 +1655,12 @@ export default function LeadImports({
       }
     }
 
+    const erroIntervalo = validateLeadInterval(dispatchOptions);
+    if (erroIntervalo) {
+      toast({ title: "Intervalo entre envios inválido", description: erroIntervalo, variant: "destructive" });
+      return;
+    }
+
     if (filteredRows.length === 0) {
       toast({
         title: "Nenhum lead selecionado",
@@ -2361,11 +2374,11 @@ export default function LeadImports({
 
     // Restaura Opções de Disparo (incluindo instance do WhatsApp)
     const savedDispatchOptions = (meta.dispatchOptions as any) || {};
-    setDispatchOptions({
+    setDispatchOptions(withLeadIntervalDefaults({
       ...defaultDispatchOptions,
       ...savedDispatchOptions,
       evolutionInstanceId: savedDispatchOptions.evolutionInstanceId ?? (c as any).evolution_instance_id ?? null,
-    });
+    }));
 
     // Restaura Cérebro que atende
     if (meta.dispatchOptions?.replyAgent) {
@@ -2491,7 +2504,7 @@ export default function LeadImports({
     );
     setSelectedImportId(c.import_id || ALL_IMPORTS_VALUE);
     setSelectedImportIds(Array.isArray(meta.importIds) ? meta.importIds : (c.import_id ? [c.import_id] : []));
-    setDispatchOptions(meta.dispatchOptions || defaultDispatchOptions);
+    setDispatchOptions(withLeadIntervalDefaults(meta.dispatchOptions || defaultDispatchOptions));
     // Roteiro do agente: a copia leva o TEXTO, nao o id. Salvar cria um
     // campaign_prompt proprio, entao editar o roteiro da copia nao mexe no original.
     if (meta.dispatchOptions?.replyAgent) {

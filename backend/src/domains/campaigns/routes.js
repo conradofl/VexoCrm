@@ -162,6 +162,7 @@ import {
 import { syncDailyStalledNotificationsForAllTenants } from "../../services/leadReactivationEngine.js";
 import { isRunInternalNote, markRunSendStarted, markRunSequenceCut, runErrorForDisplay } from "../../services/runSendMarker.js";
 import { comEnvioRegistrado } from "../../services/shutdownSignal.js";
+import { getNextLeadSend, validateLeadInterval } from "../../campaign/leadInterval.js";
 
 export {
   MESSAGE_EFFECTIVENESS_MIN_SENT,
@@ -1518,8 +1519,23 @@ export function registerCampaignsRoutes(app, deps) {
 
   // POST /api/campaigns — cria campanha
   app.post("/api/campaigns", requireFirebaseAuth, requireCampaignDispatchAccess, handleCreateCampaign);
+  // Intervalo entre envios (campaign/leadInterval.js): mínimo 2 min, máximo 60 min, máximo >= mínimo. Valor fora é
+  // recusado com a frase para a tela, nunca corrigido em silêncio.
+  function rejectInvalidLeadInterval(res, ...optionSources) {
+    for (const options of optionSources) {
+      if (!options || typeof options !== "object") continue;
+      const erro = validateLeadInterval(options);
+      if (erro) {
+        sendError(res, 400, "INVALID_LEAD_INTERVAL", erro);
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function handleCreateCampaign(req, res) {
     if (!ensureDb(res)) return;
+    if (rejectInvalidLeadInterval(res, req.body?.analyticsMeta?.dispatchOptions, req.body?.dispatchOptions)) return;
 
     const name = normalizeString(req.body?.name);
     const requestedClientId = normalizeString(req.body?.clientId);
@@ -1734,6 +1750,7 @@ export function registerCampaignsRoutes(app, deps) {
   app.patch("/api/campaigns/:id", requireFirebaseAuth, requireCampaignDispatchAccess, handleUpdateCampaign);
   async function handleUpdateCampaign(req, res) {
     if (!ensureDb(res)) return;
+    if (rejectInvalidLeadInterval(res, req.body?.analyticsMeta?.dispatchOptions, req.body?.dispatchOptions)) return;
 
     const id = normalizeString(req.params?.id);
     if (!id) { sendError(res, 400, "INVALID_PARAM", "Missing campaign id"); return; }
@@ -3525,6 +3542,13 @@ export function registerCampaignsRoutes(app, deps) {
           status,
           statusLabel,
           nextScheduledAt: row.next_scheduled_at,
+          // Próximo envio do lote que está rodando agora (o mais cedo, se houver mais de um).
+          nextSendAt:
+            (batchesByCampaign[row.campaign_id] || [])
+              .filter((b) => b.status === "running")
+              .map((b) => getNextLeadSend(b.id))
+              .filter(Boolean)
+              .sort()[0] || null,
           eta,
           // Fila de resposta parada por chip fora do ar (campaign/queueResume.js). null = sem bloqueio conhecido.
           queueBlock: getQueueBlock(row.campaign_id),
@@ -3543,6 +3567,8 @@ export function registerCampaignsRoutes(app, deps) {
             createdAt: b.created_at,
             // Motivo gravado pelo motor/agendador (janela, chip, cota, falha). A tela mostra no cartão do lote.
             errorMessage: b.error_message || null,
+            // Lote rodando: hora prevista do próximo contato (espera sorteada, campaign/leadInterval.js). null fora disso.
+            nextSendAt: b.status === "running" ? getNextLeadSend(b.id) : null,
           })),
         };
       };
@@ -5203,6 +5229,7 @@ export function registerCampaignsRoutes(app, deps) {
         }
       }
 
+      if (rejectInvalidLeadInterval(res, body.dispatch_options || body.dispatchOptions)) return;
       const dispatchOptionsSnapshot = {
         ...(validation.analyticsMeta?.dispatchOptions || {}),
         ...(body.dispatch_options || body.dispatchOptions || {}),
