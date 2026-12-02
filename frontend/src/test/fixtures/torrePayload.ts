@@ -68,7 +68,7 @@ export function torrePayload() {
     }),
     torreCliente({ id: "delta-led", name: "Delta Led", disparos: { leadsAguardandoResposta: 27, diasSemDisparo: 0, enviadosHoje: 50, taxaRetornoPct: 22.8 }, relacionamento: { futuroContatoStatus: "agendado", futuroContato: "2026-12-03T12:00:00Z", proximoAssunto: "Resultado da Black Friday" } }),
     torreCliente({ id: "gama-tintas", name: "Gama Tintas", disparos: { leadsAguardandoResposta: 7, diasSemDisparo: 3 }, relacionamento: { futuroContatoStatus: "atrasado", futuroContato: "2026-11-28T13:00:00Z", proximoAssunto: "Aprovar nova lista de leads" } }),
-    torreCliente({ id: "omega-gestao", name: "Ômega Gestão", campanhas: { ativas: 0 }, disparos: { diasSemDisparo: 12 } }),
+    torreCliente({ id: "omega-gestao", name: "Ômega Gestão", campanhas: { ativas: 0 }, disparos: { diasSemDisparo: 18 } }),
     torreCliente({ id: "sigma-spa", name: "Sigma Spa", disparos: { taxaFalhaPct: 21.2, diasSemDisparo: 2 }, campanhas: { falhasTotal: 14 } }),
     torreCliente({ id: "teta-digital", name: "Teta Digital", disparos: { diasSemDisparo: 0, enviadosHoje: 12 }, relacionamento: { futuroContatoStatus: "agendado", futuroContato: "2026-12-05T17:00:00Z", proximoAssunto: "Reunião de alinhamento" } }),
   ];
