@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import { saveCampaignWithSelfHeal } from "@/hooks/useCampanhas";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -162,10 +163,12 @@ describe("BLOCO 1 — Gravação de audienceCriteria no frontend", () => {
     });
 
     // Preenche o texto da mensagem no passo 1
+    abrirPontoDaJornada("passo-1");
     const textarea = screen.getByPlaceholderText(/Olá \{\{nome\}\}, tudo bem\? Escreva a mensagem de envio\.\.\./i);
     fireEvent.change(textarea, { target: { value: "Olá {{nome}}, temos uma proposta especial!" } });
 
     // Clica no botão de salvar/disparar
+    abrirPontoDaJornada("inicio");
     const salvarBtn = screen.getByRole("button", { name: /Salvar e Disparar Lote Agora/i });
     fireEvent.click(salvarBtn);
 

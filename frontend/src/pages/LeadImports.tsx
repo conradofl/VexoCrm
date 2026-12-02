@@ -119,8 +119,9 @@ import { MessageSequenceStep } from "./LeadImports/MessageSequenceStep";
 import { SchedulingStep } from "./LeadImports/SchedulingStep";
 import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
+import { JourneyBuilder } from "./LeadImports/JourneyBuilder";
+import { CampaignHub } from "./LeadImports/CampaignHub";
 import { WhatsAppPreviewPanel } from "./LeadImports/WhatsAppPreviewPanel";
-import { CampaignsTable } from "./LeadImports/CampaignsTable";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
 import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
 import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
@@ -862,6 +863,36 @@ export default function LeadImports({
     if (selected) return limitOf(selected);
     return COLD_CHIP_DAILY_QUOTA;
   }, [evolutionInstanceOptions, dispatchOptions.dispatchChipIds, dispatchOptions.evolutionInstanceId]);
+
+  // Resumo para os pontos da Jornada. Mesmas fontes do formulário: nada é calculado de outro jeito aqui.
+  const chipsDoFormulario = useMemo(() => {
+    const ids = resolveDispatchChipIds(dispatchOptions, evolutionInstanceOptions);
+    return ids
+      .map((id) => evolutionInstanceOptions.find((inst) => inst.id === id))
+      .filter((inst): inst is (typeof evolutionInstanceOptions)[number] => Boolean(inst));
+  }, [dispatchOptions, evolutionInstanceOptions]);
+  const cotaDiariaDosChips = useMemo(
+    () =>
+      chipsDoFormulario.reduce(
+        (soma, inst) =>
+          soma +
+          (inst.dailyLimitOverride && inst.dailyLimitOverride > 0
+            ? inst.dailyLimitOverride
+            : inst.chipState === "warm"
+              ? WARM_CHIP_DAILY_QUOTA
+              : COLD_CHIP_DAILY_QUOTA),
+        0
+      ),
+    [chipsDoFormulario]
+  );
+  const fechadoresDoFormulario = useMemo(() => {
+    const ids = Array.isArray(dispatchOptions.handoffChipIds) && dispatchOptions.handoffChipIds.length
+      ? dispatchOptions.handoffChipIds
+      : dispatchOptions.handoffChipId
+        ? [dispatchOptions.handoffChipId]
+        : [];
+    return ids.map((id) => evolutionInstanceOptions.find((inst) => inst.id === id)?.name).filter((n): n is string => Boolean(n));
+  }, [dispatchOptions.handoffChipIds, dispatchOptions.handoffChipId, evolutionInstanceOptions]);
 
   const suggestedVariantCount = useMemo(
     () =>
@@ -2537,10 +2568,12 @@ export default function LeadImports({
 
 
   const handleDeleteCampaign = async (c: Campaign) => {
-    if (!confirm(`Excluir a campanha "${c.name}" e todas as configurações permanentemente?`)) return;
+    // A rota sem ?permanent=true arquiva (lixeira) e cancela os lotes que faltam; dá para restaurar. O texto dizia
+    // "permanentemente", o que não é verdade e assustava.
+    if (!confirm(`Mandar a campanha "${c.name}" para a lixeira? Os envios que faltam são cancelados. Dá para restaurar depois, na aba Lixeira.`)) return;
     try {
       await deleteCampaign.mutateAsync(c.id);
-      toast({ title: "Campanha excluída com sucesso." });
+      toast({ title: "Campanha na lixeira." });
       refetchCampaigns();
     } catch (err) {
       toast({ title: "Erro", description: err instanceof Error ? err.message : "Erro ao excluir.", variant: "destructive" });
@@ -2586,6 +2619,17 @@ export default function LeadImports({
       </PageShell>
     );
   }
+
+  const totalLeadsDoFormulario = selectedFile ? previewRows.length : filteredRows.length;
+  const origemDoFormulario = selectedFile
+    ? selectedFile.name
+    : bancoAudience
+      ? "Público do Banco de Dados"
+      : selectedImportIds.length > 1
+        ? `${selectedImportIds.length} planilhas`
+        : selectedImportId === ALL_IMPORTS_VALUE
+          ? "Todas as planilhas importadas"
+          : imports.find((imp) => imp.id === (selectedImportIds[0] || selectedImportId))?.source_name || "";
 
   return (
     <PageShell
@@ -2643,7 +2687,7 @@ export default function LeadImports({
           )}
         >
           <Zap className="h-3.5 w-3.5" />
-          Fila de Envios
+          Lotes (avançado)
         </button>
         <button
           onClick={() => setActiveTab("relatorios")}
@@ -2657,196 +2701,467 @@ export default function LeadImports({
         </button>
       </div>
 
-      {/* 🚀 TAB 1: NOVO DISPARO (Consolidated Linear Wizard) */}
+      {/* 🚀 TAB 1: NOVO DISPARO — Jornada: o caminho da campanha à esquerda, o ponto escolhido à direita. */}
       {activeTab === "campanha" && (
-        <div className="grid gap-6 lg:grid-cols-3 items-start">
-          {/* Main Wizard Form */}
-          <div className="lg:col-span-2 space-y-6">
-            <ImportProgressBanner progress={importProgress} fileName={selectedFile?.name ?? null} />
-            <LeadSourceStep
-              campaignName={campaignName}
-              setCampaignName={setCampaignName}
-              fileInputRef={fileInputRef}
-              selectedFile={selectedFile}
-              isImportingFile={isImportingFile}
-              onFileChange={handleFileChange}
-              showNumbersModal={showNumbersModal}
-              onCloseNumbersModal={() => setShowNumbersModal(false)}
-              defaultDdd={defaultDdd}
-              onDefaultDddChange={setDefaultDdd}
-              phoneAuditStats={phoneAuditStats}
-              setSelectedFile={setSelectedFile}
-              setParsedRows={setParsedRows}
-              selectedImportId={selectedImportId}
-              selectedImportIds={selectedImportIds}
-              setSelectedImportIds={setSelectedImportIds}
-              setSelectedImportId={setSelectedImportId}
-              imports={imports}
-              filterRules={filterRules}
-              setFilterRules={setFilterRules}
-              spreadsheetColumns={spreadsheetColumns}
-              parsedRows={parsedRows}
-              parsedLeadsStats={parsedLeadsStats}
-              previewOpen={previewOpen}
-              setPreviewOpen={setPreviewOpen}
-              previewRows={previewRows}
-              hasSourceRows={sourceRows.length > 0}
-              isLoadingSourceRows={isLoadingImportedItems}
-              isMultiSpreadsheet={isMultiSpreadsheet}
-              missingColumnWarnings={missingColumnWarnings}
-              onToggleIncludeMissing={handleToggleIncludeMissing}
-              bancoAudience={bancoAudience}
-              legacyAudienceWarning={legacyAudienceWarning}
-              onDiscardBancoAudience={() => {
-                setBancoAudience(null);
-                setBancoAudienceCriteria(null);
-                setLegacyAudienceWarning(null);
-                setParsedRows([]);
-                setFilterRules([]);
-              }}
-              uploadedColumns={uploadedColumns}
-              rawUploadedRows={rawUploadedRows}
-              columnMappings={columnMappings}
-              setColumnMappings={handleColumnMappingsChange}
-              knownCustomFields={knownCustomFields}
-              availableCustomFields={basesCustomFields.commonFields}
-              excludedCustomFields={basesCustomFields.excludedFields}
-              isMultiBaseCustomFields={basesCustomFields.isMultiBase}
-              getMissingCountForField={getMissingCountForField}
-            />
-
-            <MessageSequenceStep
-              sequenceImageInputRef={sequenceImageInputRef}
-              onSequenceImageChange={handleSequenceImageChange}
-              campaignSequence={campaignSequence}
-              updateCampaignStep={updateCampaignStep}
-              moveCampaignStep={moveCampaignStep}
-              removeCampaignStep={removeCampaignStep}
-              addCampaignStep={addCampaignStep}
-              onSelectImageStep={setSelectedImageStepId}
-              isGeneratingVariants={generateTemplateVariants.isPending}
-              onGenerateVariants={handleGenerateStepVariants}
-              variantCount={variantCount}
-              onVariantCountChange={setVariantCountOverride}
-              suggestedVariantCount={suggestedVariantCount}
-              dailyQuota={campaignDailyQuota}
-              minVariantCount={2}
-              maxVariantCount={MAX_TEMPLATE_VARIANTS}
-              onAddStepButton={handleAddStepButton}
-              onRemoveStepButton={handleRemoveStepButton}
-              onUpdateStepButton={handleUpdateStepButton}
-            />
-
-            <DispatchVolumeNotice
-              totalLeads={selectedFile ? previewRows.length : filteredRows.length}
-              batchingEnabled={batchingEnabled}
-              batchSize={batchSize}
-              capText={dispatchCapText}
-              onCapChange={setDispatchCapText}
-            />
-
-            <SchedulingStep
-              dispatchOptions={dispatchOptions}
-              setDispatchOptions={setDispatchOptions}
-              evolutionInstanceOptions={evolutionInstanceOptions}
-              totalLeads={selectedFile ? previewRows.length : filteredRows.length}
-              batchingEnabled={batchingEnabled}
-              setBatchingEnabled={setBatchingEnabled}
-              batchSize={batchSize}
-              setBatchSize={setBatchSize}
-              batchIntervalHours={batchIntervalHours}
-              setBatchIntervalHours={setBatchIntervalHours}
-              batchMaxPerDay={batchMaxPerDay}
-              setBatchMaxPerDay={setBatchMaxPerDay}
-              replyAgent={replyAgent}
-              setReplyAgent={setReplyAgent}
-              campaignAgentPrompt={campaignAgentPrompt}
-              setCampaignAgentPrompt={setCampaignAgentPrompt}
-              passosAposResposta={
-                campaignSequence.filter((s) => s.enabled !== false && s.triggerMode === "after_reply").length
-              }
-              multiAgendaEnabled={multiAgendaEnabled}
-              setMultiAgendaEnabled={setMultiAgendaEnabled}
-              consultants={consultants}
-              consultantsError={consultantsError}
-              loadingConsultants={loadingConsultants}
-              onRetryConsultants={refetchConsultants}
-              updateConsultant={updateConsultant}
-              deleteConsultant={deleteConsultant}
-              activeClientId={activeClientId}
-              newConsultantName={newConsultantName}
-              setNewConsultantName={setNewConsultantName}
-              newConsultantLink={newConsultantLink}
-              setNewConsultantLink={setNewConsultantLink}
-              onCreateConsultant={handleCreateConsultant}
-              createConsultant={createConsultant}
-              newTriggerType={newTriggerType}
-              setNewTriggerType={setNewTriggerType}
-              newScheduledAt={newScheduledAt}
-              setNewScheduledAt={setNewScheduledAt}
-              isRecurring={isRecurring}
-              setIsRecurring={setIsRecurring}
-              recurrencePattern={recurrencePattern}
-              setRecurrencePattern={setRecurrencePattern}
-              recurrenceDayOfMonth={recurrenceDayOfMonth}
-              setRecurrenceDayOfMonth={setRecurrenceDayOfMonth}
-              recurrenceDayOfWeek={recurrenceDayOfWeek}
-              setRecurrenceDayOfWeek={setRecurrenceDayOfWeek}
-              recurrenceTime={recurrenceTime}
-              setRecurrenceTime={setRecurrenceTime}
-              recurrenceEndType={recurrenceEndType}
-              setRecurrenceEndType={setRecurrenceEndType}
-              recurrenceEndsOn={recurrenceEndsOn}
-              setRecurrenceEndsOn={setRecurrenceEndsOn}
-              recurrenceMaxOccurrences={recurrenceMaxOccurrences}
-              setRecurrenceMaxOccurrences={setRecurrenceMaxOccurrences}
-              recurrenceNoEndConfirmed={recurrenceNoEndConfirmed}
-              setRecurrenceNoEndConfirmed={setRecurrenceNoEndConfirmed}
-              recurrenceOverrunConfirmed={recurrenceOverrunConfirmed}
-              setRecurrenceOverrunConfirmed={setRecurrenceOverrunConfirmed}
-              recurrencePreviewInput={recurrencePreviewInput}
-              onSubmit={() => void handleCreateAndDispatch({ deliberateDispatch: false })}
-              onDispatchNow={() => void handleCreateAndDispatch({ deliberateDispatch: true })}
-              onSaveAndDispatchNow={async () => {
-                // Atualiza contadores ou refetch de destinatários se necessário antes da confirmação
-              }}
-              isWithoutSource={isWithoutSource}
-              alreadyReceivedCount={alreadyReceivedCount}
-              isSubmitting={isSubmitting}
-              editingCampaignId={editingCampaignId}
-              onCancelEdit={() => {
-                setEditingCampaignId(null);
-                setCampaignName("");
-                setCampaignSequence([createCampaignStep("text", 1)]);
-              }}
-              onNovaCampanha={handleNovaCampanha}
-              preDispatchAudit={preDispatchAudit}
-            />
-          </div>
-
-          {/* Interactive Phone Mockup Preview Panel (Right Side) */}
-          <WhatsAppPreviewPanel campaignSequence={campaignSequence} multiAgendaEnabled={multiAgendaEnabled} />
-        </div>
+        <JourneyBuilder
+          campaignName={campaignName}
+          totalLeads={totalLeadsDoFormulario}
+          hasSource={!isWithoutSource && (Boolean(selectedFile) || Boolean(bancoAudience) || sourceRows.length > 0)}
+          sourceLabel={origemDoFormulario}
+          steps={campaignSequence}
+          chipNames={chipsDoFormulario.map((c) => c.name)}
+          dailyQuota={cotaDiariaDosChips}
+          minWaitSeconds={dispatchOptions.minWaitSeconds ?? LEAD_INTERVAL_DEFAULT_MIN_SECONDS}
+          maxWaitSeconds={dispatchOptions.maxWaitSeconds ?? LEAD_INTERVAL_DEFAULT_MAX_SECONDS}
+          batchingEnabled={batchingEnabled}
+          batchSize={Number(batchSize) || 0}
+          multiAgendaEnabled={multiAgendaEnabled}
+          replyAgent={replyAgent}
+          handoffEnabled={Boolean(dispatchOptions.handoffEnabled)}
+          handoffChipNames={fechadoresDoFormulario}
+          triggerType={newTriggerType}
+          scheduledLabel={newScheduledAt ? newScheduledAt.replace("T", " às ").replace(/^(\d{4})-(\d{2})-(\d{2})/, "$3/$2") : null}
+          isRecurring={isRecurring}
+          editingName={editingCampaignId ? campaignName || "campanha" : null}
+          onAddStep={addCampaignStep}
+          preview={<WhatsAppPreviewPanel campaignSequence={campaignSequence} multiAgendaEnabled={multiAgendaEnabled} />}
+          renderPanel={(node) => {
+            switch (node.kind) {
+              case "publico":
+                return (
+                  <div className="space-y-4">
+                    <ImportProgressBanner progress={importProgress} fileName={selectedFile?.name ?? null} />
+                    <LeadSourceStep
+                      campaignName={campaignName}
+                      setCampaignName={setCampaignName}
+                      fileInputRef={fileInputRef}
+                      selectedFile={selectedFile}
+                      isImportingFile={isImportingFile}
+                      onFileChange={handleFileChange}
+                      showNumbersModal={showNumbersModal}
+                      onCloseNumbersModal={() => setShowNumbersModal(false)}
+                      defaultDdd={defaultDdd}
+                      onDefaultDddChange={setDefaultDdd}
+                      phoneAuditStats={phoneAuditStats}
+                      setSelectedFile={setSelectedFile}
+                      setParsedRows={setParsedRows}
+                      selectedImportId={selectedImportId}
+                      selectedImportIds={selectedImportIds}
+                      setSelectedImportIds={setSelectedImportIds}
+                      setSelectedImportId={setSelectedImportId}
+                      imports={imports}
+                      filterRules={filterRules}
+                      setFilterRules={setFilterRules}
+                      spreadsheetColumns={spreadsheetColumns}
+                      parsedRows={parsedRows}
+                      parsedLeadsStats={parsedLeadsStats}
+                      previewOpen={previewOpen}
+                      setPreviewOpen={setPreviewOpen}
+                      previewRows={previewRows}
+                      hasSourceRows={sourceRows.length > 0}
+                      isLoadingSourceRows={isLoadingImportedItems}
+                      isMultiSpreadsheet={isMultiSpreadsheet}
+                      missingColumnWarnings={missingColumnWarnings}
+                      onToggleIncludeMissing={handleToggleIncludeMissing}
+                      bancoAudience={bancoAudience}
+                      legacyAudienceWarning={legacyAudienceWarning}
+                      onDiscardBancoAudience={() => {
+                        setBancoAudience(null);
+                        setBancoAudienceCriteria(null);
+                        setLegacyAudienceWarning(null);
+                        setParsedRows([]);
+                        setFilterRules([]);
+                      }}
+                      uploadedColumns={uploadedColumns}
+                      rawUploadedRows={rawUploadedRows}
+                      columnMappings={columnMappings}
+                      setColumnMappings={handleColumnMappingsChange}
+                      knownCustomFields={knownCustomFields}
+                      availableCustomFields={basesCustomFields.commonFields}
+                      excludedCustomFields={basesCustomFields.excludedFields}
+                      isMultiBaseCustomFields={basesCustomFields.isMultiBase}
+                      getMissingCountForField={getMissingCountForField}
+                    />
+                  </div>
+                );
+              case "passo":
+                return (
+                  <MessageSequenceStep
+                    onlyStepId={node.stepId}
+                  sequenceImageInputRef={sequenceImageInputRef}
+                  onSequenceImageChange={handleSequenceImageChange}
+                  campaignSequence={campaignSequence}
+                  updateCampaignStep={updateCampaignStep}
+                  moveCampaignStep={moveCampaignStep}
+                  removeCampaignStep={removeCampaignStep}
+                  addCampaignStep={addCampaignStep}
+                  onSelectImageStep={setSelectedImageStepId}
+                  isGeneratingVariants={generateTemplateVariants.isPending}
+                  onGenerateVariants={handleGenerateStepVariants}
+                  variantCount={variantCount}
+                  onVariantCountChange={setVariantCountOverride}
+                  suggestedVariantCount={suggestedVariantCount}
+                  dailyQuota={campaignDailyQuota}
+                  minVariantCount={2}
+                  maxVariantCount={MAX_TEMPLATE_VARIANTS}
+                  onAddStepButton={handleAddStepButton}
+                  onRemoveStepButton={handleRemoveStepButton}
+                  onUpdateStepButton={handleUpdateStepButton}
+                  />
+                );
+              case "ritmo":
+                return (
+                  <div className="space-y-4">
+                    <DispatchVolumeNotice
+                      totalLeads={selectedFile ? previewRows.length : filteredRows.length}
+                      batchingEnabled={batchingEnabled}
+                      batchSize={batchSize}
+                      capText={dispatchCapText}
+                      onCapChange={setDispatchCapText}
+                    />
+                    <SchedulingStep
+                      sections={["ritmo", "lotes", "agenda"]}
+                    dispatchOptions={dispatchOptions}
+                    setDispatchOptions={setDispatchOptions}
+                    evolutionInstanceOptions={evolutionInstanceOptions}
+                    totalLeads={selectedFile ? previewRows.length : filteredRows.length}
+                    batchingEnabled={batchingEnabled}
+                    setBatchingEnabled={setBatchingEnabled}
+                    batchSize={batchSize}
+                    setBatchSize={setBatchSize}
+                    batchIntervalHours={batchIntervalHours}
+                    setBatchIntervalHours={setBatchIntervalHours}
+                    batchMaxPerDay={batchMaxPerDay}
+                    setBatchMaxPerDay={setBatchMaxPerDay}
+                    replyAgent={replyAgent}
+                    setReplyAgent={setReplyAgent}
+                    campaignAgentPrompt={campaignAgentPrompt}
+                    setCampaignAgentPrompt={setCampaignAgentPrompt}
+                    passosAposResposta={
+                    campaignSequence.filter((s) => s.enabled !== false && s.triggerMode === "after_reply").length
+                    }
+                    multiAgendaEnabled={multiAgendaEnabled}
+                    setMultiAgendaEnabled={setMultiAgendaEnabled}
+                    consultants={consultants}
+                    consultantsError={consultantsError}
+                    loadingConsultants={loadingConsultants}
+                    onRetryConsultants={refetchConsultants}
+                    updateConsultant={updateConsultant}
+                    deleteConsultant={deleteConsultant}
+                    activeClientId={activeClientId}
+                    newConsultantName={newConsultantName}
+                    setNewConsultantName={setNewConsultantName}
+                    newConsultantLink={newConsultantLink}
+                    setNewConsultantLink={setNewConsultantLink}
+                    onCreateConsultant={handleCreateConsultant}
+                    createConsultant={createConsultant}
+                    newTriggerType={newTriggerType}
+                    setNewTriggerType={setNewTriggerType}
+                    newScheduledAt={newScheduledAt}
+                    setNewScheduledAt={setNewScheduledAt}
+                    isRecurring={isRecurring}
+                    setIsRecurring={setIsRecurring}
+                    recurrencePattern={recurrencePattern}
+                    setRecurrencePattern={setRecurrencePattern}
+                    recurrenceDayOfMonth={recurrenceDayOfMonth}
+                    setRecurrenceDayOfMonth={setRecurrenceDayOfMonth}
+                    recurrenceDayOfWeek={recurrenceDayOfWeek}
+                    setRecurrenceDayOfWeek={setRecurrenceDayOfWeek}
+                    recurrenceTime={recurrenceTime}
+                    setRecurrenceTime={setRecurrenceTime}
+                    recurrenceEndType={recurrenceEndType}
+                    setRecurrenceEndType={setRecurrenceEndType}
+                    recurrenceEndsOn={recurrenceEndsOn}
+                    setRecurrenceEndsOn={setRecurrenceEndsOn}
+                    recurrenceMaxOccurrences={recurrenceMaxOccurrences}
+                    setRecurrenceMaxOccurrences={setRecurrenceMaxOccurrences}
+                    recurrenceNoEndConfirmed={recurrenceNoEndConfirmed}
+                    setRecurrenceNoEndConfirmed={setRecurrenceNoEndConfirmed}
+                    recurrenceOverrunConfirmed={recurrenceOverrunConfirmed}
+                    setRecurrenceOverrunConfirmed={setRecurrenceOverrunConfirmed}
+                    recurrencePreviewInput={recurrencePreviewInput}
+                    onSubmit={() => void handleCreateAndDispatch({ deliberateDispatch: false })}
+                    onDispatchNow={() => void handleCreateAndDispatch({ deliberateDispatch: true })}
+                    onSaveAndDispatchNow={async () => {
+                    // Atualiza contadores ou refetch de destinatários se necessário antes da confirmação
+                    }}
+                    isWithoutSource={isWithoutSource}
+                    alreadyReceivedCount={alreadyReceivedCount}
+                    isSubmitting={isSubmitting}
+                    editingCampaignId={editingCampaignId}
+                    onCancelEdit={() => {
+                    setEditingCampaignId(null);
+                    setCampaignName("");
+                    setCampaignSequence([createCampaignStep("text", 1)]);
+                    }}
+                    onNovaCampanha={handleNovaCampanha}
+                    preDispatchAudit={preDispatchAudit}
+                    />
+                  </div>
+                );
+              case "resposta":
+                return (
+                  <SchedulingStep
+                    sections={["resposta"]}
+                  dispatchOptions={dispatchOptions}
+                  setDispatchOptions={setDispatchOptions}
+                  evolutionInstanceOptions={evolutionInstanceOptions}
+                  totalLeads={selectedFile ? previewRows.length : filteredRows.length}
+                  batchingEnabled={batchingEnabled}
+                  setBatchingEnabled={setBatchingEnabled}
+                  batchSize={batchSize}
+                  setBatchSize={setBatchSize}
+                  batchIntervalHours={batchIntervalHours}
+                  setBatchIntervalHours={setBatchIntervalHours}
+                  batchMaxPerDay={batchMaxPerDay}
+                  setBatchMaxPerDay={setBatchMaxPerDay}
+                  replyAgent={replyAgent}
+                  setReplyAgent={setReplyAgent}
+                  campaignAgentPrompt={campaignAgentPrompt}
+                  setCampaignAgentPrompt={setCampaignAgentPrompt}
+                  passosAposResposta={
+                  campaignSequence.filter((s) => s.enabled !== false && s.triggerMode === "after_reply").length
+                  }
+                  multiAgendaEnabled={multiAgendaEnabled}
+                  setMultiAgendaEnabled={setMultiAgendaEnabled}
+                  consultants={consultants}
+                  consultantsError={consultantsError}
+                  loadingConsultants={loadingConsultants}
+                  onRetryConsultants={refetchConsultants}
+                  updateConsultant={updateConsultant}
+                  deleteConsultant={deleteConsultant}
+                  activeClientId={activeClientId}
+                  newConsultantName={newConsultantName}
+                  setNewConsultantName={setNewConsultantName}
+                  newConsultantLink={newConsultantLink}
+                  setNewConsultantLink={setNewConsultantLink}
+                  onCreateConsultant={handleCreateConsultant}
+                  createConsultant={createConsultant}
+                  newTriggerType={newTriggerType}
+                  setNewTriggerType={setNewTriggerType}
+                  newScheduledAt={newScheduledAt}
+                  setNewScheduledAt={setNewScheduledAt}
+                  isRecurring={isRecurring}
+                  setIsRecurring={setIsRecurring}
+                  recurrencePattern={recurrencePattern}
+                  setRecurrencePattern={setRecurrencePattern}
+                  recurrenceDayOfMonth={recurrenceDayOfMonth}
+                  setRecurrenceDayOfMonth={setRecurrenceDayOfMonth}
+                  recurrenceDayOfWeek={recurrenceDayOfWeek}
+                  setRecurrenceDayOfWeek={setRecurrenceDayOfWeek}
+                  recurrenceTime={recurrenceTime}
+                  setRecurrenceTime={setRecurrenceTime}
+                  recurrenceEndType={recurrenceEndType}
+                  setRecurrenceEndType={setRecurrenceEndType}
+                  recurrenceEndsOn={recurrenceEndsOn}
+                  setRecurrenceEndsOn={setRecurrenceEndsOn}
+                  recurrenceMaxOccurrences={recurrenceMaxOccurrences}
+                  setRecurrenceMaxOccurrences={setRecurrenceMaxOccurrences}
+                  recurrenceNoEndConfirmed={recurrenceNoEndConfirmed}
+                  setRecurrenceNoEndConfirmed={setRecurrenceNoEndConfirmed}
+                  recurrenceOverrunConfirmed={recurrenceOverrunConfirmed}
+                  setRecurrenceOverrunConfirmed={setRecurrenceOverrunConfirmed}
+                  recurrencePreviewInput={recurrencePreviewInput}
+                  onSubmit={() => void handleCreateAndDispatch({ deliberateDispatch: false })}
+                  onDispatchNow={() => void handleCreateAndDispatch({ deliberateDispatch: true })}
+                  onSaveAndDispatchNow={async () => {
+                  // Atualiza contadores ou refetch de destinatários se necessário antes da confirmação
+                  }}
+                  isWithoutSource={isWithoutSource}
+                  alreadyReceivedCount={alreadyReceivedCount}
+                  isSubmitting={isSubmitting}
+                  editingCampaignId={editingCampaignId}
+                  onCancelEdit={() => {
+                  setEditingCampaignId(null);
+                  setCampaignName("");
+                  setCampaignSequence([createCampaignStep("text", 1)]);
+                  }}
+                  onNovaCampanha={handleNovaCampanha}
+                  preDispatchAudit={preDispatchAudit}
+                  />
+                );
+              case "bastao":
+                return (
+                  <SchedulingStep
+                    sections={["bastao"]}
+                  dispatchOptions={dispatchOptions}
+                  setDispatchOptions={setDispatchOptions}
+                  evolutionInstanceOptions={evolutionInstanceOptions}
+                  totalLeads={selectedFile ? previewRows.length : filteredRows.length}
+                  batchingEnabled={batchingEnabled}
+                  setBatchingEnabled={setBatchingEnabled}
+                  batchSize={batchSize}
+                  setBatchSize={setBatchSize}
+                  batchIntervalHours={batchIntervalHours}
+                  setBatchIntervalHours={setBatchIntervalHours}
+                  batchMaxPerDay={batchMaxPerDay}
+                  setBatchMaxPerDay={setBatchMaxPerDay}
+                  replyAgent={replyAgent}
+                  setReplyAgent={setReplyAgent}
+                  campaignAgentPrompt={campaignAgentPrompt}
+                  setCampaignAgentPrompt={setCampaignAgentPrompt}
+                  passosAposResposta={
+                  campaignSequence.filter((s) => s.enabled !== false && s.triggerMode === "after_reply").length
+                  }
+                  multiAgendaEnabled={multiAgendaEnabled}
+                  setMultiAgendaEnabled={setMultiAgendaEnabled}
+                  consultants={consultants}
+                  consultantsError={consultantsError}
+                  loadingConsultants={loadingConsultants}
+                  onRetryConsultants={refetchConsultants}
+                  updateConsultant={updateConsultant}
+                  deleteConsultant={deleteConsultant}
+                  activeClientId={activeClientId}
+                  newConsultantName={newConsultantName}
+                  setNewConsultantName={setNewConsultantName}
+                  newConsultantLink={newConsultantLink}
+                  setNewConsultantLink={setNewConsultantLink}
+                  onCreateConsultant={handleCreateConsultant}
+                  createConsultant={createConsultant}
+                  newTriggerType={newTriggerType}
+                  setNewTriggerType={setNewTriggerType}
+                  newScheduledAt={newScheduledAt}
+                  setNewScheduledAt={setNewScheduledAt}
+                  isRecurring={isRecurring}
+                  setIsRecurring={setIsRecurring}
+                  recurrencePattern={recurrencePattern}
+                  setRecurrencePattern={setRecurrencePattern}
+                  recurrenceDayOfMonth={recurrenceDayOfMonth}
+                  setRecurrenceDayOfMonth={setRecurrenceDayOfMonth}
+                  recurrenceDayOfWeek={recurrenceDayOfWeek}
+                  setRecurrenceDayOfWeek={setRecurrenceDayOfWeek}
+                  recurrenceTime={recurrenceTime}
+                  setRecurrenceTime={setRecurrenceTime}
+                  recurrenceEndType={recurrenceEndType}
+                  setRecurrenceEndType={setRecurrenceEndType}
+                  recurrenceEndsOn={recurrenceEndsOn}
+                  setRecurrenceEndsOn={setRecurrenceEndsOn}
+                  recurrenceMaxOccurrences={recurrenceMaxOccurrences}
+                  setRecurrenceMaxOccurrences={setRecurrenceMaxOccurrences}
+                  recurrenceNoEndConfirmed={recurrenceNoEndConfirmed}
+                  setRecurrenceNoEndConfirmed={setRecurrenceNoEndConfirmed}
+                  recurrenceOverrunConfirmed={recurrenceOverrunConfirmed}
+                  setRecurrenceOverrunConfirmed={setRecurrenceOverrunConfirmed}
+                  recurrencePreviewInput={recurrencePreviewInput}
+                  onSubmit={() => void handleCreateAndDispatch({ deliberateDispatch: false })}
+                  onDispatchNow={() => void handleCreateAndDispatch({ deliberateDispatch: true })}
+                  onSaveAndDispatchNow={async () => {
+                  // Atualiza contadores ou refetch de destinatários se necessário antes da confirmação
+                  }}
+                  isWithoutSource={isWithoutSource}
+                  alreadyReceivedCount={alreadyReceivedCount}
+                  isSubmitting={isSubmitting}
+                  editingCampaignId={editingCampaignId}
+                  onCancelEdit={() => {
+                  setEditingCampaignId(null);
+                  setCampaignName("");
+                  setCampaignSequence([createCampaignStep("text", 1)]);
+                  }}
+                  onNovaCampanha={handleNovaCampanha}
+                  preDispatchAudit={preDispatchAudit}
+                  />
+                );
+              case "inicio":
+                return (
+                  <SchedulingStep
+                    sections={["momento", "salvar"]}
+                  dispatchOptions={dispatchOptions}
+                  setDispatchOptions={setDispatchOptions}
+                  evolutionInstanceOptions={evolutionInstanceOptions}
+                  totalLeads={selectedFile ? previewRows.length : filteredRows.length}
+                  batchingEnabled={batchingEnabled}
+                  setBatchingEnabled={setBatchingEnabled}
+                  batchSize={batchSize}
+                  setBatchSize={setBatchSize}
+                  batchIntervalHours={batchIntervalHours}
+                  setBatchIntervalHours={setBatchIntervalHours}
+                  batchMaxPerDay={batchMaxPerDay}
+                  setBatchMaxPerDay={setBatchMaxPerDay}
+                  replyAgent={replyAgent}
+                  setReplyAgent={setReplyAgent}
+                  campaignAgentPrompt={campaignAgentPrompt}
+                  setCampaignAgentPrompt={setCampaignAgentPrompt}
+                  passosAposResposta={
+                  campaignSequence.filter((s) => s.enabled !== false && s.triggerMode === "after_reply").length
+                  }
+                  multiAgendaEnabled={multiAgendaEnabled}
+                  setMultiAgendaEnabled={setMultiAgendaEnabled}
+                  consultants={consultants}
+                  consultantsError={consultantsError}
+                  loadingConsultants={loadingConsultants}
+                  onRetryConsultants={refetchConsultants}
+                  updateConsultant={updateConsultant}
+                  deleteConsultant={deleteConsultant}
+                  activeClientId={activeClientId}
+                  newConsultantName={newConsultantName}
+                  setNewConsultantName={setNewConsultantName}
+                  newConsultantLink={newConsultantLink}
+                  setNewConsultantLink={setNewConsultantLink}
+                  onCreateConsultant={handleCreateConsultant}
+                  createConsultant={createConsultant}
+                  newTriggerType={newTriggerType}
+                  setNewTriggerType={setNewTriggerType}
+                  newScheduledAt={newScheduledAt}
+                  setNewScheduledAt={setNewScheduledAt}
+                  isRecurring={isRecurring}
+                  setIsRecurring={setIsRecurring}
+                  recurrencePattern={recurrencePattern}
+                  setRecurrencePattern={setRecurrencePattern}
+                  recurrenceDayOfMonth={recurrenceDayOfMonth}
+                  setRecurrenceDayOfMonth={setRecurrenceDayOfMonth}
+                  recurrenceDayOfWeek={recurrenceDayOfWeek}
+                  setRecurrenceDayOfWeek={setRecurrenceDayOfWeek}
+                  recurrenceTime={recurrenceTime}
+                  setRecurrenceTime={setRecurrenceTime}
+                  recurrenceEndType={recurrenceEndType}
+                  setRecurrenceEndType={setRecurrenceEndType}
+                  recurrenceEndsOn={recurrenceEndsOn}
+                  setRecurrenceEndsOn={setRecurrenceEndsOn}
+                  recurrenceMaxOccurrences={recurrenceMaxOccurrences}
+                  setRecurrenceMaxOccurrences={setRecurrenceMaxOccurrences}
+                  recurrenceNoEndConfirmed={recurrenceNoEndConfirmed}
+                  setRecurrenceNoEndConfirmed={setRecurrenceNoEndConfirmed}
+                  recurrenceOverrunConfirmed={recurrenceOverrunConfirmed}
+                  setRecurrenceOverrunConfirmed={setRecurrenceOverrunConfirmed}
+                  recurrencePreviewInput={recurrencePreviewInput}
+                  onSubmit={() => void handleCreateAndDispatch({ deliberateDispatch: false })}
+                  onDispatchNow={() => void handleCreateAndDispatch({ deliberateDispatch: true })}
+                  onSaveAndDispatchNow={async () => {
+                  // Atualiza contadores ou refetch de destinatários se necessário antes da confirmação
+                  }}
+                  isWithoutSource={isWithoutSource}
+                  alreadyReceivedCount={alreadyReceivedCount}
+                  isSubmitting={isSubmitting}
+                  editingCampaignId={editingCampaignId}
+                  onCancelEdit={() => {
+                  setEditingCampaignId(null);
+                  setCampaignName("");
+                  setCampaignSequence([createCampaignStep("text", 1)]);
+                  }}
+                  onNovaCampanha={handleNovaCampanha}
+                  preDispatchAudit={preDispatchAudit}
+                  />
+                );
+            }
+          }}
+        />
       )}
 
-      {/* 📋 TAB 2: CAMPANHAS CRIADAS (Clean table list) */}
+      {/* 📋 TAB 2: CAMPANHAS — lista pelo que precisa de atenção e uma página por campanha (conta única de pessoas). */}
       {activeTab === "enviadas" && (
-        <CampaignsTable
+        <CampaignHub
           clientId={activeClientId || null}
           campaigns={campaigns}
-          loadingCampaigns={loadingCampaigns}
-          dispatches={dispatches}
-          dataUpdatedAt={campaignsUpdatedAt}
-          onRefresh={() => void refetchCampaigns()}
-          isFetching={fetchingCampaigns}
           evolutionInstanceOptions={evolutionInstanceOptions}
+          onNewCampaign={() => {
+            handleNovaCampanha();
+            setActiveTab("campanha");
+          }}
+          onEdit={handleEditCampaign}
+          onDuplicate={handleDuplicateCampaign}
+          onDelete={handleDeleteCampaign}
+          onStateAction={runCampaignStateAction}
           onChipChange={handleQuickChipChange}
-          onEditCampaign={handleEditCampaign}
-          onDuplicateCampaign={handleDuplicateCampaign}
-          onDeleteCampaign={handleDeleteCampaign}
-          onPauseCampaign={(c) => runCampaignStateAction(c, "pause")}
-          onResumeCampaign={(c) => runCampaignStateAction(c, "resume")}
-          onEndCampaign={(c) => runCampaignStateAction(c, "end")}
         />
       )}
 
