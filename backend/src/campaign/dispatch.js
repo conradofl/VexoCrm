@@ -62,6 +62,7 @@ import { buildQuotaGateForWebhook } from "../services/campaignQuotaGate.js";
 import { getLeadClientN8nSettings } from "../services/n8nSettings.js";
 import { evaluateReplySendGate } from "./sendGate.js";
 import { phoneSpellingsOf } from "../services/canonicalPhone.js";
+import { compararAndamentoComTabela } from "./leadStateShadow.js";
 import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
 
 const { appendLeadMessage } = createLeadMessaging({
@@ -1903,6 +1904,10 @@ export async function findCampaignReplyMatches({ clientId, phone }) {
 
   // Campanha com período ativo que contém este telefone — define qual prompt usar
   const activePeriodCampaign = matches.find((c) => c.isInActivePeriod) || null;
+
+  // F3: leitura dupla. Compara o andamento achado pelo JSON com campaign_lead_state (phone_canon) e registra
+  // divergência. Não muda nenhuma decisão; nunca lança.
+  await compararAndamentoComTabela({ clientId, phone, matches });
 
   return {
     phone,
