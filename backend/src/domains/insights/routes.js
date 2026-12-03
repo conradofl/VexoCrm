@@ -32,6 +32,7 @@ import { getInboundDelayAlertStatus } from "../../services/inboundDelayAlert.js"
 import { getRecentOutboundFailures } from "../../campaign-outbound.js";
 import { getEtapaAtrasadaFilaStatus } from "../../campaign/etapaAtrasadaFila.js";
 import { getVigiaEtapaStatus } from "../../campaign/vigiaEtapa.js";
+import { getLeadStateShadowStatus } from "../../campaign/leadStateShadow.js";
 import { getDueDispatchSchedulerStatus } from "../../campaign/dueDispatchScheduler.js";
 import { enviosEmAndamento, estaDesligando } from "../../services/shutdownSignal.js";
 
@@ -222,6 +223,7 @@ export function registerInsightsRoutes(app, deps) {
       inboundDelayAlert: getInboundDelayAlertStatus(),
       filaEtapaAtrasada: getEtapaAtrasadaFilaStatus(),
       vigiaEtapa: getVigiaEtapaStatus(),
+      leadStateShadow: getLeadStateShadowStatus(),
       // Últimas falhas de envio de passo para a Evolution (tipo do passo, HTTP, começo da resposta; sem telefone).
       falhasDeEnvio: getRecentOutboundFailures(),
     });

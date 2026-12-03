@@ -28,6 +28,7 @@ import { applyEvolutionSchemaMigrations } from "./helpers/evolutionSchemaMigrati
 import { CHIP_USAGE_MIGRATION_SQL } from "./helpers/chipUsageMigration.js";
 import { registerChatbotRoutes } from "../domains/chatbot/routes.js";
 import { runEtapaAtrasadaTick } from "../campaign/etapaAtrasadaFila.js";
+import { _resetLeadStateShadowForTesting, getLeadStateShadowStatus } from "../campaign/leadStateShadow.js";
 
 const SLOW = 120_000;
 const T = "advocacia-almeida-teste";
@@ -107,6 +108,7 @@ let timeoutOriginal;
 let enviados;
 beforeEach(() => {
   enviados = [];
+  _resetLeadStateShadowForTesting();
   fetchOriginal = globalThis.fetch;
   timeoutOriginal = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms, ...args) => timeoutOriginal(fn, ms >= 1000 ? 0 : ms, ...args);
@@ -529,5 +531,31 @@ describe("motivo da pausa: a tela sempre diz por que o lote parou", () => {
     // E o fluxo continua: quem recebeu a abertura e responde depois de restaurar recebe a etapa 2.
     expect(await w.responder("Sim")).toMatchObject({ status: "campaign_step_dispatched" });
     await esperarEtapa2(w);
+  }, SLOW);
+});
+
+// F3 da reforma do disparo: o webhook lê o andamento pelo JSON E pela tabela campaign_lead_state (phone_canon) e registra
+// toda divergência no /health (leadStateShadow), antes de a tabela passar a decidir.
+describe("leitura dupla do andamento: JSON x campaign_lead_state", () => {
+  it("[OBRIGATÓRIO] fluxo normal: os dois lados concordam a cada resposta", async () => {
+    const w = await mundo();
+    await w.abrir();
+    expect(await w.responder("Sim.")).toMatchObject({ status: "campaign_step_dispatched" });
+    await esperarEtapa2(w);
+    const s = getLeadStateShadowStatus();
+    expect(s.comparacoes).toBeGreaterThanOrEqual(1);
+    expect(s.divergentes).toBe(0);
+    expect(s.erros).toBe(0);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] telefone gravado com máscara: o JSON não acha o lead, a tabela acha (divergência registrada)", async () => {
+    const w = await mundo();
+    await w.abrir();
+    await w.db.query("UPDATE lead_import_items SET telefone = '(34) 99189-2122' WHERE id = $1", [w.lead.id]);
+    await w.responder("Sim.");
+    const s = getLeadStateShadowStatus();
+    expect(s.porTipo.so_na_tabela).toBeGreaterThanOrEqual(1);
+    expect(s.amostras[0].divergencias[0]).toMatchObject({ tipo: "so_na_tabela", campaignId: w.camp.id, tabela: { status: "aguardando_usuario", etapa: 1 } });
+    expect(s.amostras[0].phone).not.toContain("99189"); // telefone mascarado no log
   }, SLOW);
 });
