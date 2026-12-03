@@ -14,7 +14,7 @@
 
 CREATE OR REPLACE FUNCTION public.vexo_phone_canon(p text) RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
-  SELECT 
+  SELECT
   CASE
     WHEN p LIKE '%@g.us' OR p LIKE '%@lid' THEN p
     WHEN length(regexp_replace(regexp_replace(p, '@(s\.whatsapp\.net|c\.us)$', '', 'i'), '\D', '', 'g')) = 12 AND regexp_replace(regexp_replace(p, '@(s\.whatsapp\.net|c\.us)$', '', 'i'), '\D', '', 'g') ~ '^55[1-9]{2}[6-9]'
