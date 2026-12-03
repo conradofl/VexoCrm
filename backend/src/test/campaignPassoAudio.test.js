@@ -82,3 +82,38 @@ describe("passo de áudio: envio de verdade pelo laço da campanha", () => {
     expect(gravados.map((g) => g.stepId)).toEqual(["s1", "s2"]);
   });
 });
+
+describe("passo de áudio que falha não derruba o lead", () => {
+  it("[OBRIGATÓRIO] Evolution recusa o áudio: o link seguinte sai, o lead não é falha e fica o aviso", async () => {
+    const chamadas = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url) => {
+        chamadas.push(String(url));
+        if (String(url).includes("sendWhatsAppAudio")) return { ok: false, status: 400, text: async () => '{"error":"invalid audio"}' };
+        return { ok: true, status: 201, text: async () => '{"key":{"id":"x"}}' };
+      })
+    );
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { summary } = await dispatchCampaignSequence({
+      webhookUrl: "https://evo.teste/message/sendText/chip-exemplo",
+      webhookToken: "t",
+      leads: [{ id: "l1", telefone: "5534999990000", nome: "Pessoa Exemplo" }],
+      analyticsMeta: {
+        sequence: [
+          { id: "s1", type: "text", order: 1, enabled: true, triggerMode: "immediate", text: "Oi!" },
+          { id: "s2", type: "audio", order: 2, enabled: true, triggerMode: "with_previous", audio: audio() },
+          { id: "s3", type: "link", order: 3, enabled: true, triggerMode: "with_previous", text: "Veja", linkUrl: "https://exemplo.com" },
+        ],
+        dispatchOptions: { leadDelaySeconds: 0, stopOnStepFailure: true },
+      },
+      context: { campaign: { id: "c" }, client: { id: "t" } },
+    });
+    expect(chamadas.filter((u) => u.includes("sendText"))).toHaveLength(2);
+    expect(summary.successCount).toBe(1);
+    expect(summary.failureCount).toBe(0);
+    expect(summary.warnings.some((w) => w.stepType === "audio" && /Áudio não saiu/.test(w.reason))).toBe(true);
+  });
+});

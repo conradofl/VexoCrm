@@ -1727,32 +1727,45 @@ async function dispatchCampaignSequenceSemRegistro({
           break;
         }
 
-        leadFailed = true;
-        failedPhones.add(phone);
-        if (error?.code !== "OUTBOUND_GUARD_BLOCKED" && error?.name !== "AbortError") {
-          resultadoDaEvolution = tipoFalha === "inexistente" ? "inexistente" : "falha";
-        }
-        // Recusa certa da Evolution ("não existe"): entra na lista e nunca mais é tentado.
-        if (tipoFalha === "inexistente") await registrarInexistente(optOutPool, phone);
-        const failureReason =
-          tipoFalha === "inexistente"
-            ? TEXTO_INEXISTENTE_NO_ENVIO
-            : error?.name === "AbortError"
-            ? "Timeout ao chamar a integracao Evolution."
-            : error instanceof Error
-              ? error.message
-              : "Falha ao chamar a integracao Evolution.";
-        if (!leadFailReason) leadFailReason = failureReason;
-        summary.failures.push({
-          phone,
-          stepId: step.id,
-          stepType: step.type,
-          reason: failureReason,
-        });
+        // Passo de áudio que falha (formato recusado, arquivo que a Evolution não aceita): NÃO derruba o lead nem conta no
+        // freio antibloqueio. Fica registrado e o lead segue para o próximo passo (ex.: o link da página nas boas-vindas).
+        // Chip desconectado ou restrito já pararam acima; número inexistente continua parando abaixo.
+        if (step.type === "audio" && tipoFalha !== "inexistente") {
+          const motivoAudio = error instanceof Error ? error.message : "Falha ao enviar o áudio.";
+          summary.warnings.push({ phone, stepId: step.id, stepType: "audio", reason: `Áudio não saiu; o lead seguiu para o próximo passo. ${motivoAudio}`.slice(0, 300) });
+          console.warn("[campaign-outbound] passo de áudio falhou; seguindo para o próximo passo", {
+            phone: maskOutboundPhone(phone),
+            stepId: step.id,
+            error: String(motivoAudio).slice(0, 200),
+          });
+        } else {
+          leadFailed = true;
+          failedPhones.add(phone);
+          if (error?.code !== "OUTBOUND_GUARD_BLOCKED" && error?.name !== "AbortError") {
+            resultadoDaEvolution = tipoFalha === "inexistente" ? "inexistente" : "falha";
+          }
+          // Recusa certa da Evolution ("não existe"): entra na lista e nunca mais é tentado.
+          if (tipoFalha === "inexistente") await registrarInexistente(optOutPool, phone);
+          const failureReason =
+            tipoFalha === "inexistente"
+              ? TEXTO_INEXISTENTE_NO_ENVIO
+              : error?.name === "AbortError"
+              ? "Timeout ao chamar a integracao Evolution."
+              : error instanceof Error
+                ? error.message
+                : "Falha ao chamar a integracao Evolution.";
+          if (!leadFailReason) leadFailReason = failureReason;
+          summary.failures.push({
+            phone,
+            stepId: step.id,
+            stepType: step.type,
+            reason: failureReason,
+          });
 
-        // Número inexistente não recebe os passos seguintes.
-        if (tipoFalha === "inexistente" || normalizedMeta.dispatchOptions.stopOnStepFailure) {
-          break;
+          // Número inexistente não recebe os passos seguintes.
+          if (tipoFalha === "inexistente" || normalizedMeta.dispatchOptions.stopOnStepFailure) {
+            break;
+          }
         }
       }
 
