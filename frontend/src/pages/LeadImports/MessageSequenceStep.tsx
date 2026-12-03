@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
 import type { StepActionButton } from "@/lib/leadImports/spreadsheet";
+import { branchProblem, routeOf, stepSummary, type BranchRoute } from "@/lib/journey";
 
 type SequenceStep = CampaignSequenceStep & { buttons?: StepActionButton[] };
 
@@ -82,6 +83,10 @@ interface MessageSequenceStepProps {
   onUpdateStepButton: (stepId: string, btnIndex: number, patch: Partial<StepActionButton>) => void;
   /** Mostra só este passo, sem o cabeçalho e sem os botões de adicionar (painel da Jornada). */
   onlyStepId?: string;
+  /** Ramos por resposta (Jornada): para onde cada opção leva. Sem estes, o editor fica como antes. */
+  onSetOptionRoute?: (stepId: string, btnIndex: number, route: BranchRoute) => void;
+  onCreateBranchStep?: (stepId: string, btnIndex: number) => void;
+  onApplyYesNo?: (stepId: string) => void;
 }
 
 export function MessageSequenceStep({
@@ -105,7 +110,19 @@ export function MessageSequenceStep({
   onRemoveStepButton,
   onUpdateStepButton,
   onlyStepId,
+  onSetOptionRoute,
+  onCreateBranchStep,
+  onApplyYesNo,
 }: MessageSequenceStepProps) {
+  const ativos = campaignSequence.filter((s) => s.enabled !== false);
+  const destinosDeRamo = new Set(ativos.flatMap((s) => (s.reply?.options || []).map((o) => o.goTo).filter(Boolean) as string[]));
+  const temRamos = ativos.some((s) => (s.reply?.options || []).length > 0);
+  const nomeDoPasso = (id: string) => {
+    const i = campaignSequence.findIndex((s) => s.id === id);
+    const passo = campaignSequence[i];
+    const resumo = passo ? stepSummary(passo).split("\n")[0].slice(0, 40) : "";
+    return `Mensagem ${i + 1}${resumo ? `: ${resumo}` : ""}`;
+  };
   // Insere emoji e variavel na POSICAO DO CURSOR, nao no fim: escrever no meio do texto
   // e o uso normal, e concatenar quebraria a frase. Campo que nunca recebeu foco cai para
   // o fim: o selectionStart dele existe, mas nao foi o usuario quem escolheu. So texto
@@ -477,15 +494,26 @@ export function MessageSequenceStep({
               {/* WhatsApp Response Options */}
               {step.type === "text" && (
                 <div className="border-t border-slate-100 dark:border-white/5 pt-2 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Opções de Resposta para o Lead (Max 3)</span>
-                    <button
-                      type="button"
-                      onClick={() => onAddStepButton(step.id)}
-                      className="text-[10px] font-bold text-indigo-500 hover:text-indigo-600 flex items-center gap-1"
-                    >
-                      <Plus className="h-3 w-3" /> Adicionar
-                    </button>
+                    <span className="flex items-center gap-3">
+                      {onApplyYesNo && !(step.buttons || []).length && (
+                        <button
+                          type="button"
+                          onClick={() => onApplyYesNo(step.id)}
+                          className="text-[10px] font-bold text-indigo-500 hover:text-indigo-600"
+                        >
+                          Montar Sim / Não
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onAddStepButton(step.id)}
+                        className="text-[10px] font-bold text-indigo-500 hover:text-indigo-600 flex items-center gap-1"
+                      >
+                        <Plus className="h-3 w-3" /> Adicionar
+                      </button>
+                    </span>
                   </div>
 
                   <p className="text-[10px] rounded-md border border-slate-200 bg-slate-50 p-2 text-slate-600 dark:border-white/10 dark:bg-slate-900/30 dark:text-slate-300 leading-relaxed">
@@ -524,11 +552,63 @@ export function MessageSequenceStep({
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           </div>
+                          {onSetOptionRoute && btn.type === "reply" && (btn.displayText || "").trim() && (() => {
+                            const rota = routeOf(step, btn.id);
+                            const valor = !rota ? "" : "goTo" in rota ? `goto:${rota.goTo}` : `end:${rota.end}`;
+                            const depois = campaignSequence.slice(index + 1).filter((s) => s.enabled !== false);
+                            return (
+                              <label className="flex items-center gap-2 pl-6 text-[11px] text-slate-600 dark:text-slate-300">
+                                <span className="shrink-0">Quem escolher vai para</span>
+                                <select
+                                  aria-label={`Caminho da opção ${btnIdx + 1}`}
+                                  value={valor}
+                                  onChange={(e) => {
+                                    const v = e.target.value;
+                                    if (v === "nova") return onCreateBranchStep?.(step.id, btnIdx);
+                                    if (!v) return onSetOptionRoute(step.id, btnIdx, null);
+                                    if (v.startsWith("goto:")) return onSetOptionRoute(step.id, btnIdx, { goTo: v.slice(5) });
+                                    onSetOptionRoute(step.id, btnIdx, { end: v.slice(4) as "close" | "handoff" });
+                                  }}
+                                  className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
+                                >
+                                  <option value="">Segue a conversa (sem caminho próprio)</option>
+                                  {depois.map((s) => (
+                                    <option key={s.id} value={`goto:${s.id}`}>{nomeDoPasso(s.id)}</option>
+                                  ))}
+                                  {onCreateBranchStep && <option value="nova">+ Nova mensagem para este caminho</option>}
+                                  <option value="end:close">Encerra para esta pessoa (sem interesse)</option>
+                                  <option value="end:handoff">Passa para o fechador</option>
+                                </select>
+                              </label>
+                            );
+                          })()}
                         </div>
                       ))}
                     </div>
                   )}
+                  {onSetOptionRoute && branchProblem(campaignSequence, step) && (
+                    <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">
+                      {branchProblem(campaignSequence, step)}
+                    </p>
+                  )}
                 </div>
+              )}
+
+              {/* Fim do caminho: só para mensagem que abre o caminho de uma opção */}
+              {onSetOptionRoute && temRamos && destinosDeRamo.has(step.id) && (
+                <label className="flex items-center gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-600 dark:border-white/5 dark:text-slate-300">
+                  <span className="shrink-0 font-semibold">Depois desta mensagem</span>
+                  <select
+                    aria-label="Depois desta mensagem"
+                    value={step.then === "close" || step.then === "handoff" ? step.then : ""}
+                    onChange={(e) => updateCampaignStep(step.id, { then: (e.target.value || undefined) as SequenceStep["then"] })}
+                    className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
+                  >
+                    <option value="">Espera a resposta e segue para a próxima mensagem</option>
+                    <option value="handoff">Passa para o fechador</option>
+                    <option value="close">Encerra para esta pessoa</option>
+                  </select>
+                </label>
               )}
             </div>
             );

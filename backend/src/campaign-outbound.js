@@ -354,6 +354,9 @@ export function validateStepBranching(enabledSteps) {
       const err = checkTarget(step, opt.goTo, `A opcao ${opt.number}`);
       if (err) return err;
     }
+    // Pelo menos uma opcao leva a um passo: e o que mantem o lead "esperando" depois da abertura (nextStepIndex do
+    // andamento). Pergunta so com fins nao precisa de ramo: e o fim da campanha.
+    if (!step.reply.options.some((opt) => opt.goTo)) return `O passo ${step.order} precisa de pelo menos uma opcao que leve a outra mensagem.`;
     const timeout = step.reply.timeout;
     if (timeout) {
       if (timeout.days < 1 || timeout.days > REPLY_TIMEOUT_MAX_DAYS) return `O prazo do passo ${step.order} precisa ser de 1 a ${REPLY_TIMEOUT_MAX_DAYS} dias.`;

@@ -4,7 +4,12 @@
 import { describe, expect, it } from "vitest";
 import { normalizeCampaignAnalyticsMeta, validateCampaignAnalyticsMeta } from "../campaign-outbound.js";
 import {
+  afterSegment,
+  branchTargets,
+  decideBranchReply,
+  findAskingStep,
   matchReplyOption,
+  sequenceHasBranches,
   normalizeReplyText,
   resolveReplyRoute,
   resolveTimeoutRoute,
@@ -223,6 +228,10 @@ describe("R1 — validação do grafo", () => {
       message: expect.stringMatching(/1 a 6 dias/),
     });
   });
+  it("pergunta só com fins (nenhuma opção leva a outra mensagem) é recusada", () => {
+    const r = validar(jornadaDoPrototipo({ reply: { options: [{ id: "a", number: 1, label: "Sim", end: "handoff" }, { id: "b", number: 2, label: "Não", end: "close" }], timeout: null } }));
+    expect(r).toMatchObject({ valid: false, message: expect.stringMatching(/pelo menos uma opcao/) });
+  });
   it("campanha linear antiga continua válida", () => {
     expect(
       validar([
@@ -230,5 +239,110 @@ describe("R1 — validação do grafo", () => {
         { id: "b", type: "text", text: "etapa 2", triggerMode: "after_reply" },
       ])
     ).toMatchObject({ valid: true });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// R3 — o caminho do lead (o motor usa estas funções para decidir o que manda depois da resposta).
+
+// Sim -> s2 (etapa 2 + link) -> s5 (etapa 3, segue reto); Não -> s4 (contraproposta, ramo próprio que acaba ali).
+function jornadaComDoisRamos() {
+  return [
+    {
+      id: "s1", type: "text", order: 1, text: "1. Sim 2. Não 3. Falar com alguém", enabled: true, triggerMode: "immediate",
+      reply: {
+        options: [
+          { id: "o1", number: 1, label: "Sim", aliases: [], goTo: "s2", end: null },
+          { id: "o2", number: 2, label: "Não", aliases: [], goTo: "s4", end: null },
+          { id: "o3", number: 3, label: "Falar com alguém", aliases: [], goTo: null, end: "handoff" },
+        ],
+      },
+    },
+    { id: "s2", type: "text", order: 2, text: "Etapa 2", enabled: true, triggerMode: "after_reply" },
+    { id: "s3", type: "link", order: 3, text: "Agenda", enabled: true, triggerMode: "with_previous" },
+    { id: "s4", type: "text", order: 4, text: "Tem certeza?", enabled: true, triggerMode: "after_reply", then: "close" },
+    { id: "s5", type: "text", order: 5, text: "Etapa 3", enabled: true, triggerMode: "after_reply" },
+  ];
+}
+
+describe("R3 — qual pergunta o lead está respondendo", () => {
+  const passos = jornadaDoPrototipo();
+  it("campanha linear não tem ramos (motor segue como antes)", () => {
+    const linear = [
+      { id: "a", type: "text", triggerMode: "immediate" },
+      { id: "b", type: "text", triggerMode: "after_reply" },
+    ];
+    expect(sequenceHasBranches(linear)).toBe(false);
+    expect(decideBranchReply(linear, { nextStepIndex: 1 }, "2")).toEqual({ kind: "linear", index: 1 });
+  });
+  it("depois da abertura (sem waitingStepId), a pergunta é o passo com opções do trecho anterior", () => {
+    expect(findAskingStep(passos, { nextStepIndex: 1 })).toMatchObject({ index: 0, step: { id: "s1" } });
+  });
+  it("não atravessa o começo do trecho: passo com opções de um trecho anterior não conta", () => {
+    const seq = jornadaComDoisRamos();
+    // lead está no trecho s2+s3 (sem pergunta); próximo trecho é s4
+    expect(findAskingStep(seq, { nextStepIndex: 3 })).toBeNull();
+  });
+  it("waitingStepId gravado pelo motor vale mais que o índice; null quer dizer sem pergunta", () => {
+    expect(findAskingStep(passos, { nextStepIndex: 3, waitingStepId: "s1" })).toMatchObject({ index: 0 });
+    expect(findAskingStep(passos, { nextStepIndex: 1, waitingStepId: null })).toBeNull();
+  });
+  it("os destinos das opções e do prazo são começos de ramo", () => {
+    expect([...branchTargets(passos)].sort()).toEqual(["s2", "s4"]);
+  });
+});
+
+describe("R3 — o que fazer com a resposta", () => {
+  const seq = jornadaComDoisRamos();
+  const abertura = { nextStepIndex: 1, status: "aguardando_usuario" };
+  it("\"1\" / \"sim\" leva ao ramo Sim", () => {
+    expect(decideBranchReply(seq, abertura, "1")).toMatchObject({ kind: "goto", index: 1, option: { id: "o1" } });
+    expect(decideBranchReply(seq, abertura, "Sim, quero")).toMatchObject({ kind: "goto", index: 1 });
+  });
+  it("\"não\" leva ao ramo Não (pula o ramo Sim)", () => {
+    expect(decideBranchReply(seq, abertura, "não")).toMatchObject({ kind: "goto", index: 3, option: { id: "o2" } });
+  });
+  it("opção que acaba ali (bastão) não manda nada", () => {
+    expect(decideBranchReply(seq, abertura, "3")).toMatchObject({ kind: "end", end: "handoff", option: { id: "o3" } });
+    expect(decideBranchReply(jornadaDoPrototipo(), { nextStepIndex: 1 }, "Não")).toMatchObject({ kind: "end", end: "close" });
+  });
+  it("dúvida é \"outra coisa\"", () => {
+    expect(decideBranchReply(seq, abertura, "quanto custa?")).toMatchObject({ kind: "other", asking: { index: 0 } });
+    expect(decideBranchReply(seq, abertura, "não sei")).toMatchObject({ kind: "other" });
+    expect(decideBranchReply(seq, abertura, "")).toMatchObject({ kind: "other" });
+  });
+  it("lead conversando: só a mensagem exata com o número volta ao ramo", () => {
+    const conversando = { ...abertura, conversandoDesde: "2026-12-03T12:00:00.000Z" };
+    expect(decideBranchReply(seq, conversando, "sim")).toMatchObject({ kind: "other" });
+    expect(decideBranchReply(seq, conversando, "1")).toMatchObject({ kind: "goto", index: 1 });
+  });
+  it("destino desligado depois do envio vira \"outra coisa\" (ninguém chuta ramo)", () => {
+    const semS2 = seq.filter((s) => s.id !== "s2");
+    expect(decideBranchReply(semS2, abertura, "1")).toMatchObject({ kind: "other" });
+  });
+  it("sem pergunta pendente (trecho sem opções), segue reto", () => {
+    expect(decideBranchReply(seq, { nextStepIndex: 4, waitingStepId: null }, "ok")).toEqual({ kind: "linear", index: 4 });
+  });
+});
+
+describe("R3 — depois de mandar um trecho, o lead espera o quê", () => {
+  const seq = jornadaComDoisRamos();
+  it("trecho com pergunta: espera a resposta a ela", () => {
+    expect(afterSegment(seq, 0)).toEqual({ nextStepIndex: 1, waitingStepId: "s1", end: null });
+  });
+  it("ramo Sim (s2+link): o próximo trecho é outro ramo (s4) — acaba como a última etapa de hoje", () => {
+    expect(afterSegment(seq, 1)).toEqual({ nextStepIndex: null, waitingStepId: null, end: "finish" });
+  });
+  it("then do primeiro passo do trecho manda: close / handoff", () => {
+    expect(afterSegment(seq, 3)).toEqual({ nextStepIndex: null, waitingStepId: null, end: "close" });
+    expect(afterSegment(jornadaDoPrototipo(), 1)).toEqual({ nextStepIndex: null, waitingStepId: null, end: "handoff" });
+  });
+  it("trecho seguinte que não é começo de ramo: segue reto", () => {
+    const reto = jornadaComDoisRamos().map((s) => (s.id === "s1" ? { ...s, reply: { options: [{ id: "o1", number: 1, label: "Sim", aliases: [], goTo: "s2" }] } } : s));
+    // s4 não é destino de ninguém agora: depois de s2+s3 o lead segue para s4
+    expect(afterSegment(reto, 1)).toEqual({ nextStepIndex: 3, waitingStepId: null, end: null });
+  });
+  it("último trecho: acaba", () => {
+    expect(afterSegment(seq, 4)).toEqual({ nextStepIndex: null, waitingStepId: null, end: "finish" });
   });
 });

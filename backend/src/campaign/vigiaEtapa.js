@@ -71,6 +71,8 @@ export const SQL_VIGIA = `
     LEFT JOIN public.leads_clients lc ON lc.id = r.client_id
    WHERE g.prog->>'status' = ANY($3::text[])
      AND g.prog->>'completedAt' IS NULL
+     -- Ramos por resposta (Jornada R3): lead em "outra coisa" está com a IA ou com a equipe; nenhuma etapa é devida.
+     AND g.prog->>'conversandoDesde' IS NULL
      AND (g.prog->>'nextStepIndex') ~ '^[0-9]+$'
      AND (g.prog->>'nextStepIndex')::int < COALESCE(NULLIF(g.prog->>'totalSteps', '')::int, 999)
      AND (g.prog->>'updatedAt')::timestamptz < r.created_at
