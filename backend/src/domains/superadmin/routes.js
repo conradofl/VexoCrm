@@ -18,12 +18,15 @@ const { Pool } = pg;
 
 function isSuperAdminUser(req) {
   const access = req.authAccess || {};
+  // E-mail só vale verificado (03/12/2026): conta com senha aceita qualquer e-mail sem verificar.
+  const emailConfiavel = access.emailVerified === true;
   return (
     access.role === "superadmin" ||
     access.isAdmin === true ||
-    access.email === "conradofinzi@gmail.com" ||
-    access.email === "conradofl@gmail.com" ||
-    access.email?.endsWith("@vexoia.com")
+    (emailConfiavel &&
+      (access.email === "conradofinzi@gmail.com" ||
+        access.email === "conradofl@gmail.com" ||
+        Boolean(access.email?.endsWith("@vexoia.com"))))
   );
 }
 
