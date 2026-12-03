@@ -19,7 +19,9 @@ import { maskPhoneForLog } from "./tenant.js";
 import { isAutoResumablePause } from "./pauseReason.js";
 
 /** Nome da campanha de cada produto. A campanha é criada na tela (ou pelo agente de rascunho) com este nome exato. */
+// O Kit tem campanha própria: a Jornada dele leva o link do Kit Madrugada logo depois do texto.
 export const BOAS_VINDAS_CAMPANHAS = Object.freeze({
+  "turno-zero-kit": "Boas-vindas · Turno Zero Kit",
   "turno-zero": "Boas-vindas · Turno Zero",
   "agenda-cheia": "Boas-vindas · Agenda Cheia",
   painel: "Boas-vindas · Painel",

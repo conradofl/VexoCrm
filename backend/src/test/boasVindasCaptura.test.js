@@ -24,7 +24,7 @@ const PLANILHA = "33333333-3333-3333-3333-333333333333";
 function campanha(over = {}) {
   return {
     id: "c-tz",
-    name: "Boas-vindas · Turno Zero",
+    name: "Boas-vindas · Turno Zero Kit",
     status: "active",
     import_id: PLANILHA,
     analytics_meta: { dispatchOptions: { evolutionInstanceId: CHIP_ZAP.id } },
@@ -66,7 +66,7 @@ const inscrever = (pool, form = FORM_TZ) =>
 describe("CAPTURE_FORMS: formulários de produto", () => {
   it("as quatro chaves existem, sem diagnóstico, sem aviso ao dono, com boas-vindas pelo Zap Vendas", () => {
     const esperado = {
-      "turno-zero-kit": ["turno-zero", "turno-zero"],
+      "turno-zero-kit": ["turno-zero", "turno-zero-kit"],
       "turno-zero-ferramenta": ["turno-zero", "turno-zero"],
       "agenda-cheia": ["agenda-cheia", "agenda-cheia"],
       painel: ["painel", "painel"],
@@ -256,15 +256,30 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
       const j = jornadas[produto];
       expect(j.name).toBe(nome);
       expect(validateCampaignAnalyticsMeta(j.analyticsMeta).valid).toBe(true);
-      const passos = j.analyticsMeta.sequence;
-      for (const p of passos) {
+      for (const p of j.analyticsMeta.sequence) {
         expect(p.text).not.toMatch(/https?:\/\/|www\.|\.com/i);
         expect(p.text.replace(/\{\{[^}]+\}\}/g, "")).not.toMatch(/[—–_]| - /);
         if (p.type === "link") expect(p.linkUrl).toMatch(/^https:\/\//);
       }
-      expect(passos[0].text.startsWith("Oi, {{primeiro_nome}}!")).toBe(true);
-      expect(passos[0].delayAfterSeconds).toBe(120);
-      expect(passos.filter((p) => p.type === "link")).toHaveLength(2);
+      expect(j.analyticsMeta.sequence[0].text.startsWith("Oi, {{primeiro_nome}}!")).toBe(true);
+      expect(JSON.stringify(j)).not.toContain("www.vexoia.com"); // site da Vexo saiu (economia de cota)
+    }
+  });
+
+  it("o que sai no chip frio: Kit = texto + link do kit + página; os outros = texto + página; vídeo desligado", () => {
+    const saem = (produto) =>
+      jornadas[produto].analyticsMeta.sequence.filter((p) => p.enabled).map((p) => (p.type === "link" ? p.linkUrl : p.type));
+    expect(saem("turno-zero-kit")).toEqual(["text", "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("turno-zero")).toEqual(["text", "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("agenda-cheia")).toEqual(["text", "https://demo.vexoia.com/agenda-cheia"]);
+    expect(saem("painel")).toEqual(["text", "https://demo.vexoia.com/painel"]);
+    const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[1];
+    expect(kit).toMatchObject({ text: "Seu Kit Madrugada, com as 10 respostas prontas:", triggerMode: "with_previous" });
+    for (const produto of Object.keys(BOAS_VINDAS_CAMPANHAS)) {
+      const seq = jornadas[produto].analyticsMeta.sequence;
+      expect(seq[seq.length - 1].enabled).toBe(false);
+      expect(seq.filter((p) => p.enabled).at(-1).delayAfterSeconds).toBe(600);
+      expect(seq.filter((p) => p.enabled).at(-2).delayAfterSeconds).toBe(120);
     }
   });
 });

@@ -168,7 +168,7 @@ export function validateCapturePayload(body = {}) {
  * na campanha "Boas-vindas · <produto>", que só envia se estiver ATIVA, e sempre pelo chip
  * Zap Vendas (03/12/2026).
  *
- * turno-zero-kit: cadastro do Kit Madrugada (anúncios do Turno Zero).
+ * turno-zero-kit: cadastro do Kit Madrugada (anúncios do Turno Zero). Campanha própria (leva o link do Kit).
  * turno-zero-ferramenta: anúncio C5 "ferramenta" do Turno Zero (mesmo produto, mesma etiqueta).
  */
 const BOAS_VINDAS_CHIP = INSTANCIA_ZAP_VENDAS_VEXO_ADM;
@@ -180,7 +180,7 @@ export const CAPTURE_FORMS = Object.freeze({
     autoReply: false,
     ownerAlert: false,
     notificationTitle: "Cadastro Turno Zero",
-    boasVindas: Object.freeze({ produto: "turno-zero", chip: BOAS_VINDAS_CHIP }),
+    boasVindas: Object.freeze({ produto: "turno-zero-kit", chip: BOAS_VINDAS_CHIP }),
   }),
   "turno-zero-ferramenta": Object.freeze({
     tag: "turno-zero",

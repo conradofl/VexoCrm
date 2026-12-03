@@ -1,5 +1,53 @@
 {
-  "_leia": "Jornadas da boas-vindas por produto (textos de solo-marketing/BOAS-VINDAS-FORMULARIO.md, seção 4, aprovados em 03/12/2026). {nome} virou {{primeiro_nome}}. Link sempre em passo de link (URL fora do texto). Etapa 1 espera o áudio do Conrado e a etapa 3 (desligada) espera o vídeo: o motor de campanha ainda não tem passo de áudio nem de vídeo. Usado para criar o rascunho de cada campanha; o nome tem de ser exatamente o de BOAS_VINDAS_CAMPANHAS (services/boasVindasCaptura.js).",
+  "_leia": "Jornadas da boas-vindas por produto (textos de solo-marketing/BOAS-VINDAS-FORMULARIO.md, seção 4, aprovados em 03/12/2026). {nome} virou {{primeiro_nome}}. Link sempre em passo de link (URL fora do texto). Sem o link do site da Vexo (economia de cota, 03/12). O Kit tem campanha própria porque leva o link do Kit Madrugada logo depois do texto. Etapa 1 espera o áudio do Conrado e a etapa 3 (desligada) espera o vídeo: o motor de campanha ainda não tem passo de áudio nem de vídeo. Usado para criar o rascunho de cada campanha; o nome tem de ser exatamente o de BOAS_VINDAS_CAMPANHAS (services/boasVindasCaptura.js).",
+  "turno-zero-kit": {
+    "name": "Boas-vindas · Turno Zero Kit",
+    "analyticsMeta": {
+      "sequence": [
+        {
+          "id": "etapa-1-texto",
+          "type": "text",
+          "order": 1,
+          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Recebi seu cadastro no anúncio do Turno Zero. Te gravei um áudio rápido explicando o que vem agora.",
+          "enabled": true,
+          "triggerMode": "immediate",
+          "delayAfterSeconds": 0
+        },
+        {
+          "id": "etapa-1-kit",
+          "type": "link",
+          "order": 2,
+          "text": "Seu Kit Madrugada, com as 10 respostas prontas:",
+          "linkUrl": "https://demo.vexoia.com/kit-madrugada",
+          "enabled": true,
+          "triggerMode": "with_previous",
+          "delayAfterSeconds": 120
+        },
+        {
+          "id": "etapa-2-link",
+          "type": "link",
+          "order": 3,
+          "text": "Aqui está a página do Turno Zero, com o que a equipe faz, como é a instalação e quanto custa:",
+          "linkUrl": "https://demo.vexoia.com/turno-zero",
+          "enabled": true,
+          "triggerMode": "immediate",
+          "delayAfterSeconds": 600
+        },
+        {
+          "id": "etapa-3-video",
+          "type": "text",
+          "order": 4,
+          "text": "Esse é um minuto e meio de uma madrugada de verdade da equipe. Vale ver até o fim.",
+          "enabled": false,
+          "triggerMode": "immediate",
+          "delayAfterSeconds": 0
+        }
+      ],
+      "dispatchOptions": {
+        "repeatContacted": "enviar"
+      }
+    }
+  },
   "turno-zero": {
     "name": "Boas-vindas · Turno Zero",
     "analyticsMeta": {
@@ -14,29 +62,19 @@
           "delayAfterSeconds": 120
         },
         {
-          "id": "etapa-2-link-1",
+          "id": "etapa-2-link",
           "type": "link",
           "order": 2,
           "text": "Aqui está a página do Turno Zero, com o que a equipe faz, como é a instalação e quanto custa:",
           "linkUrl": "https://demo.vexoia.com/turno-zero",
           "enabled": true,
           "triggerMode": "immediate",
-          "delayAfterSeconds": 0
-        },
-        {
-          "id": "etapa-2-link-2",
-          "type": "link",
-          "order": 3,
-          "text": "E o site da Vexo, se quiser conhecer a gente:",
-          "linkUrl": "https://www.vexoia.com",
-          "enabled": true,
-          "triggerMode": "with_previous",
           "delayAfterSeconds": 600
         },
         {
           "id": "etapa-3-video",
           "type": "text",
-          "order": 4,
+          "order": 3,
           "text": "Esse é um minuto e meio de uma madrugada de verdade da equipe. Vale ver até o fim.",
           "enabled": false,
           "triggerMode": "immediate",
@@ -62,29 +100,19 @@
           "delayAfterSeconds": 120
         },
         {
-          "id": "etapa-2-link-1",
+          "id": "etapa-2-link",
           "type": "link",
           "order": 2,
           "text": "Aqui estão os detalhes do Agenda Cheia, com o teste de 7 dias:",
           "linkUrl": "https://demo.vexoia.com/agenda-cheia",
           "enabled": true,
           "triggerMode": "immediate",
-          "delayAfterSeconds": 0
-        },
-        {
-          "id": "etapa-2-link-2",
-          "type": "link",
-          "order": 3,
-          "text": "E o site da Vexo:",
-          "linkUrl": "https://www.vexoia.com",
-          "enabled": true,
-          "triggerMode": "with_previous",
           "delayAfterSeconds": 600
         },
         {
           "id": "etapa-3-video",
           "type": "text",
-          "order": 4,
+          "order": 3,
           "text": "Olha ela atendendo uma cliente de verdade, do primeiro oi até o horário marcado.",
           "enabled": false,
           "triggerMode": "immediate",
@@ -110,29 +138,19 @@
           "delayAfterSeconds": 120
         },
         {
-          "id": "etapa-2-link-1",
+          "id": "etapa-2-link",
           "type": "link",
           "order": 2,
           "text": "O painel ao vivo:",
           "linkUrl": "https://demo.vexoia.com/painel",
           "enabled": true,
           "triggerMode": "immediate",
-          "delayAfterSeconds": 0
-        },
-        {
-          "id": "etapa-2-link-2",
-          "type": "link",
-          "order": 3,
-          "text": "Como instalar essa equipe no seu negócio:",
-          "linkUrl": "https://demo.vexoia.com/turno-zero",
-          "enabled": true,
-          "triggerMode": "with_previous",
           "delayAfterSeconds": 600
         },
         {
           "id": "etapa-3-video",
           "type": "text",
-          "order": 4,
+          "order": 3,
           "text": "Esse é um minuto e meio de uma madrugada de verdade da equipe. Vale ver até o fim.",
           "enabled": false,
           "triggerMode": "immediate",
