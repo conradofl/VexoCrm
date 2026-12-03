@@ -402,6 +402,7 @@ import { describeUnrecognizedMessage, rawMessageKind } from "../../services/mess
 import { INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 import { findConversationChip, replyChipUnavailableMessage, resolveReplyChip } from "../../services/inboxReplyChip.js";
 import { conversationExists, parseNewConversationPhone, resolveNewConversationChip } from "../../services/inboxNewConversation.js";
+import { mesclarDadosDoLead } from "../../campaign/progressSql.js";
 
 export function registerChatbotRoutes(app, deps) {
   const {
@@ -665,11 +666,16 @@ export function registerChatbotRoutes(app, deps) {
         .limit(1);
       const lead = data?.[0];
       if (!lead?.id) return;
-      await supabase
-        .from(leadsTableName(clientId))
-        .update({ dados: { ...(lead.dados || {}), briefing_enviado_em: new Date().toISOString() } })
-        .eq("id", lead.id)
-        .eq("client_id", clientId);
+      if (pgDatabasePool) {
+        // Só a chave nova (sem regravar o dados lido antes e apagar andamento de campanha; campaign/progressSql.js).
+        await mesclarDadosDoLead(pgDatabasePool, { clientId, leadId: lead.id, patch: { briefing_enviado_em: new Date().toISOString() } });
+      } else {
+        await supabase
+          .from(leadsTableName(clientId))
+          .update({ dados: { ...(lead.dados || {}), briefing_enviado_em: new Date().toISOString() } })
+          .eq("id", lead.id)
+          .eq("client_id", clientId);
+      }
     } catch (err) {
       console.warn("[chatbot-webhook] falha ao marcar briefing enviado:", err?.message || err);
     }

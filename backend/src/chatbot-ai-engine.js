@@ -19,6 +19,7 @@ import { saveMediaBuffer } from "./services/storage.js";
 import { findRagContextForQuestion, buildRagContextBlock, DEFAULT_RAG_TRANSFER_MESSAGE } from "./rag/chatSearch.js";
 import { loadAgentAudioCatalog, normalizeAudioChoice, resolveAudioChoice } from "./audioLibrary/agentAudio.js";
 import { pgDatabasePool as audioLibraryDb } from "./services/database.js";
+import { gravarDadosDoLead, mesclarDadosDoLead, sqlPatchCampaignProgress } from "./campaign/progressSql.js";
 import { toCanonicalPhoneFromJid, phoneSpellingsOf } from "./services/canonicalPhone.js";
 import {
   GROQ_BASE,
@@ -171,6 +172,25 @@ export function getChatbotModel(modelKey) {
  */
 export async function isFirstCampaignReply({ itemId, campaignId, supabase }) {
   if (!itemId || !campaignId || !supabase) return { isFirst: false };
+
+  // Postgres direto: marca e confere numa instrução só, mexendo só na chave da campanha (campaign/progressSql.js). Antes
+  // regravava o JSON inteiro do lead e podia apagar o andamento de outra campanha gravado no mesmo instante.
+  if (audioLibraryDb) {
+    try {
+      const { rows } = await audioLibraryDb.query(
+        `UPDATE public.lead_import_items
+            SET normalized_data = ${sqlPatchCampaignProgress("normalized_data", "$2", "$3", "$4")}
+          WHERE id::text = $1::text
+            AND COALESCE(normalized_data->'campaign_progress'->$2::text->>'first_campaign_reply_handled', '') <> 'true'
+          RETURNING id`,
+        [itemId, campaignId, JSON.stringify({ first_campaign_reply_handled: true }), []]
+      );
+      return { isFirst: rows.length > 0 };
+    } catch (err) {
+      console.warn("[campaign-routing] isFirstCampaignReply (sql) falhou", { itemId, error: err?.message });
+      return { isFirst: false };
+    }
+  }
 
   const { data: item, error } = await supabase
     .from("lead_import_items")
@@ -1582,11 +1602,24 @@ async function responderRecontatoComTextoLiteral({
     patch.lead_temperature = classificacao;
   }
 
-  const { error: patchError } = await supabase
-    .from(leadsTable)
-    .update(patch)
-    .eq("id", existing.id)
-    .eq("client_id", clientId);
+  let patchError = null;
+  if (audioLibraryDb) {
+    // Só a chave nova vai para o dados (sem regravar o objeto lido antes; ver campaign/progressSql.js).
+    try {
+      await mesclarDadosDoLead(audioLibraryDb, { clientId, leadId: existing.id, patch: { recontato_avisado_em: patch.dados.recontato_avisado_em } });
+      if (patch.lead_temperature) {
+        ({ error: patchError } = await supabase.from(leadsTable).update({ lead_temperature: patch.lead_temperature }).eq("id", existing.id).eq("client_id", clientId));
+      }
+    } catch (err) {
+      patchError = err;
+    }
+  } else {
+    ({ error: patchError } = await supabase
+      .from(leadsTable)
+      .update(patch)
+      .eq("id", existing.id)
+      .eq("client_id", clientId));
+  }
 
   if (patchError) {
     console.error("[chatbot-ai] recontato: falha ao gravar marca/temperatura", {
@@ -1840,11 +1873,28 @@ export async function processBatch({
         recontato_avisado_em: null,
         recontato_reaberto_em: new Date().toISOString(),
       };
-      const { error: reopenError } = await supabase
-        .from(leadsTable)
-        .update({ finalizado: false, status_conversa: "em_atendimento", dados: dadosReabertos })
-        .eq("id", existing.id)
-        .eq("client_id", clientId);
+      let reopenError = null;
+      if (audioLibraryDb) {
+        // Só as duas chaves do recontato vão para o dados (ver campaign/progressSql.js).
+        ({ error: reopenError } = await supabase
+          .from(leadsTable)
+          .update({ finalizado: false, status_conversa: "em_atendimento" })
+          .eq("id", existing.id)
+          .eq("client_id", clientId));
+        if (!reopenError) {
+          await mesclarDadosDoLead(audioLibraryDb, {
+            clientId,
+            leadId: existing.id,
+            patch: { recontato_avisado_em: null, recontato_reaberto_em: dadosReabertos.recontato_reaberto_em },
+          }).catch((err) => { reopenError = err; });
+        }
+      } else {
+        ({ error: reopenError } = await supabase
+          .from(leadsTable)
+          .update({ finalizado: false, status_conversa: "em_atendimento", dados: dadosReabertos })
+          .eq("id", existing.id)
+          .eq("client_id", clientId));
+      }
 
       if (reopenError) {
         console.error("[chatbot-ai] recontato: falha ao reabrir conversa", {
@@ -2252,10 +2302,20 @@ Continue de onde parou, coletando apenas o que ainda falta.`;
   let persistErro = null;
   if (!isSimulation && !noPersist) {
     try {
-      const resultado = existing?.id
-        ? await supabase.from(leadsTable).update(payload).eq("id", existing.id)
-        : await supabase.from(leadsTable).insert([{ ...payload, created_at: new Date().toISOString() }]);
-      persistErro = resultado?.error || null;
+      if (existing?.id && audioLibraryDb && payload.dados !== undefined) {
+        // Lead existente com Postgres direto: as colunas vão pelo update normal e o dados vai por SQL que guarda o
+        // andamento de campanha atual do banco (campaign/progressSql.js). O agente esperou o modelo por segundos; se a
+        // campanha gravou o andamento desse lead nesse meio-tempo, regravar o dados lido antes apagava esse andamento.
+        const { dados: dadosDoAgente, ...colunas } = payload;
+        const resultado = await supabase.from(leadsTable).update(colunas).eq("id", existing.id);
+        persistErro = resultado?.error || null;
+        if (!persistErro) await gravarDadosDoLead(audioLibraryDb, { clientId, leadId: existing.id, dados: dadosDoAgente });
+      } else {
+        const resultado = existing?.id
+          ? await supabase.from(leadsTable).update(payload).eq("id", existing.id)
+          : await supabase.from(leadsTable).insert([{ ...payload, created_at: new Date().toISOString() }]);
+        persistErro = resultado?.error || null;
+      }
     } catch (err) {
       persistErro = err;
     }
