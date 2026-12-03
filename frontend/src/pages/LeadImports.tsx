@@ -50,6 +50,7 @@ import {
   useUpdateDispatch,
   useAllDispatches,
   useCampaignRecipients,
+  useJornadaContagem,
   type Campaign,
   type CampaignDispatch,
   type CampaignStatus,
@@ -120,7 +121,7 @@ import { SchedulingStep } from "./LeadImports/SchedulingStep";
 import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
 import { JourneyBuilder, type JourneyNode } from "./LeadImports/JourneyBuilder";
-import { makeOptionId, remapBranchTargets, setOptionRoute, syncStepReply, type BranchRoute } from "@/lib/journey";
+import { makeOptionId, remapBranchTargets, setOptionRoute, setReplyTimeout, syncStepReply, type BranchRoute } from "@/lib/journey";
 import { CampaignHub } from "./LeadImports/CampaignHub";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
 import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
@@ -1208,6 +1209,28 @@ export default function LeadImports({
     });
   }
 
+  // "Sem resposta em N dias" (Jornada R4). goTo "__nova__" cria a mensagem do lembrete no fim, esperando a resposta.
+  function handleSetReplyTimeout(stepId: string, timeout: { days: number; route: BranchRoute } | null) {
+    setCampaignSequence((current) => {
+      if (timeout?.route && "goTo" in timeout.route && timeout.route.goTo === "__nova__") {
+        const nova = createCampaignStep("text", current.length + 1, { triggerMode: "after_reply" });
+        return [
+          ...current.map((step) =>
+            step.id === stepId ? setReplyTimeout(step, { days: timeout.days, route: { goTo: nova.id } }) : step
+          ),
+          { ...nova, then: "close" as const },
+        ];
+      }
+      return current.map((step) => {
+        if (step.id === stepId) return setReplyTimeout(step, timeout);
+        if (timeout?.route && "goTo" in timeout.route && step.id === timeout.route.goTo && step.triggerMode !== "after_reply") {
+          return { ...step, triggerMode: "after_reply" as const };
+        }
+        return step;
+      });
+    });
+  }
+
   // Modelo pronto: "1. Sim" leva a uma mensagem nova (já aberta para escrever), "2. Não" encerra para a pessoa.
   function handleApplyYesNo(stepId: string) {
     setCampaignSequence((current) => {
@@ -1487,6 +1510,8 @@ export default function LeadImports({
   }, [selectedFile, bancoAudience, bancoAudienceCriteria, selectedImportIds, selectedImportId]);
 
   const { data: campaignRecipientsData } = useCampaignRecipients(editingCampaignId);
+  // Editando campanha que já existe: quantas pessoas em cada ponto da Jornada, ao vivo (R5).
+  const { data: jornadaAoVivo } = useJornadaContagem(editingCampaignId);
 
   const alreadyReceivedCount = useMemo(() => {
     const rows = selectedFile ? previewRows : filteredRows;
@@ -2826,6 +2851,7 @@ export default function LeadImports({
           totalLeads={totalLeadsDoFormulario}
           hasSource={(editingCampaignId ? !isWithoutSource : true) && (Boolean(selectedFile) || Boolean(bancoAudience) || sourceRows.length > 0)}
           focus={focoDaJornada}
+          live={editingCampaignId ? jornadaAoVivo ?? null : null}
           sourceLabel={origemDoFormulario}
           steps={campaignSequence}
           chipNames={chipsDoFormulario.map((c) => c.name)}
@@ -2928,6 +2954,7 @@ export default function LeadImports({
                   onSetOptionRoute={handleSetOptionRoute}
                   onCreateBranchStep={handleCreateBranchStep}
                   onApplyYesNo={handleApplyYesNo}
+                  onSetReplyTimeout={handleSetReplyTimeout}
                   />
                 );
               case "ritmo":

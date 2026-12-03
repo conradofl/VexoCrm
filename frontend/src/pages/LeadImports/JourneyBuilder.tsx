@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
+import type { CampaignSequenceStep, JornadaContagem } from "@/hooks/useCampanhas";
 import type { StepActionButton } from "@/lib/leadImports/spreadsheet";
 import { branchProblem, buildJourneyLayout, nodeKey, stepProblem, stepSummary, type BranchItem } from "@/lib/journey";
 
@@ -54,6 +54,8 @@ export interface JourneyBuilderProps {
   renderPanel: (node: JourneyNode) => ReactNode;
   /** Pede para abrir um ponto (ex.: quem chega pelo "Mandar de novo" cai direto em Começar). Muda o seq para repetir. */
   focus?: { node: JourneyNode; seq: number } | null;
+  /** Campanha que já existe: quantas pessoas em cada ponto (GET /api/campaigns/:id/jornada, a cada 30 s). */
+  live?: JornadaContagem | null;
 }
 
 const REPLY_LABEL: Record<ReplyAgent, string> = {
@@ -101,14 +103,14 @@ function NodeCard({ selected, onSelect, icon, eyebrow, title, detail, meta, prob
         muted && "border-dashed bg-card/60"
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <span className="flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-primary">
           {icon}
           {eyebrow}
         </span>
         {meta}
       </div>
-      <p className="mt-1.5 text-base font-bold text-foreground">{title}</p>
+      <p className="mt-1.5 text-base font-bold text-foreground [overflow-wrap:anywhere]">{title}</p>
       {detail && <p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{detail}</p>}
       {problem && (
         <p className="mt-3 flex items-start gap-1.5 rounded-lg bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200">
@@ -130,7 +132,7 @@ const END_INFO: Record<"sem_interesse" | "encerra" | "bastao" | "fim", { eyebrow
 };
 
 // Colunas dos caminhos no computador (até 3 opções + "outra coisa"). Classes fixas para o Tailwind enxergar.
-const BRANCH_GRID: Record<number, string> = { 1: "", 2: "xl:grid-cols-2", 3: "xl:grid-cols-3", 4: "xl:grid-cols-4" };
+const BRANCH_GRID: Record<number, string> = { 1: "", 2: "xl:grid-cols-2", 3: "xl:grid-cols-3", 4: "xl:grid-cols-4", 5: "xl:grid-cols-5" };
 
 function Edge({ label, gate }: { label?: string; gate?: boolean }) {
   return (
@@ -188,7 +190,11 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
     onAddStep,
     renderPanel,
     focus,
+    live,
   } = props;
+  const conta = (n: number | undefined, um: string, varios: string) => (
+    <span className="shrink-0 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-bold tabular-nums text-primary">{plural(n ?? 0, um, varios)}</span>
+  );
 
   const [selected, setSelected] = useState<JourneyNode | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -306,7 +312,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
   const layout = buildJourneyLayout(steps, { handoffEnabled });
   const askingStep = layout.branched ? steps.find((s) => s.id === layout.askingId) : undefined;
   const askingProblem = askingStep ? branchProblem(steps, askingStep) : null;
-  const branchColumns = layout.branched ? Math.min(layout.branches.length + 1, 4) : 1;
+  const branchColumns = layout.branched ? Math.min(layout.branches.length + 1, 5) : 1;
 
   // Uma mensagem no caminho. edgeLabel null: sem rótulo na linha (primeiro passo de um caminho, abaixo do rótulo dele).
   const stepNode = (step: SequenceStep, edgeLabel: string | null, gate: boolean, note: string | null = null) => {
@@ -331,6 +337,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
             muted={step.enabled === false}
             meta={
               <span className="flex shrink-0 gap-1">
+                {live && step.enabled !== false && conta(live.enviadosPorPasso[step.id], "recebeu", "receberam")}
                 {variants > 0 && <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{variants} variações</span>}
                 {step.enabled === false && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">desligada</span>}
               </span>
@@ -429,7 +436,12 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
             icon={<Timer className="h-3.5 w-3.5" />}
             eyebrow="Espera"
             title="Espera a resposta"
-            detail="A resposta vale por até 7 dias. Cada resposta segue o seu caminho abaixo."
+            meta={live ? conta(live.esperando, "esperando", "esperando") : null}
+            detail={
+              askingStep?.reply?.timeout
+                ? `Até ${plural(askingStep.reply.timeout.days, "dia", "dias")}. Depois disso, segue pelo caminho "sem resposta".`
+                : "A resposta vale por até 7 dias. Cada resposta segue o seu caminho abaixo."
+            }
             problem={askingProblem}
           />
         </>
@@ -455,10 +467,17 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
         />
       </div>
       <div className={cn("grid gap-x-4 gap-y-8 md:grid-cols-2", !selected && BRANCH_GRID[branchColumns])}>
-        {[...layout.branches, { key: "outra", label: "Escreveu outra coisa", items: [] as BranchItem[] }].map((branch) => (
+        {[
+          ...layout.branches.filter((b) => b.key !== "sem_resposta"),
+          { key: "outra", label: "Escreveu outra coisa", items: [] as BranchItem[] },
+          ...layout.branches.filter((b) => b.key === "sem_resposta"),
+        ].map((branch) => (
           <div key={branch.key} className="flex min-w-0 flex-col items-stretch" data-testid={`journey-branch-${branch.key}`}>
             <span className="mx-auto h-3 w-0.5 bg-primary/35" />
-            <span className="mx-auto rounded-full border border-primary/40 bg-card px-3 py-1 text-center text-xs font-bold text-primary">{branch.label}</span>
+            <span className="mx-auto rounded-full border border-primary/40 bg-card px-3 py-1 text-center text-xs font-bold text-primary">
+              {branch.label}
+              {live && (branch.key === "outra" ? ` · ${live.conversando}` : "taken" in branch && branch.taken ? ` · ${live.porRamo[branch.taken] ?? 0}` : "")}
+            </span>
             {branch.key === "outra" ? (
               <>
                 <Edge />
@@ -468,6 +487,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
                   onSelect={() => select({ kind: "resposta" })}
                   icon={<Bot className="h-3.5 w-3.5" />}
                   eyebrow="IA"
+                  meta={live ? conta(live.conversando, "conversando", "conversando") : null}
                   title={replyAgent === "passos" ? "Vai para Conversas" : replyAgent === "campanha" ? "IA responde com o roteiro" : "IA de atendimento responde"}
                   detail={replyAgent === "passos" ? "Ninguém responde automaticamente." : "Se depois ele mandar só o número da opção, volta para o caminho dela."}
                 />
@@ -591,6 +611,11 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
             {days ? ` · cerca de ${plural(days, "dia", "dias")}` : ""}
           </span>
         </p>
+        {live && (
+          <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary" title={`Atualizado ${new Date(live.atualizadoEm).toLocaleTimeString("pt-BR")}`}>
+            Ao vivo · {plural(live.total, "pessoa no caminho", "pessoas no caminho")}
+          </span>
+        )}
         {pendencias.length === 0 ? (
           <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">Pronta para sair</span>
         ) : (

@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { normalizeCampaignAnalyticsMeta, validateCampaignAnalyticsMeta } from "../campaign-outbound.js";
 import {
   afterSegment,
+  decideTimeout,
+  pendingReplyTimeoutDays,
   branchTargets,
   decideBranchReply,
   findAskingStep,
@@ -344,5 +346,19 @@ describe("R3 — depois de mandar um trecho, o lead espera o quê", () => {
   });
   it("último trecho: acaba", () => {
     expect(afterSegment(seq, 4)).toEqual({ nextStepIndex: null, waitingStepId: null, end: "finish" });
+  });
+});
+
+describe("R4 — sem resposta em N dias", () => {
+  it("prazo da pergunta pendente; pergunta sem prazo não arma nada", () => {
+    expect(pendingReplyTimeoutDays(jornadaDoPrototipo(), { nextStepIndex: 1 })).toBe(3);
+    expect(pendingReplyTimeoutDays(jornadaComDoisRamos(), { nextStepIndex: 1 })).toBeNull();
+    expect(pendingReplyTimeoutDays(jornadaDoPrototipo(), { nextStepIndex: 1, waitingStepId: null })).toBeNull();
+  });
+  it("prazo vencido leva ao lembrete (goTo) ou ao fim; sem prazo não faz nada", () => {
+    expect(decideTimeout(jornadaDoPrototipo(), { nextStepIndex: 1 })).toMatchObject({ kind: "goto", index: 3, option: { id: "sem_resposta" } });
+    expect(decideTimeout(jornadaDoPrototipo({ reply: { timeout: { days: 2, end: "close" } } }), { nextStepIndex: 1 })).toMatchObject({ kind: "end", end: "close" });
+    expect(decideTimeout(jornadaComDoisRamos(), { nextStepIndex: 1 })).toEqual({ kind: "none" });
+    expect(decideBranchReply(jornadaDoPrototipo(), { nextStepIndex: 1 }, "", { trigger: "timeout" })).toMatchObject({ kind: "goto", index: 3 });
   });
 });

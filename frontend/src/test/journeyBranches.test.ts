@@ -8,6 +8,7 @@ import {
   replyOptionsOf,
   routeOf,
   setOptionRoute,
+  setReplyTimeout,
   syncStepReply,
 } from "@/lib/journey";
 
@@ -128,5 +129,27 @@ describe("mapa em colunas", () => {
     expect(layout.branches[0].items.at(-1)).toEqual({ kind: "end", end: "fim" });
     expect(layout.branches[1].items).toEqual([{ kind: "step", stepId: "c", edge: null }, { kind: "end", end: "encerra" }]);
     expect(layout.outside).toEqual(["d"]);
+  });
+});
+
+describe("sem resposta em N dias (R4)", () => {
+  it("prazo vira a última coluna com o lembrete e o fim dele", () => {
+    const seq = simNao();
+    const a = setReplyTimeout(seq[0], { days: 3, route: { goTo: "c" } });
+    const layout = buildJourneyLayout([a, seq[1], seq[2], { ...seq[3], then: "close" as const }], { handoffEnabled: false });
+    if (!layout.branched) throw new Error("devia ter ramos");
+    const ultima = layout.branches.at(-1)!;
+    expect(ultima.label).toBe("Sem resposta em 3 dias");
+    expect(ultima.items).toEqual([{ kind: "step", stepId: "c", edge: null }, { kind: "end", end: "encerra" }]);
+    // c agora é começo de ramo: o ramo Sim para antes dele
+    expect(layout.branches[0].items.at(-1)).toEqual({ kind: "end", end: "fim" });
+  });
+  it("prazo inválido ou lembrete que não espera resposta são recusados; tirar o prazo volta ao que era", () => {
+    const seq = simNao();
+    expect(branchProblem(seq, setReplyTimeout(seq[0], { days: 9, route: { end: "close" } }))).toMatch(/1 a 6 dias/);
+    expect(branchProblem(seq, setReplyTimeout(seq[0], { days: 3, route: { goTo: "b2" } }))).toMatch(/espera a resposta/);
+    const semPrazo = setReplyTimeout(setReplyTimeout(seq[0], { days: 2, route: { end: "close" } }), null);
+    expect(semPrazo.reply!.timeout).toBeNull();
+    expect(branchProblem(seq, semPrazo)).toBeNull();
   });
 });

@@ -24,6 +24,7 @@
 // Corpo do interval em si e byte-a-byte identico ao original.
 
 import { dispatchAudienceArgs, dispatchAudienceSegmentation } from "../../campaign/audience.js";
+import { contarJornada } from "../../campaign/jornadaContagem.js";
 import { REPEAT_DECISION, REPEAT_PAUSE_MARKER, findLeadsReachedByOtherCampaigns, repeatDecisionOf, summarizeReached } from "../../campaign/repeatContact.js";
 import { createDueDispatchRunner } from "../../campaign/dueDispatchScheduler.js";
 import { describeSendWindowRefusal, evaluateManualSendWindow, evaluateCampaignSendGate, evaluateDirectSendGate } from "../../campaign/sendGate.js";
@@ -4122,6 +4123,26 @@ export function registerCampaignsRoutes(app, deps) {
     } catch (error) {
       console.error("[repeat-contacts] falha ao gravar decisão:", error?.message || error);
       return sendError(res, 500, "REPEAT_DECISION_FAILED", "Não foi possível gravar a decisão.");
+    }
+  });
+
+  // Contagem ao vivo por ponto da Jornada (campaign/jornadaContagem.js, R5): só leitura, cache de 30 s.
+  app.get("/api/campaigns/:campaignId/jornada", requireFirebaseAuth, requireCampaignDispatchAccess, async (req, res) => {
+    if (!ensureDb(res)) return;
+    const campaignId = normalizeString(req.params.campaignId);
+    if (!campaignId || !pgDatabasePool) return sendError(res, 400, "MISSING_ID", "Missing campaign id");
+    try {
+      const { rows = [] } = await pgDatabasePool.query(
+        "SELECT id, client_id, created_at FROM public.campaigns WHERE id::text = $1",
+        [campaignId]
+      );
+      const campaign = rows[0];
+      if (!campaign) return sendError(res, 404, "CAMPAIGN_NOT_FOUND", "Campaign not found");
+      if (!resolveAuthorizedClientId(req, res, campaign.client_id)) return;
+      return res.json(await contarJornada({ pool: pgDatabasePool, campaign }));
+    } catch (err) {
+      console.error("[campaign-jornada] falha na contagem:", err?.message || err);
+      return sendError(res, 500, "JORNADA_COUNT_FAILED", "Falha ao contar a jornada da campanha");
     }
   });
 

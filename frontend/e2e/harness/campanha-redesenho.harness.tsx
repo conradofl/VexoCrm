@@ -12,7 +12,7 @@ import { SchedulingStep } from "@/pages/LeadImports/SchedulingStep";
 import { MessageSequenceStep } from "@/pages/LeadImports/MessageSequenceStep";
 import { CampaignHub } from "@/pages/LeadImports/CampaignHub";
 import { createCampaignStep } from "@/lib/leadImports/spreadsheet";
-import { makeOptionId, setOptionRoute } from "@/lib/journey";
+import { makeOptionId, setOptionRoute, setReplyTimeout } from "@/lib/journey";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -37,11 +37,13 @@ function passosComRamos(): Passo[] {
   abertura = setOptionRoute(abertura, 0, { goTo: "s2" });
   abertura = setOptionRoute(abertura, 1, { end: "close" });
   abertura = setOptionRoute(abertura, 2, { goTo: "s4" });
+  abertura = setReplyTimeout(abertura, { days: 3, route: { goTo: "s5" } });
   return [
     abertura,
     { ...createCampaignStep("text", 2), id: "s2", triggerMode: "after_reply", text: "Que bom, {{primeiro_nome}}! Para conferir, só preciso do seu órgão e do ano em que entrou.", then: "handoff" },
     { ...createCampaignStep("link", 3), id: "s3", triggerMode: "with_previous", linkUrl: "https://exemplo.com/agenda", text: "Agenda da Dra. Exemplo" },
-    { ...createCampaignStep("text", 4), id: "s4", triggerMode: "after_reply", text: "Sem problema! Conseguiu ver minha mensagem sobre o terço de férias?", then: "close" },
+    { ...createCampaignStep("text", 4), id: "s4", triggerMode: "after_reply", text: "Sem problema! Te procuro na semana que vem.", then: "close" },
+    { ...createCampaignStep("text", 5), id: "s5", triggerMode: "after_reply", text: "{{primeiro_nome}}, conseguiu ver minha mensagem sobre o terço de férias?", then: "close" },
   ];
 }
 
@@ -94,6 +96,21 @@ function Criar() {
         hasSource
         sourceLabel="Relatório Integra.xls"
         steps={steps}
+        live={
+          ramos && new URLSearchParams(window.location.search).get("aovivo")
+            ? {
+                campaignId: "camp-ramos",
+                enviadosPorPasso: { s1: 58, s2: 6, s3: 6, s4: 3, s5: 12 },
+                esperando: 38,
+                conversando: 2,
+                comLembreteMarcado: 38,
+                porRamo: { Sim: 6, "Não": 2, "Mais tarde": 3, "Sem resposta": 12 },
+                porFim: { sem_interesse: 2 },
+                total: 63,
+                atualizadoEm: new Date().toISOString(),
+              }
+            : null
+        }
         chipNames={["Atendimento Exemplo"]}
         dailyQuota={50}
         minWaitSeconds={180}
@@ -141,6 +158,7 @@ function Criar() {
                     return [...cur.map((s) => (s.id === id ? setOptionRoute(s, i, { goTo: nova.id }) : s)), nova];
                   })
                 }
+                onSetReplyTimeout={(id, t) => setSteps((cur) => cur.map((s) => (s.id === id ? setReplyTimeout(s, t) : s)))}
                 onApplyYesNo={(id) =>
                   setSteps((cur) => {
                     const nova = { ...createCampaignStep("text", cur.length + 1, { triggerMode: "after_reply" }) };

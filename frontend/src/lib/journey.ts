@@ -108,6 +108,20 @@ export function setOptionRoute<T extends SequenceStep>(step: T, buttonIndex: num
   return syncStepReply({ ...step, buttons, reply: { options: [...others, mine], other: "agent", timeout: step.reply?.timeout ?? null } });
 }
 
+/** "Sem resposta em N dias" da pergunta (Jornada R4). null tira o prazo. Só vale com opções que levam a caminhos. */
+export function setReplyTimeout<T extends SequenceStep>(step: T, timeout: { days: number; route: BranchRoute } | null): T {
+  if (!step.reply) return step;
+  const t =
+    timeout && timeout.route
+      ? {
+          days: timeout.days,
+          goTo: "goTo" in timeout.route ? timeout.route.goTo : null,
+          end: "end" in timeout.route ? timeout.route.end : null,
+        }
+      : null;
+  return { ...step, reply: { ...step.reply, timeout: t } };
+}
+
 /** Passos copiados com ids novos: os destinos das opções acompanham. */
 export function remapBranchTargets<T extends SequenceStep>(steps: T[], idMap: Map<string, string>): T[] {
   const map = (id?: string | null) => (id && idMap.has(id) ? (idMap.get(id) as string) : id || null);
@@ -149,6 +163,17 @@ export function branchProblem(steps: SequenceStep[], step: SequenceStep): string
     }
   }
   if (!step.reply!.options.some((o) => o.goTo)) return "Pelo menos uma opção precisa levar a outra mensagem";
+  const t = step.reply!.timeout;
+  if (t) {
+    if (!(t.days >= 1 && t.days <= 6)) return "O prazo sem resposta precisa ser de 1 a 6 dias";
+    if (!t.goTo && !t.end) return "Escolha o que acontece com quem não responder";
+    if (t.goTo) {
+      const at = pos.get(t.goTo);
+      if (at === undefined) return "O lembrete leva a uma mensagem que não existe mais";
+      if (at <= here) return "O lembrete precisa ser uma mensagem que vem depois";
+      if (enabled[at].triggerMode !== "after_reply") return "O lembrete precisa ser uma mensagem que espera a resposta";
+    }
+  }
   return null;
 }
 
@@ -160,6 +185,8 @@ export type BranchItem =
 export interface JourneyBranch {
   key: string;
   label: string;
+  /** O que o motor grava em branch_taken para quem foi por aqui (texto da opção, ou "Sem resposta"). */
+  taken?: string;
   items: BranchItem[];
 }
 
@@ -176,7 +203,10 @@ export function buildJourneyLayout(steps: SequenceStep[], opts: { handoffEnabled
   const enabled = steps.filter((s) => s.enabled !== false);
   if (!sequenceHasBranches(enabled)) return { branched: false };
   const targets = new Set<string>();
-  enabled.forEach((s) => s.reply?.options?.forEach((o) => o.goTo && targets.add(o.goTo)));
+  enabled.forEach((s) => {
+    s.reply?.options?.forEach((o) => o.goTo && targets.add(o.goTo));
+    if (s.reply?.timeout?.goTo) targets.add(s.reply.timeout.goTo);
+  });
   const index = new Map(enabled.map((s, i) => [s.id, i]));
   const used = new Set<string>();
   const finish = (): BranchItem => ({ kind: "end", end: opts.handoffEnabled ? "bastao" : "fim" });
@@ -222,13 +252,24 @@ export function buildJourneyLayout(steps: SequenceStep[], opts: { handoffEnabled
   const asking = enabled[index.get(trunk.askingId) as number];
   const branches: JourneyBranch[] = asking.reply!.options.map((o) => {
     const label = `Respondeu ${o.number} · ${o.label || "…"}`;
+    const taken = o.label || o.id;
     if (o.goTo && index.has(o.goTo)) {
-      return { key: o.id, label, items: walk(index.get(o.goTo) as number, null, false).items };
+      return { key: o.id, label, taken, items: walk(index.get(o.goTo) as number, null, false).items };
     }
-    if (o.end === "close") return { key: o.id, label, items: [{ kind: "end", end: "sem_interesse" }] };
-    if (o.end === "handoff") return { key: o.id, label, items: [{ kind: "end", end: "bastao" }] };
-    return { key: o.id, label, items: [] };
+    if (o.end === "close") return { key: o.id, label, taken, items: [{ kind: "end", end: "sem_interesse" }] };
+    if (o.end === "handoff") return { key: o.id, label, taken, items: [{ kind: "end", end: "bastao" }] };
+    return { key: o.id, label, taken, items: [] };
   });
+  // "Sem resposta em N dias" (R4) vira a última coluna, como no protótipo.
+  const t = asking.reply!.timeout;
+  if (t && (t.goTo || t.end)) {
+    const label = `Sem resposta em ${t.days} ${t.days === 1 ? "dia" : "dias"}`;
+    const items: BranchItem[] =
+      t.goTo && index.has(t.goTo)
+        ? walk(index.get(t.goTo) as number, null, false).items
+        : [{ kind: "end", end: t.end === "handoff" ? "bastao" : "encerra" }];
+    branches.push({ key: "sem_resposta", label, taken: "Sem resposta", items });
+  }
   const outside = steps.filter((s) => !used.has(s.id)).map((s) => s.id);
   return { branched: true, trunk: trunk.items, askingId: asking.id, branches, outside };
 }

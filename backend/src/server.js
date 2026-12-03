@@ -95,6 +95,7 @@ import { closeRagQueue } from "./rag/queue.js";
 import { closeSlackQueue } from "./geracaoDigital/slackQueue.js";
 import { startDueDispatchScheduler, stopDueDispatchScheduler } from "./campaign/dueDispatchScheduler.js";
 import { startEtapaAtrasadaScheduler, stopEtapaAtrasadaScheduler } from "./campaign/etapaAtrasadaFila.js";
+import { startPrazoRespostaScheduler, stopPrazoRespostaScheduler } from "./campaign/prazoResposta.js";
 import { startVigiaEtapaScheduler, stopVigiaEtapaScheduler } from "./campaign/vigiaEtapa.js";
 import { stopTrelloSlackScheduler } from "./services/trelloSlackScheduler.js";
 import { startGdVigiaScheduler, stopGdVigiaScheduler } from "./services/gdVigiaScheduler.js";
@@ -771,6 +772,8 @@ function startBackgroundServices() {
   });
   // Fila da etapa de campanha que chegou atrasada (campaign/etapaAtrasadaFila.js): sai aos poucos, na janela.
   startEtapaAtrasadaScheduler({ pool: pgDatabasePool });
+  // Prazo "sem resposta em N dias" da Jornada (campaign/prazoResposta.js): lembrete na janela, pausada segura.
+  startPrazoRespostaScheduler({ pool: pgDatabasePool });
   // Vigia da etapa (campaign/vigiaEtapa.js): lead respondeu e a próxima etapa não saiu em 15 min -> aviso no WhatsApp.
   startVigiaEtapaScheduler({ pool: pgDatabasePool });
   // Relatório diário do Trello (09h00 e 18h00) segue desarmado desde 24/11/2026 para economia de tokens:
@@ -887,6 +890,7 @@ async function gracefulShutdown(signal) {
         stopCampaignScheduler();
         stopDueDispatchScheduler();
         stopEtapaAtrasadaScheduler();
+        stopPrazoRespostaScheduler();
         stopVigiaEtapaScheduler();
         stopAutomationEngine();
         stopAgentRecoverySweeper();

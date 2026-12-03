@@ -121,7 +121,7 @@ for (const vp of [
       await expect(page.getByTestId("journey-branches")).toBeVisible();
       await semRolagemLateral(page);
       const ramos = page.getByTestId("journey-branches");
-      for (const rotulo of ["Respondeu 1 · Sim", "Respondeu 2 · Não", "Respondeu 3 · Mais tarde", "Escreveu outra coisa"]) {
+      for (const rotulo of ["Respondeu 1 · Sim", "Respondeu 2 · Não", "Respondeu 3 · Mais tarde", "Escreveu outra coisa", "Sem resposta em 3 dias"]) {
         await expect(ramos.getByText(rotulo, { exact: true })).toBeVisible();
       }
       const sim = page.getByTestId("journey-branch-o1");
@@ -131,6 +131,8 @@ for (const vp of [
       await expect(page.getByTestId("journey-branch-o2")).toContainText('Marca "sem interesse"');
       await expect(page.getByTestId("journey-branch-o3")).toContainText("Encerra para esta pessoa");
       await expect(page.getByTestId("journey-node-outra")).toBeVisible();
+      await expect(page.getByTestId("journey-branch-sem_resposta")).toContainText("conseguiu ver minha mensagem");
+      await expect(page.getByTestId("journey-node-espera")).toContainText("Até 3 dias");
       if (vp.width >= 1200) {
         // Colunas lado a lado no computador (como o protótipo).
         const a = (await page.getByTestId("journey-branch-o1").boundingBox())!;
@@ -146,10 +148,28 @@ for (const vp of [
       const painel = page.getByTestId("journey-panel");
       await expect(painel.getByLabel("Caminho da opção 1")).toHaveValue("goto:s2");
       await expect(painel.getByLabel("Caminho da opção 2")).toHaveValue("end:close");
+      await expect(painel.getByLabel("Prazo sem resposta")).toHaveValue("3");
+      await expect(painel.getByLabel("Caminho de quem não responder")).toHaveValue("goto:s5");
       await painel.getByLabel("Caminho da opção 2").selectOption("end:handoff");
       await fecharGaveta(page);
       await expect(page.getByTestId("journey-branch-o2")).toContainText("Passa para Comercial 3");
       await semRolagemLateral(page);
+    });
+  });
+
+  test.describe(`Jornada ao vivo (campanha que já existe) — ${vp.nome}`, () => {
+    test.use({ viewport: { width: vp.width, height: vp.height } });
+    test("cada ponto mostra quantas pessoas estão nele", async ({ page }) => {
+      await page.goto(RAMOS + "&aovivo=1");
+      await expect(page.getByText("Ao vivo · 63 pessoas no caminho")).toBeVisible();
+      await expect(page.getByTestId("journey-node-passo-1")).toContainText("58 receberam");
+      await expect(page.getByTestId("journey-node-espera")).toContainText("38 esperando");
+      await expect(page.getByTestId("journey-branches").getByText("Respondeu 1 · Sim · 6")).toBeVisible();
+      await expect(page.getByTestId("journey-branches").getByText("Escreveu outra coisa · 2")).toBeVisible();
+      await expect(page.getByTestId("journey-branches").getByText("Sem resposta em 3 dias · 12")).toBeVisible();
+      await semRolagemLateral(page);
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `test-results/campanha-aovivo-${vp.nome}.png`, fullPage: true });
     });
   });
 
