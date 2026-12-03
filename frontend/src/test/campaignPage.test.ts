@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CampaignRecipientItem, DispatchSummaryCampaign } from "@/hooks/useCampanhas";
-import { campaignHeadline, personGroup, plainReason, summarizePeople, todayTimeline } from "@/lib/campaignPage";
+import { campaignHeadline, campaignPeopleNumbers, personGroup, plainReason, summarizePeople, todayTimeline } from "@/lib/campaignPage";
 
 // Página da campanha: uma conta só de pessoas. O caso real que motivou (Advocacia Exemplo, 02/12/2026) mostrava
 // a mesma campanha com 2538, 9758 e 2579 "leads", e "falharam" 1 numa tela e 50 na outra. Aqui a conta fecha:
@@ -143,5 +143,15 @@ describe("todayTimeline", () => {
     expect(ev[0].label).toMatch(/^2 mensagens enviadas/);
     expect(ev.some((e) => e.label.startsWith('Marta respondeu: "1"'))).toBe(true);
     expect(ev[ev.length - 1].at).toBe("agora");
+  });
+});
+
+describe("campaignPeopleNumbers: cartão e lista contam pessoas", () => {
+  it("[OBRIGATÓRIO] com contagem por pessoa do servidor, usa ela (Terço 3: 58 pessoas, não 9758 de soma de lotes)", () => {
+    expect(campaignPeopleNumbers({ pessoas: { receberam: 58, responderam: 10, falharam: 22 }, sentTotal: 9758, repliedCount: 3, failedTotal: 1 }))
+      .toEqual({ enviados: 58, responderam: 10, falharam: 22 });
+  });
+  it("servidor antigo (sem pessoas): cai nos números dos lotes", () => {
+    expect(campaignPeopleNumbers({ pessoas: null, sentTotal: 7, repliedCount: 2, failedTotal: 1 })).toEqual({ enviados: 7, responderam: 2, falharam: 1 });
   });
 });

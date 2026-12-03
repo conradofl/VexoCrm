@@ -281,3 +281,9 @@ export function mergeCampaignLists(
   });
   return [...summary, ...extras.map(campaignWithoutBatches)];
 }
+
+/** Números da campanha para cartão e lista: por PESSOA quando o servidor manda; senão, os dos lotes (servidor antigo). */
+export function campaignPeopleNumbers(c: Pick<DispatchSummaryCampaign, "pessoas" | "sentTotal" | "repliedCount" | "failedTotal">) {
+  if (c.pessoas) return { enviados: c.pessoas.receberam, responderam: c.pessoas.responderam, falharam: c.pessoas.falharam };
+  return { enviados: c.sentTotal, responderam: c.repliedCount, falharam: c.failedTotal };
+}

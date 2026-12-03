@@ -164,6 +164,7 @@ import { isRunInternalNote, markRunSendStarted, markRunSequenceCut, runErrorForD
 import { comEnvioRegistrado } from "../../services/shutdownSignal.js";
 import { getNextLeadSend, resolveLeadInterval, validateLeadInterval } from "../../campaign/leadInterval.js";
 import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
+import { contarPessoasPorCampanha } from "../../campaign/peopleCount.js";
 
 export {
   MESSAGE_EFFECTIVENESS_MIN_SENT,
@@ -3342,6 +3343,31 @@ export function registerCampaignsRoutes(app, deps) {
   // pros quadrados dos lotes da página atual) — nunca uma consulta por
   // campanha no laço. 134 lotes acumulados hoje é exatamente por que isso
   // precisava parar de ser uma lista de lote.
+  // GET /api/campaigns/people-counts?clientId=&ids=a,b — contagem única por PESSOA (campaign/peopleCount.js). A lista de
+  // campanhas, o cartão de Acompanhar Disparos e a Auditoria mostram este número; soma de target_count dos lotes não é
+  // gente (a mesma pessoa entra em vários lotes).
+  app.get("/api/campaigns/people-counts", requireFirebaseAuth, requireCampaignDispatchAccess, async (req, res) => {
+    if (!ensureDb(res)) return;
+    const requestedClientId = normalizeString(req.query.clientId);
+    if (!requestedClientId) return sendError(res, 400, "MISSING_CLIENT_ID", "Missing clientId query param");
+    const authorizedClientId = resolveAuthorizedClientId(req, res, requestedClientId);
+    if (!authorizedClientId) return;
+    if (!pgDatabasePool) return sendError(res, 503, "DB_UNAVAILABLE", "Database unavailable");
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let ids = String(req.query.ids || "").split(",").map((x) => x.trim()).filter((x) => UUID.test(x));
+    try {
+      if (ids.length === 0) {
+        const { rows } = await pgDatabasePool.query("SELECT id FROM public.campaigns WHERE client_id = $1", [authorizedClientId]);
+        ids = rows.map((r) => String(r.id));
+      }
+      const counts = await contarPessoasPorCampanha(pgDatabasePool, { clientId: authorizedClientId, campaignIds: ids.slice(0, 500) });
+      return res.json({ counts });
+    } catch (err) {
+      console.error("[people-counts] falhou:", err?.message || err);
+      return sendError(res, 500, "PEOPLE_COUNTS_FAILED", "Falha ao contar pessoas da campanha");
+    }
+  });
+
   app.get("/api/campaigns/dispatch-summary", requireFirebaseAuth, requireCampaignDispatchAccess, async (req, res) => {
     if (!ensureDb(res)) return;
     const requestedClientId = normalizeString(req.query.clientId);
@@ -3446,6 +3472,12 @@ export function registerCampaignsRoutes(app, deps) {
       // consulta agrupada com todos os campaign_id de uma vez.
       // Proteção contra inanição de pool: statement_timeout = 3000 (3s) e fallback seguro devolvendo 0 respostas.
       const campaignIds = grouped.map((r) => r.campaign_id);
+      let pessoasMap = null;
+      try {
+        pessoasMap = await contarPessoasPorCampanha(pgDatabasePool, { clientId: authorizedClientId, campaignIds });
+      } catch (err) {
+        console.warn("[dispatch-summary] contagem por pessoa falhou:", err?.message || err);
+      }
       let repliedMap = {};
       if (campaignIds.length > 0) {
         const canonicalPhoneMatch = `(lm.phone = r.phone OR ${SQL_CANONICAL_PHONE("lm.phone")} = ${SQL_CANONICAL_PHONE("r.phone")})`;
@@ -3554,6 +3586,8 @@ export function registerCampaignsRoutes(app, deps) {
           sentTotal: row.sent_total,
           failedTotal: row.failed_total,
           repliedCount: repliedMap[row.campaign_id] || 0,
+          // Contagem única por pessoa (campaign/peopleCount.js). null = consulta falhou; a tela cai nos números dos lotes.
+          pessoas: pessoasMap ? (pessoasMap[row.campaign_id] || { receberam: 0, responderam: 0, falharam: 0 }) : null,
           status,
           statusLabel,
           nextScheduledAt: row.next_scheduled_at,
@@ -4252,24 +4286,38 @@ export function registerCampaignsRoutes(app, deps) {
       const runByPhone = new Map();
       const matchedRunIds = new Set();
 
+      // Uma pessoa pode ter run em vários lotes da campanha (a equipe recria lotes, o lote seguinte grava "skipped: já
+      // recebeu em outro lote deste ciclo"). Vale o run que diz mais sobre ela: enviado > falhou > em andamento > na fila
+      // > pulado; empate, o mais novo. Antes o mais novo sempre vencia e a Rose (recebeu e respondeu) aparecia "Ignorado".
+      // Telefone casa pelo canônico (55, 9º dígito), não só pelos dígitos crus.
+      const pesoDoRun = (r) => ({ sent: 4, failed: 3, invalid_number: 3, claimed: 2, pending: 1, skipped: 0 }[String(r?.status || "pending")] ?? 1);
+      const melhorRun = (atual, novo) => {
+        if (!atual) return novo;
+        const d = pesoDoRun(novo) - pesoDoRun(atual);
+        if (d !== 0) return d > 0 ? novo : atual;
+        return String(novo.created_at || "") >= String(atual.created_at || "") ? novo : atual;
+      };
+      const chaveTel = (raw) => toCanonicalPhone(raw) || "";
       for (const r of runs) {
-        if (r.lead_id) runByLeadId.set(String(r.lead_id), r);
-        const cleanPhone = (normalizeString(r.phone) || "").replace(/\D/g, "");
-        if (cleanPhone) runByPhone.set(cleanPhone, r);
+        if (r.lead_id) runByLeadId.set(String(r.lead_id), melhorRun(runByLeadId.get(String(r.lead_id)), r));
+        const tel = chaveTel(r.phone);
+        if (tel) runByPhone.set(tel, melhorRun(runByPhone.get(tel), r));
       }
+      const pessoasListadas = new Set();
 
       const recipients = [];
 
       for (const lead of (candidateLeads || [])) {
         const cleanPhone = (normalizeString(lead.telefone) || "").replace(/\D/g, "");
+        const telCanon = chaveTel(lead.telefone);
+        if (telCanon && pessoasListadas.has(`t:${telCanon}`)) continue; // a mesma pessoa em duas linhas da planilha
         let run = null;
-        if (lead.id && runByLeadId.has(String(lead.id))) {
-          run = runByLeadId.get(String(lead.id));
-        } else if (cleanPhone && runByPhone.has(cleanPhone)) {
-          run = runByPhone.get(cleanPhone);
-        }
+        if (lead.id && runByLeadId.has(String(lead.id))) run = runByLeadId.get(String(lead.id));
+        if (telCanon && runByPhone.has(telCanon)) run = melhorRun(run, runByPhone.get(telCanon));
 
         if (run?.id) matchedRunIds.add(run.id);
+        if (lead.id) pessoasListadas.add(`l:${lead.id}`);
+        if (telCanon) pessoasListadas.add(`t:${telCanon}`);
 
         const rawStatus = run ? (run.status || "pending") : "pending";
         const statusLabel =
@@ -4316,6 +4364,13 @@ export function registerCampaignsRoutes(app, deps) {
       // Se houver runs registradas não presentes nos candidatos, inclui para garantir contagem exata
       for (const r of runs) {
         if (!matchedRunIds.has(r.id)) {
+          // Fora da audiência atual: uma linha por pessoa, com o melhor run dela (nunca o "pulado" se ela recebeu).
+          const telR = chaveTel(r.phone);
+          const melhor = telR ? runByPhone.get(telR) : r.lead_id ? runByLeadId.get(String(r.lead_id)) : r;
+          if (melhor && melhor !== r) continue;
+          if ((telR && pessoasListadas.has(`t:${telR}`)) || (r.lead_id && pessoasListadas.has(`l:${r.lead_id}`))) continue;
+          if (telR) pessoasListadas.add(`t:${telR}`);
+          if (r.lead_id) pessoasListadas.add(`l:${r.lead_id}`);
           const cleanPhone = (normalizeString(r.phone) || "").replace(/\D/g, "");
           const replyInfo =
             r.status === "sent"

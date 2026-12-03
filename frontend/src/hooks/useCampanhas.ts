@@ -1480,6 +1480,8 @@ export interface DispatchSummaryCampaign {
   sentTotal: number;
   failedTotal: number;
   repliedCount: number;
+  /** Contagem única por PESSOA (backend campaign/peopleCount.js). null/ausente = servidor sem ela; a tela cai nos lotes. */
+  pessoas?: { receberam: number; responderam: number; falharam: number } | null;
   status: DispatchAggregateStatus;
   statusLabel: string;
   nextScheduledAt: string | null;

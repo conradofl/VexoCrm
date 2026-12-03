@@ -1,3 +1,4 @@
+import { campaignPeopleNumbers } from "@/lib/campaignPage";
 import { CampaignRecipientsDialog } from "./CampaignRecipientsDialog";
 // frontend/src/pages/LeadImports/DispatchCampaignTracker.tsx
 //
@@ -115,7 +116,10 @@ export const DISPATCH_FIELDS: RecordField<DispatchSummaryCampaign>[] = [
   { key: "name", label: "Campanha", render: (c) => c.campaignName },
   { key: "status", label: "Estado", render: (c) => c.statusLabel },
   { key: "chip", label: "Chip", render: (c) => c.chipName || "Sem chip" },
-  { key: "leads", label: "Leads", render: (c) => `${c.leadsTotal} leads · ${c.loteCount} ${c.loteCount === 1 ? "lote" : "lotes"}` },
+  { key: "leads", label: "Leads", render: (c) =>
+      c.pessoas
+        ? `${c.pessoas.receberam} ${c.pessoas.receberam === 1 ? "pessoa recebeu" : "pessoas receberam"} · ${c.loteCount} ${c.loteCount === 1 ? "lote" : "lotes"}`
+        : `${c.leadsTotal} leads · ${c.loteCount} ${c.loteCount === 1 ? "lote" : "lotes"}` },
   { key: "date", label: "Próximo lote", render: renderDispatchNextAndEta },
 ];
 const dispatchField = (key: string) => DISPATCH_FIELDS.find((f) => f.key === key)!;
@@ -700,6 +704,8 @@ export function CampaignDetails({
     void guard(() => triggerDispatch.mutate(batchId, callbacks));
   };
 
+  // Enviados/Responderam/Falharam por PESSOA (mesma conta da página da campanha). A barra continua pelos lotes.
+  const pessoasDoCartao = campaignPeopleNumbers(campaign);
   const total = campaign.leadsTotal || 1;
   const sentPct = Math.round((campaign.sentTotal / total) * 100);
   const failedPct = Math.round((campaign.failedTotal / total) * 100);
@@ -820,7 +826,7 @@ export function CampaignDetails({
       <div className="grid grid-cols-4 gap-2 text-center p-2 rounded-xl bg-muted/20 border border-border/40">
         <NumberStat
           label="Enviados"
-          value={campaign.sentTotal}
+          value={pessoasDoCartao.enviados}
           className="text-emerald-600 dark:text-emerald-400"
           onClick={() => onOpenCampaignRecipients?.(campaign.campaignId, "sent")}
           title="Clique para ver quem já recebeu e exportar CSV"
@@ -828,7 +834,7 @@ export function CampaignDetails({
         />
         <NumberStat
           label="Responderam"
-          value={campaign.repliedCount}
+          value={pessoasDoCartao.responderam}
           className="text-indigo-600 dark:text-indigo-400"
           onClick={() => onOpenCampaignRecipients?.(campaign.campaignId, "replied")}
           title="Clique para ver quem respondeu e exportar CSV"
@@ -836,7 +842,7 @@ export function CampaignDetails({
         />
         <NumberStat
           label="Falharam"
-          value={campaign.failedTotal}
+          value={pessoasDoCartao.falharam}
           className="text-rose-500"
           onClick={() => onOpenCampaignRecipients?.(campaign.campaignId, "failed")}
           title="Clique para ver destinatários com falha e exportar CSV"
