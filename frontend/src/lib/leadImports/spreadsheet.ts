@@ -10,6 +10,8 @@ export interface StepActionButton {
   type: "url" | "reply";
   url?: string;
   replyText?: string;
+  /** Id da opção de resposta (ramos da Jornada). */
+  id?: string;
 }
 
 export interface FilterRule {

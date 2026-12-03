@@ -161,7 +161,31 @@ export interface CampaignSequenceStep {
     type: "url" | "reply";
     url?: string;
     replyText?: string;
+    id?: string;
   }[];
+  /** Ramos por resposta (Jornada). O motor passa a seguir na fase R3; até lá o backend só guarda e valida. */
+  reply?: CampaignStepReply;
+  /** O que acontece quando o trecho que começa neste passo termina. */
+  then?: "wait" | "handoff" | "close";
+}
+
+export interface CampaignStepReplyOption {
+  id: string;
+  number: number;
+  label: string;
+  aliases?: string[];
+  /** Passo (que espera resposta) onde começa o trecho desta opção. */
+  goTo?: string | null;
+  /** close = encerra esta campanha para a pessoa (sem interesse); handoff = passa para o fechador. */
+  end?: "close" | "handoff" | null;
+}
+
+export interface CampaignStepReply {
+  options: CampaignStepReplyOption[];
+  /** Resposta que não casa com nenhuma opção vai para a IA de atendimento (ou Conversas, sem IA). */
+  other?: "agent";
+  /** Sem resposta em N dias (1 a 6). */
+  timeout?: { days: number; goTo?: string | null; end?: "close" | "handoff" | null } | null;
 }
 
 export interface CampaignDispatchOptions {
