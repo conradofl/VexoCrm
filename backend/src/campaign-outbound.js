@@ -8,6 +8,7 @@ import { registerSystemSentFromResponse } from "./services/systemSentMessages.js
 import { pgDatabasePool } from "./services/database.js";
 import { isPhoneOptedOut } from "./services/optOut.js";
 import { phoneSpellingsOf } from "./services/canonicalPhone.js";
+import { loadAudioForSend } from "./audioLibrary/service.js";
 import {
   ANTIBLOQUEIO,
   TEXTO_INEXISTENTE_NO_ENVIO,
@@ -235,7 +236,7 @@ function getLegacySequence(rawMeta = {}) {
 
 function normalizeSequenceStep(step, index) {
   const rawType = normalizeString(step?.type).toLowerCase();
-  const type = rawType === "image" ? "image" : rawType === "link" ? "link" : "text";
+  const type = rawType === "image" ? "image" : rawType === "link" ? "link" : rawType === "audio" ? "audio" : "text";
   const rawTrigger = normalizeString(step?.triggerMode).toLowerCase();
   const triggerMode =
     rawTrigger === "after_reply"
@@ -268,6 +269,9 @@ function normalizeSequenceStep(step, index) {
     // Ramos por resposta (Jornada, 03/12/2026). Entram so quando configurados: passo sem ramo continua com
     // exatamente os mesmos campos de antes (stepNormalizationInvariants).
     ...normalizeStepBranching(step),
+    // Passo de audio (03/12/2026): aponta para um audio da biblioteca da empresa (audio_library.id). So o passo de
+    // audio ganha o campo; os outros continuam com os mesmos campos de antes.
+    ...(type === "audio" ? { audioId: normalizeString(step?.audioId) || null } : {}),
   };
 }
 
@@ -647,6 +651,14 @@ export function validateCampaignAnalyticsMeta(rawMeta = {}) {
       };
     }
 
+    if (step.type === "audio" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(step.audioId || "")) {
+      return {
+        valid: false,
+        analyticsMeta,
+        message: `O passo ${step.order} precisa de um audio da biblioteca.`,
+      };
+    }
+
     if (step.type === "link" && !step.linkUrl) {
       return {
         valid: false,
@@ -733,6 +745,10 @@ function resolveStepWebhookUrl(webhookUrl, payload) {
   if (typeof webhookUrl === "string") {
     if (payload?.type === "image") {
       return webhookUrl.replace("/message/sendText/", "/message/sendMedia/");
+    }
+    // Passo de audio: mensagem de voz (PTT), no mesmo chip do passo.
+    if (payload?.type === "audio") {
+      return webhookUrl.replace("/message/sendText/", "/message/sendWhatsAppAudio/");
     }
     // sendButtons REMOVIDO. Botao interativo foi descontinuado pelo WhatsApp para
     // conexoes nao-oficiais (Baileys): a API aceita e envia, e o celular recebe uma
@@ -1175,6 +1191,17 @@ export async function leadRespondeuDesde({ pool, clientId, phone, desde }) {
   return rows.length > 0;
 }
 
+/** Bytes do audio do passo, em base64, da biblioteca da empresa do lote. Lança com o motivo quando não dá para enviar. */
+export async function carregarAudioDoPasso({ pool, audioId, clientId }) {
+  const r = await loadAudioForSend(pool, { audioId, clientId });
+  if (!r.ok) {
+    const err = new Error(`audio do passo indisponivel: ${r.reason}`);
+    err.code = "AUDIO_INDISPONIVEL";
+    throw err;
+  }
+  return r.buffer.toString("base64");
+}
+
 // Todo envio de campanha conta como "envio em andamento" (services/shutdownSignal.js): no SIGTERM o desligamento espera,
 // com prazo, o passo em voo terminar e ser registrado antes de fechar o pool Postgres (21/11/2026).
 export function dispatchCampaignSequence(args = {}) {
@@ -1205,11 +1232,27 @@ async function dispatchCampaignSequenceSemRegistro({
   freioConfig = ANTIBLOQUEIO.freio,
   avisarFreio = avisarFreioNoWhatsApp,
   leadReplied = leadRespondeuDesde,
+  loadStepAudio = carregarAudioDoPasso,
 }) {
   const normalizedMeta = normalizeCampaignAnalyticsMeta(analyticsMeta);
   const enabledSteps = normalizedMeta.sequence.filter((step) => step.enabled);
   // Boas-vindas (03/12/2026): o lote marcado com stopOnLeadReply para a sequência do lead que respondeu depois do
   // primeiro envio. Os passos seguintes saem minutos depois, dentro desta mesma rajada, e não devem atropelar a conversa.
+  // Audio de cada passo lido uma vez por lote (os leads do lote recebem o mesmo arquivo).
+  const audiosDoLote = new Map();
+  const audioDoPasso = (step) => {
+    const chave = String(step.audioId || "");
+    if (!audiosDoLote.has(chave)) {
+      const carregando = loadStepAudio({
+        pool: optOutPool,
+        audioId: step.audioId,
+        clientId: normalizeString(context?.client?.id),
+      });
+      carregando.catch(() => audiosDoLote.delete(chave));
+      audiosDoLote.set(chave, carregando);
+    }
+    return audiosDoLote.get(chave);
+  };
   const pararSeResponder =
     normalizedMeta.dispatchOptions?.stopOnLeadReply === true && !context?.isReplyTrigger && !manualSingleSend;
   // Entra na seed do embaralhamento: campanhas diferentes no mesmo chip nao
@@ -1554,7 +1597,14 @@ async function dispatchCampaignSequenceSemRegistro({
       const payload =
         step.type === "image"
           ? buildImagePayload(phone, stepForPayload, extendedContext)
+          : step.type === "audio"
+          ? { type: "audio", stepId: step.id, number: phone, encoding: true, audio: null }
           : buildTextPayload(phone, stepForPayload, extendedContext);
+      if (step.type === "audio") {
+        // A conversa grava o passo como áudio (sem texto de verdade).
+        stepForPayload.text = "[Áudio da campanha]";
+        stepForPayload.contentType = "audio";
+      }
 
       if (!marcaDeEnvioGravada && typeof onLeadSendStarting === "function") {
         let marcou = false;
@@ -1583,6 +1633,7 @@ async function dispatchCampaignSequenceSemRegistro({
       }
 
       try {
+        if (payload.type === "audio") payload.audio = await audioDoPasso(step);
         const sentAt = new Date().toISOString();
         await postEvolutionPayload(leadWebhookUrl, leadWebhookToken, payload);
         quotaSentCount += 1;
@@ -1600,7 +1651,7 @@ async function dispatchCampaignSequenceSemRegistro({
               step: stepForPayload,
               // O texto que saiu de fato (com a URL do passo de link, os botões e as variáveis já trocadas). A conversa
               // grava isto, não step.text: o passo "Link / Página" aparecia sem a URL, ou nem aparecia (26/11/2026).
-              sentText: typeof payload.text === "string" ? payload.text : (typeof payload.caption === "string" ? payload.caption : null),
+              sentText: payload.type === "audio" ? stepForPayload.text : typeof payload.text === "string" ? payload.text : (typeof payload.caption === "string" ? payload.caption : null),
               stepIndex,
               totalSteps: enabledSteps.length,
               sentAt,
@@ -1674,6 +1725,22 @@ async function dispatchCampaignSequenceSemRegistro({
           break;
         }
 
+        // Passo de áudio que falha (arquivo indisponível, Evolution recusou o áudio): registra e segue para o próximo
+        // passo. Não marca o lead como falho nem entra no freio. Número inexistente segue a regra de sempre.
+        if (step.type === "audio" && tipoFalha !== "inexistente") {
+          console.warn("[campaign-outbound] passo_de_audio_falhou_seguindo", {
+            campanha: context?.campaign?.id || null,
+            stepId: step.id,
+            telefone: maskOutboundPhone(phone),
+            motivo: String(error?.message || error).replace(/\d{8,}/g, "…").slice(0, 200),
+          });
+          summary.warnings.push({
+            phone,
+            stepId: step.id,
+            stepType: step.type,
+            reason: `Áudio não enviado: ${String(error?.message || error).slice(0, 200)}`,
+          });
+        } else {
         leadFailed = true;
         failedPhones.add(phone);
         if (error?.code !== "OUTBOUND_GUARD_BLOCKED" && error?.name !== "AbortError") {
@@ -1700,6 +1767,7 @@ async function dispatchCampaignSequenceSemRegistro({
         // Número inexistente não recebe os passos seguintes.
         if (tipoFalha === "inexistente" || normalizedMeta.dispatchOptions.stopOnStepFailure) {
           break;
+        }
         }
       }
 

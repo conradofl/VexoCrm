@@ -257,8 +257,8 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
       expect(j.name).toBe(nome);
       expect(validateCampaignAnalyticsMeta(j.analyticsMeta).valid).toBe(true);
       for (const p of j.analyticsMeta.sequence) {
-        expect(p.text).not.toMatch(/https?:\/\/|www\.|\.com/i);
-        expect(p.text.replace(/\{\{[^}]+\}\}/g, "")).not.toMatch(/[—–_]| - /);
+        expect(p.text || "").not.toMatch(/https?:\/\/|www\.|\.com/i);
+        expect((p.text || "").replace(/\{\{[^}]+\}\}/g, "")).not.toMatch(/[—–_]| - /);
         if (p.type === "link") expect(p.linkUrl).toMatch(/^https:\/\//);
       }
       expect(j.analyticsMeta.sequence[0].text.startsWith("Oi, {{primeiro_nome}}!")).toBe(true);
@@ -266,17 +266,22 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
     }
   });
 
-  it("o que sai no chip frio: Kit = texto + link do kit + página; os outros = texto + página; vídeo desligado", () => {
+  it("o que sai no chip frio: texto + áudio + (Kit: link do kit) + página; vídeo desligado", () => {
+    const AUDIO = { "turno-zero-kit": "f4137cbe-4829-4bce-a130-a5c429b9245e", "turno-zero": "f4137cbe-4829-4bce-a130-a5c429b9245e", "agenda-cheia": "46e47fe8-49ed-4c39-9595-2b8a19d41d25", painel: "4d5937c0-2e53-4694-b93d-7ab974717303" };
     const saem = (produto) =>
-      jornadas[produto].analyticsMeta.sequence.filter((p) => p.enabled).map((p) => (p.type === "link" ? p.linkUrl : p.type));
-    expect(saem("turno-zero-kit")).toEqual(["text", "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
-    expect(saem("turno-zero")).toEqual(["text", "https://demo.vexoia.com/turno-zero"]);
-    expect(saem("agenda-cheia")).toEqual(["text", "https://demo.vexoia.com/agenda-cheia"]);
-    expect(saem("painel")).toEqual(["text", "https://demo.vexoia.com/painel"]);
-    const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[1];
+      jornadas[produto].analyticsMeta.sequence
+        .filter((p) => p.enabled)
+        .map((p) => (p.type === "link" ? p.linkUrl : p.type === "audio" ? `audio:${p.audioId}` : p.type));
+    expect(saem("turno-zero-kit")).toEqual(["text", `audio:${AUDIO["turno-zero-kit"]}`, "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("turno-zero")).toEqual(["text", `audio:${AUDIO["turno-zero"]}`, "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("agenda-cheia")).toEqual(["text", `audio:${AUDIO["agenda-cheia"]}`, "https://demo.vexoia.com/agenda-cheia"]);
+    expect(saem("painel")).toEqual(["text", `audio:${AUDIO.painel}`, "https://demo.vexoia.com/painel"]);
+    const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[2];
     expect(kit).toMatchObject({ text: "Seu Kit Madrugada, com as 10 respostas prontas:", triggerMode: "with_previous" });
     for (const produto of Object.keys(BOAS_VINDAS_CAMPANHAS)) {
       const seq = jornadas[produto].analyticsMeta.sequence;
+      expect(seq[0].text).toMatch(/áudio/);
+      expect(seq[0].delayAfterSeconds).toBe(5);
       expect(seq[seq.length - 1].enabled).toBe(false);
       expect(seq.filter((p) => p.enabled).at(-1).delayAfterSeconds).toBe(600);
       expect(seq.filter((p) => p.enabled).at(-2).delayAfterSeconds).toBe(120);
