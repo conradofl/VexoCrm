@@ -11,11 +11,14 @@
 // Cada caso vira UM aviso no WhatsApp do Conrado (o mesmo canal do alerta de atraso da Evolution: o Slack não existe
 // mais desde 26/11), agrupado por ciclo, com empresa, campanha, lead e há quanto tempo espera. A resposta avisada é
 // marcada em lead_messages.meta.vigia_etapa_avisado_em (sem coluna nova), para um deploy não repetir o aviso.
-// Mensagem de robô (fatura, menu automático) não conta como resposta. VIGIA_ETAPA_DESLIGADO=1 desliga sem deploy.
+// Mensagem de robô (fatura, menu automático) e reação não contam como resposta. Conversa pausada por gente (atendimento
+// humano) não avisa: ali o webhook segura a etapa de propósito. Um aviso por lead e etapa. VIGIA_ETAPA_DESLIGADO=1 desliga sem deploy.
 // Nunca lança. /health mostra os números.
 import { SQL_CANONICAL_PHONE, SQL_CANONICAL_PHONE_SPELLINGS } from "../services/canonicalPhone.js";
 import { enviarAvisoWhatsApp } from "../services/inboundDelayAlert.js";
 import { isAutomatedInbound } from "./replyGuard.js";
+import { MUTE_SOURCE_MANUAL, resolveAgentPauseExpiryDays, resolveChatMuteState } from "../services/agentMuteGuard.js";
+import { getLeadClientN8nSettings } from "../services/n8nSettings.js";
 
 export const VIGIA_INTERVALO_MS = 5 * 60 * 1000;
 export const VIGIA_ETAPA_MINUTOS = 15;
@@ -39,6 +42,8 @@ export const SQL_VIGIA = `
            AND phone NOT LIKE '%@%'
            AND created_at > now() - make_interval(hours => $2::int)
            AND created_at < now() - make_interval(mins => $1::int)
+           -- Reação (emoji numa mensagem) e eventos de edição/protocolo não são resposta (Container LED, 03/12).
+           AND COALESCE(meta->>'rawType', '') NOT IN ('reactionMessage', 'protocolMessage', 'editedMessage')
       ) x
      WHERE NOT avisada
      ORDER BY client_id, canon, created_at DESC
@@ -77,6 +82,14 @@ export const SQL_VIGIA = `
         WHERE o.client_id = r.client_id AND o.phone = ANY(${SQL_CANONICAL_PHONE_SPELLINGS("r.canon")})
           AND o.direction = 'outbound' AND o.created_at > r.created_at
      )
+     -- Um aviso por lead e etapa: se alguma resposta dele depois deste andamento já foi avisada, as seguintes ("obrigado",
+     -- "show de bola") não avisam de novo. Container LED 03/12: 4 avisos do mesmo lead em 40 min.
+     AND NOT EXISTS (
+       SELECT 1 FROM public.lead_messages a
+        WHERE a.client_id = r.client_id AND a.phone = ANY(${SQL_CANONICAL_PHONE_SPELLINGS("r.canon")})
+          AND a.direction = 'inbound' AND a.meta ? 'vigia_etapa_avisado_em'
+          AND a.created_at > (g.prog->>'updatedAt')::timestamptz
+     )
      AND NOT EXISTS (
        SELECT 1 FROM public.lead_optouts x
         WHERE x.client_id = r.client_id AND x.phone = ANY(${SQL_CANONICAL_PHONE_SPELLINGS("r.canon")})
@@ -110,14 +123,33 @@ export function montarAviso(casos) {
 }
 
 /** Um ciclo. Devolve os casos avisados. */
-export async function runVigiaEtapaTick({ pool, now = new Date(), enviar = enviarAvisoWhatsApp, env = process.env } = {}) {
+/**
+ * Conversa pausada por gente, com a MESMA regra do webhook (domains/chatbot/routes.js conversaPausadaPorGente): pausa de
+ * origem manual e ainda no prazo. Falha ao conferir: trata como não pausada (avisa; melhor um aviso a mais que um a menos).
+ */
+export async function conversaPausadaPorGente({ pool, clientId, phone }) {
+  try {
+    const settings = await getLeadClientN8nSettings(clientId).catch(() => null);
+    const estado = await resolveChatMuteState(pool, { clientId, phone, expiryDays: resolveAgentPauseExpiryDays(settings) });
+    return estado?.source === MUTE_SOURCE_MANUAL && estado.expired !== true;
+  } catch {
+    return false;
+  }
+}
+
+export async function runVigiaEtapaTick({ pool, now = new Date(), enviar = enviarAvisoWhatsApp, env = process.env, pausada = conversaPausadaPorGente } = {}) {
   if (!pool) return { casos: [], motivo: "sem_banco" };
   if (env.VIGIA_ETAPA_DESLIGADO === "1") return { casos: [], motivo: "desligado" };
   const minutos = Number(env.VIGIA_ETAPA_MINUTOS) > 0 ? Number(env.VIGIA_ETAPA_MINUTOS) : VIGIA_ETAPA_MINUTOS;
   const { rows } = await pool.query(SQL_VIGIA, [minutos, VIGIA_JANELA_HORAS, ESPERANDO]);
-  const casos = rows
-    .filter((r) => !isAutomatedInbound({ rawType: r.raw_type, text: r.message_text }))
-    .map((r) => ({ ...r, minutosParado: Math.max(0, Math.round((now.getTime() - new Date(r.respondeu_em).getTime()) / 60000)) }));
+  const candidatos = rows.filter((r) => !isAutomatedInbound({ rawType: r.raw_type, text: r.message_text }));
+  // Conversa com gente (atendente respondeu pela tela ou pelo aparelho e a conversa ficou pausada): o webhook segura a
+  // etapa DE PROPÓSITO (status skipped_human_pause). Não é falha: não avisa. Mesma regra do webhook.
+  const casos = [];
+  for (const r of candidatos) {
+    if (await pausada({ pool, clientId: r.client_id, phone: r.phone })) continue;
+    casos.push({ ...r, minutosParado: Math.max(0, Math.round((now.getTime() - new Date(r.respondeu_em).getTime()) / 60000)) });
+  }
   estado.casosNoUltimoCiclo = casos.length;
   if (casos.length === 0) return { casos };
   try {
