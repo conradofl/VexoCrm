@@ -1,4 +1,4 @@
-import { AlertTriangle, Ban, PlusCircle, X } from "lucide-react";
+import { AlertTriangle, Ban, PlusCircle, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,6 +17,8 @@ interface DuplicateDispatchWarningDialogProps {
   pendingRecipientsCount: number;
   onCancelPreviousAndCreate: () => void;
   onCreateAnyway: () => void;
+  /** Edição de campanha que já tem lotes: salva as mudanças e deixa os lotes seguirem (F5, sem cancelar nem recriar). */
+  onSaveOnly?: () => void;
   isProcessing?: boolean;
 }
 
@@ -28,6 +30,7 @@ export function DuplicateDispatchWarningDialog({
   pendingRecipientsCount,
   onCancelPreviousAndCreate,
   onCreateAnyway,
+  onSaveOnly,
   isProcessing = false,
 }: DuplicateDispatchWarningDialogProps) {
   return (
@@ -73,6 +76,23 @@ export function DuplicateDispatchWarningDialog({
         </div>
 
         <DialogFooter className="flex flex-col sm:flex-col gap-2.5 pt-2">
+          {onSaveOnly && (
+            <Button
+              type="button"
+              disabled={isProcessing}
+              onClick={onSaveOnly}
+              data-testid="duplicate-save-only"
+              className="w-full h-auto min-h-10 py-2 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-0.5"
+            >
+              <span className="flex items-center gap-2">
+                <Save className="h-4 w-4" />
+                Só salvar as mudanças
+              </span>
+              <span className="text-[11px] font-normal opacity-90">
+                Os lotes que já existem seguem, com o texto, o intervalo e os horários novos. Ninguém recebe duas vezes.
+              </span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="destructive"

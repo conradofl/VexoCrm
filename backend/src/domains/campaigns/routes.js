@@ -2001,12 +2001,16 @@ export function registerCampaignsRoutes(app, deps) {
                ORDER BY scheduled_at ASC, id ASC`,
               [id]
             );
-            // Atualiza cada lote preservando o intervalo de horas (ex: 1h entre lotes)
+            // F5 (03/12/2026): o espaço entre lotes é o da campanha (batching.intervalHours), não 1h fixa. E lote PAUSADO
+            // continua pausado: só ganha o horário novo. Antes, mudar a data tirava da pausa o que a equipe tinha pausado.
+            const metaAtual = updates.analytics_meta || current.analytics_meta || {};
+            const horasEntreLotes = Number(metaAtual?.dispatchOptions?.batching?.intervalHours);
+            const passoMs = (Number.isFinite(horasEntreLotes) && horasEntreLotes > 0 ? horasEntreLotes : 1) * 60 * 60 * 1000;
             for (let i = 0; i < pendingBatches.length; i++) {
-              const batchDate = new Date(newBaseDate.getTime() + (i * 60 * 60 * 1000)); // intervalo de horas
+              const batchDate = new Date(newBaseDate.getTime() + i * passoMs);
               await pgDatabasePool.query(
-                `UPDATE public.campaign_dispatches 
-                 SET scheduled_at = $1, status = 'scheduled', updated_at = now()
+                `UPDATE public.campaign_dispatches
+                 SET scheduled_at = $1, status = CASE WHEN status = 'paused' THEN status ELSE 'scheduled' END, updated_at = now()
                  WHERE id = $2`,
                 [batchDate.toISOString(), pendingBatches[i].id]
               );
@@ -2039,6 +2043,29 @@ export function registerCampaignsRoutes(app, deps) {
           );
         } catch (chipCascadeErr) {
           console.error("cascade evolution_instance_id to pending dispatches error:", chipCascadeErr);
+        }
+      }
+
+      // F5 (03/12/2026): editar o intervalo entre envios vale para os lotes que ainda não acabaram. Cada lote guarda uma
+      // cópia das opções e a cópia dele vence a da campanha (resolveLeadInterval); por isso a equipe da Advocacia
+      // Almeida (02/12) pausou, cancelou 279 lotes e criou 82 novos só para mudar o intervalo. Agora a mudança chega
+      // nos lotes existentes, sem cancelar nem recriar nada. Lote rodando pega o intervalo novo no próximo lead.
+      const ritmoNovo = {};
+      for (const chave of ["minWaitSeconds", "maxWaitSeconds"]) {
+        const valor = updates.analytics_meta?.dispatchOptions?.[chave];
+        if (valor !== undefined && valor !== null && valor !== "") ritmoNovo[chave] = Number(valor);
+      }
+      if (Object.keys(ritmoNovo).length > 0 && pgDatabasePool) {
+        try {
+          await pgDatabasePool.query(
+            `UPDATE public.campaign_dispatches
+                SET dispatch_options = COALESCE(dispatch_options, '{}'::jsonb) || $1::jsonb, updated_at = now()
+              WHERE campaign_id = $2 AND status IN ('scheduled', 'draft', 'paused', 'running')
+                AND NOT (COALESCE(dispatch_options, '{}'::jsonb) @> $1::jsonb)`,
+            [JSON.stringify(ritmoNovo), id]
+          );
+        } catch (ritmoCascadeErr) {
+          console.error("cascade intervalo entre envios para os lotes pendentes falhou:", ritmoCascadeErr);
         }
       }
 

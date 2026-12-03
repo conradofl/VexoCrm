@@ -1370,6 +1370,18 @@ export function createCampaignDispatchEngine(deps) {
     }
 
     if (result?.summary?.paused) {
+      // O laço parou porque o lote saiu de "running" (a equipe pausou, cancelou ou encerrou). Se a equipe CANCELOU ou o
+      // lote já acabou, o motor só grava os números: antes ele regravava "paused" + "Disparo pausado manualmente." e
+      // desfazia o cancelamento (F5, 03/12/2026).
+      const { data: atual } = await db.from("campaign_dispatches").select("status").eq("id", dispatchId).maybeSingle();
+      if (atual && ["cancelled", "done"].includes(atual.status)) {
+        await db.from("campaign_dispatches").update({
+          sent_count: totalSent,
+          failed_count: totalFailed,
+          updated_at: new Date().toISOString(),
+        }).eq("id", dispatchId);
+        return;
+      }
       await db.from("campaign_dispatches").update({
         status: "paused",
         sent_count: totalSent,
