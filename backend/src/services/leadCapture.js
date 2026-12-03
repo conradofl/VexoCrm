@@ -5,6 +5,7 @@
 
 import { toCanonicalPhone } from "./canonicalPhone.js";
 import { upsertLeadByPhone, normalizeLeadPhoneKey } from "./leadUpsert.js";
+import { rotationOwnerForNewLead } from "./leadOwnerRotation.js";
 import {
   parseEvolutionWebhookEndpoint,
   sendTextMessageViaEvolution,
@@ -518,7 +519,7 @@ export async function saveCaptureLead(pool, { clientId, phone, fullName, email, 
     },
   };
 
-  const action = await upsertLeadByPhone(pool, clientId, phone, fields);
+  const action = await upsertLeadByPhone(pool, clientId, phone, fields, { ownerForNewLead: rotationOwnerForNewLead(pool, clientId) });
 
   // Origem do anúncio em tabela própria. Falhar aqui não derruba a captura:
   // o lead já está salvo e o visitante recebe a resposta.

@@ -396,6 +396,12 @@ export async function upsertLeadByPhone(pool, clientId, telefone, fields = {}, o
   if (insertPayload.stage && !insertPayload.stage_source) {
     insertPayload.stage_source = "auto";
   }
+  // Distribuição de leads (regra 2): quem chama passa `ownerForNewLead` quando o lead novo entra no rodízio da empresa.
+  // Só é chamado aqui, na criação: lead que já existe não gasta uma vez da volta nem troca de dono.
+  if (!insertPayload.assigned_to && typeof options.ownerForNewLead === "function") {
+    const owner = await options.ownerForNewLead();
+    if (owner) insertPayload.assigned_to = owner;
+  }
   if (insertPayload.assigned_to && !insertPayload.assigned_at) {
     insertPayload.assigned_at = new Date().toISOString();
   }

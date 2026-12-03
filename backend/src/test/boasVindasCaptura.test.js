@@ -215,7 +215,7 @@ describe("POST /api/public/leads/capture com formulário de produto", () => {
     );
     await new Promise((r) => setTimeout(r, 20));
     expect(res.statusCode).toBe(200);
-    expect(upsert).toHaveBeenCalledWith(pool, "vexo-adm", "5534998123456", expect.objectContaining({ tags: ["turno-zero"], lead_origin: "turno-zero-ferramenta" }));
+    expect(upsert).toHaveBeenCalledWith(pool, "vexo-adm", "5534998123456", expect.objectContaining({ tags: ["turno-zero"], lead_origin: "turno-zero-ferramenta" }), expect.objectContaining({ ownerForNewLead: expect.any(Function) }));
     expect(send).not.toHaveBeenCalled();
     expect(pool.escritas.map((e) => e.tabela)).toEqual(["lead_import_items", "campaign_dispatches"]);
   });

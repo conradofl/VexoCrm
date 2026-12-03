@@ -403,6 +403,7 @@ import { INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 import { findConversationChip, replyChipUnavailableMessage, resolveReplyChip } from "../../services/inboxReplyChip.js";
 import { conversationExists, parseNewConversationPhone, resolveNewConversationChip } from "../../services/inboxNewConversation.js";
 import { mesclarDadosDoLead } from "../../campaign/progressSql.js";
+import { isInternalOperatorAccess, isLeadOwnerRotationEnabled, scopeInboxChipAliases } from "../../services/leadOwnerRotation.js";
 
 export function registerChatbotRoutes(app, deps) {
   const {
@@ -618,6 +619,20 @@ export function registerChatbotRoutes(app, deps) {
       pool: pgDatabasePool,
     });
     return aliases && aliases.length > 0 ? aliases : null;
+  }
+
+  // Distribuição de leads ligada (services/leadOwnerRotation.js): operador só vê as conversas do(s) chip(s) dele.
+  // Qualquer outro perfil, ou distribuição desligada, recebe o filtro de chip que pediu, sem mudança.
+  async function scopeChipsForOperator(req, clientId, requestedAliases) {
+    return scopeInboxChipAliases({
+      pool: pgDatabasePool,
+      clientId,
+      authAccess: req.authAccess,
+      authUser: req.authUser,
+      requestedAliases,
+      loadInstances: getLeadClientEvolutionInstances,
+      resolveAliases: (ids) => resolveInstanceNameAliases(clientId, ids),
+    });
   }
 
   /**
@@ -925,7 +940,7 @@ export function registerChatbotRoutes(app, deps) {
       if (!clientId) return;
 
       const rawInstanceName = normalizeString(_req.query.instanceName) || null;
-      const instanceAliases = await resolveInstanceNameAliases(clientId, rawInstanceName);
+      const instanceAliases = await scopeChipsForOperator(_req, clientId, await resolveInstanceNameAliases(clientId, rawInstanceName));
       const leadsTable = leadsTableName(clientId);
 
       // Filtro "Campanha" (inboxCampaignFilter.js): só conversas de quem recebeu a campanha.
@@ -1978,7 +1993,7 @@ export function registerChatbotRoutes(app, deps) {
       if (!clientId) return;
 
       const rawInstanceName = normalizeString(req.query.instanceName || req.body.instanceName) || null;
-      const instanceAliases = await resolveInstanceNameAliases(clientId, rawInstanceName);
+      const instanceAliases = await scopeChipsForOperator(req, clientId, await resolveInstanceNameAliases(clientId, rawInstanceName));
 
       let queryText = `DELETE FROM public.lead_messages WHERE client_id = $1`;
       let queryParams = [clientId];
@@ -2008,7 +2023,11 @@ export function registerChatbotRoutes(app, deps) {
       if (!clientId) return;
 
       const rawInstanceName = normalizeString(req.query.instanceName) || null;
-      const instanceAliases = await resolveInstanceNameAliases(clientId, rawInstanceName);
+      const instanceAliases = await scopeChipsForOperator(req, clientId, await resolveInstanceNameAliases(clientId, rawInstanceName));
+      // Operador com a distribuição ligada: mensagem sem chip gravado também fica de fora (a regra abaixo deixa entrar
+      // instance_name NULL, o que abriria a conversa do chip do colega pelo número).
+      const chipFechado = Array.isArray(instanceAliases) && isInternalOperatorAccess(req.authAccess)
+        && (await isLeadOwnerRotationEnabled(pgDatabasePool, clientId));
 
       if (!chatId) {
         sendError(res, 400, "INVALID_QUERY", "Missing chatId");
@@ -2041,7 +2060,9 @@ export function registerChatbotRoutes(app, deps) {
       if (instanceAliases && instanceAliases.length > 0) {
         queryParams.push(instanceAliases);
         const idx = queryParams.length;
-        instanceFilter = `AND (instance_name = ANY(\$${idx}) OR instance_name IS NULL)`;
+        instanceFilter = chipFechado
+          ? `AND instance_name = ANY(\$${idx})`
+          : `AND (instance_name = ANY(\$${idx}) OR instance_name IS NULL)`;
       }
 
       const rawBefore = normalizeString(req.query.beforeTimestamp || req.query.before);

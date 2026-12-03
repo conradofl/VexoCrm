@@ -16,6 +16,9 @@ const ago = (d) => new Date(NOW - d * 86_400_000).toISOString();
 const SCHEMA = `
   SET TimeZone = 'UTC';
   CREATE TABLE leads_clients (id text PRIMARY KEY, name text);
+  -- escopo do operador lê a distribuição de leads da empresa (migration 20261203180000_lead_owner_rotation.sql)
+  CREATE TABLE public.lead_owner_rotation (client_id text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false,
+    member_uids text[] NOT NULL DEFAULT '{}'::text[], cursor integer NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), updated_by text);
   CREATE TABLE leads (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), client_id text NOT NULL REFERENCES leads_clients(id), telefone text NOT NULL, phone text, nome text,
     dados jsonb NOT NULL DEFAULT '{}'::jsonb, assigned_to text, created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (client_id, telefone));
   CREATE TABLE campaigns (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), client_id text NOT NULL, name text NOT NULL, analytics_meta jsonb, last_triggered_at timestamptz);

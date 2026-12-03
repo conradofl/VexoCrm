@@ -16,6 +16,7 @@ import {
   EvolutionInstanceCard,
   CreateEvolutionForm,
   QRCodeModal,
+  LeadDistributionCard,
 } from "./evolutionChips";
 
 interface Props {
@@ -361,6 +362,13 @@ export function EvolutionChipsPanel({ tenant, canEdit = true }: Props) {
             Nenhuma conexão de chip cadastrada. Use o formulário abaixo para parear ou adicionar uma nova.
           </div>
         )}
+
+        <LeadDistributionCard
+          tenantId={tenant.id}
+          operators={operatorOptions}
+          chips={evolutionInstances}
+          canManage={canManageOwner}
+        />
 
         {canEdit && (
           <CreateEvolutionForm

@@ -1,6 +1,7 @@
 import { routeDeps } from "../http/routeDeps.js";
 import { randomBytes } from "crypto";
 import { upsertLeadByPhone } from "../services/leadUpsert.js";
+import { rotationOwnerForNewLead } from "../services/leadOwnerRotation.js";
 
 /**
  * Registra rotas públicas de webhooks para Inbound Leads e Conversões (Sales).
@@ -89,7 +90,7 @@ export function registerWebhooksRoutes(app) {
         status: "NOVO",
         qualificacao: `Source: ${source} | Campaign: ${campaign}`,
         historico: `Lead entrou via Webhook em ${new Date().toISOString()}`,
-      });
+      }, { ownerForNewLead: rotationOwnerForNewLead(pgDatabasePool, tenant_id) });
 
       return res.status(200).json({ success: true, message: "Lead registered via webhook" });
     } catch (err) {

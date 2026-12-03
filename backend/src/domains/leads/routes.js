@@ -10,6 +10,7 @@
 import { registerCampaignAgentLeadBatchRoutes, registerCampaignAgentLeadImportRoute } from "../../campaign/agentDraft.js";
 import { notasDasPlanilhas } from "../../campaign/antiBloqueio.js";
 import { registerLeadBatchSeparationRoutes } from "./batchSeparationRoutes.js";
+import { registerLeadDistributionRoutes } from "./distributionRoutes.js";
 import {
   checkLeadClientTableStatus as checkDynamicLeadClientTableStatus,
   ensureLeadClientTable as ensureDynamicLeadClientTable,
@@ -117,6 +118,7 @@ import {
   DEFAULT_FUNNEL_VOCABULARY,
 } from "./funnelService.js";
 import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
+import { isLeadOwnerRotationEnabled, operatorOrClauses } from "../../services/leadOwnerRotation.js";
 
 /**
  * A CAUSA de um erro, para o corpo das respostas 500 das rotas de lista e de importação do Banco. Sem isso o 500 só diz "falhou" e o erro
@@ -1145,6 +1147,10 @@ export function registerLeadsRoutes(app, deps) {
     const search = parsed.filters.search;
     const operatorIdentifiers = scope.operatorIdentifiers || null;
     const targetAssignedTo = scope.assignedTo || null;
+    // Sem dono só com a distribuição de leads desligada (services/leadOwnerRotation.js).
+    const operatorSeesUnassigned = operatorIdentifiers && operatorIdentifiers.length > 0
+      ? !(await isLeadOwnerRotationEnabled(pgDatabasePool, clientId))
+      : true;
 
     try {
       let data = [];
@@ -1156,7 +1162,7 @@ export function registerLeadsRoutes(app, deps) {
         let query = supabase.from("leads").select("*").eq("client_id", clientId);
 
         if (operatorIdentifiers && operatorIdentifiers.length > 0) {
-          const orClauses = operatorIdentifiers.map((id) => `assigned_to.eq.${id}`).concat("assigned_to.is.null").join(",");
+          const orClauses = operatorOrClauses(operatorIdentifiers, { includeUnassigned: operatorSeesUnassigned });
           query = query.or(orClauses);
         } else if (targetAssignedTo) {
           query = query.eq("assigned_to", targetAssignedTo);
@@ -1178,7 +1184,7 @@ export function registerLeadsRoutes(app, deps) {
         degradedCause = errorCause(advancedErr);
         let fallbackQ = supabase.from("leads").select("*").eq("client_id", clientId);
         if (operatorIdentifiers && operatorIdentifiers.length > 0) {
-          const orClauses = operatorIdentifiers.map((id) => `assigned_to.eq.${id}`).concat("assigned_to.is.null").join(",");
+          const orClauses = operatorOrClauses(operatorIdentifiers, { includeUnassigned: operatorSeesUnassigned });
           fallbackQ = fallbackQ.or(orClauses);
         } else if (targetAssignedTo) {
           fallbackQ = fallbackQ.eq("assigned_to", targetAssignedTo);
@@ -3891,6 +3897,7 @@ export function registerLeadsRoutes(app, deps) {
   registerCampaignAgentLeadImportRoute(app, { handleCreateLeadImport });
   // Separar lotes e conferir WhatsApp no Banco de Dados (services/leadBatchSeparation.js); o agente separa pelo token.
   registerLeadBatchSeparationRoutes(app, { pgDatabasePool, requireFirebaseAuth, requireBancoDeDados, resolveAuthorizedClientId, sendError, normalizeTenantKey });
+  registerLeadDistributionRoutes(app, { pgDatabasePool, requireFirebaseAuth, resolveAuthorizedClientId, sendError, normalizeTenantKey });
   registerCampaignAgentLeadBatchRoutes(app, { pgDatabasePool });
 
   // ── Importação em lotes (sem teto de linhas): abrir → enviar lotes → fechar. Ver services/leadImportBatches.js ──────────
