@@ -121,7 +121,6 @@ import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
 import { JourneyBuilder, type JourneyNode } from "./LeadImports/JourneyBuilder";
 import { CampaignHub } from "./LeadImports/CampaignHub";
-import { WhatsAppPreviewPanel } from "./LeadImports/WhatsAppPreviewPanel";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
 import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
 import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
@@ -2791,7 +2790,6 @@ export default function LeadImports({
           isRecurring={isRecurring}
           editingName={editingCampaignId ? campaignName || "campanha" : null}
           onAddStep={addCampaignStep}
-          preview={<WhatsAppPreviewPanel campaignSequence={campaignSequence} multiAgendaEnabled={multiAgendaEnabled} />}
           renderPanel={(node) => {
             switch (node.kind) {
               case "publico":

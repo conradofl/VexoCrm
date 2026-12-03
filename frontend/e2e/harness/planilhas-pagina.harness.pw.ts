@@ -92,7 +92,11 @@ for (const vp of [
       await expect(page.getByTestId("journey-panel").getByRole("button", { name: /Salvar e Disparar Lote Agora/ })).toBeVisible();
       let r = await page.evaluate(() => ({ w: document.scrollingElement!.scrollWidth, c: document.scrollingElement!.clientWidth }));
       expect(r.w).toBeLessThanOrEqual(r.c);
+      await page.waitForTimeout(800); // a rolagem suave termina antes da foto
       await page.screenshot({ path: `test-results/planilhas-jornada-${vp.nome}.png` });
+      await page.getByTestId("journey-node-publico").click();
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `test-results/planilhas-jornada-publico-${vp.nome}.png` });
 
       // Aba Campanhas: lista nova e página da campanha.
       await page.getByRole("button", { name: /^Campanhas$/ }).first().click();

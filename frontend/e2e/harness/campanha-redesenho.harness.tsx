@@ -10,7 +10,6 @@ import "@/index.css";
 import { JourneyBuilder } from "@/pages/LeadImports/JourneyBuilder";
 import { SchedulingStep } from "@/pages/LeadImports/SchedulingStep";
 import { MessageSequenceStep } from "@/pages/LeadImports/MessageSequenceStep";
-import { WhatsAppPreviewPanel } from "@/pages/LeadImports/WhatsAppPreviewPanel";
 import { CampaignHub } from "@/pages/LeadImports/CampaignHub";
 import { createCampaignStep } from "@/lib/leadImports/spreadsheet";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
@@ -84,7 +83,6 @@ function Criar() {
         isRecurring={false}
         editingName={null}
         onAddStep={(type) => setSteps((cur) => [...cur, { ...createCampaignStep(type, cur.length + 1) }])}
-        preview={<WhatsAppPreviewPanel campaignSequence={steps} multiAgendaEnabled={false} />}
         renderPanel={(node) => {
           if (node.kind === "publico") return <p data-testid="painel-publico">Base Relatório Integra.xls · 2.479 pessoas (no sistema, aqui fica o formulário de base).</p>;
           if (node.kind === "passo")
