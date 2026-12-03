@@ -14,6 +14,7 @@ async function fecharGaveta(page: Page) {
 
 const CRIAR = "/e2e/harness/campanha-redesenho.html?tela=criar";
 const GERENCIAR = "/e2e/harness/campanha-redesenho.html?tela=gerenciar";
+const RAMOS = "/e2e/harness/campanha-redesenho.html?tela=ramos";
 
 async function semRolagemLateral(page: Page) {
   const r = await page.evaluate(() => ({ w: document.scrollingElement!.scrollWidth, c: document.scrollingElement!.clientWidth }));
@@ -109,6 +110,46 @@ for (const vp of [
       await expect(page.getByTestId("journey-panel").getByRole("button", { name: /Salvar e Disparar/ })).toBeVisible();
       await semRolagemLateral(page);
       await page.screenshot({ path: `test-results/campanha-criar-${vp.nome}.png`, fullPage: false });
+    });
+  });
+
+  test.describe(`Criar com ramos por resposta (protótipo B) — ${vp.nome}`, () => {
+    test.use({ viewport: { width: vp.width, height: vp.height } });
+
+    test("depois da pergunta o mapa abre em colunas, uma por resposta, cada uma com o seu fim; trocar o caminho no editor muda a coluna", async ({ page }) => {
+      await page.goto(RAMOS);
+      await expect(page.getByTestId("journey-branches")).toBeVisible();
+      await semRolagemLateral(page);
+      const ramos = page.getByTestId("journey-branches");
+      for (const rotulo of ["Respondeu 1 · Sim", "Respondeu 2 · Não", "Respondeu 3 · Mais tarde", "Escreveu outra coisa"]) {
+        await expect(ramos.getByText(rotulo, { exact: true })).toBeVisible();
+      }
+      const sim = page.getByTestId("journey-branch-o1");
+      await expect(sim).toContainText("Que bom");
+      await expect(sim).toContainText("exemplo.com/agenda");
+      await expect(sim).toContainText("Passa para Comercial 3");
+      await expect(page.getByTestId("journey-branch-o2")).toContainText('Marca "sem interesse"');
+      await expect(page.getByTestId("journey-branch-o3")).toContainText("Encerra para esta pessoa");
+      await expect(page.getByTestId("journey-node-outra")).toBeVisible();
+      if (vp.width >= 1200) {
+        // Colunas lado a lado no computador (como o protótipo).
+        const a = (await page.getByTestId("journey-branch-o1").boundingBox())!;
+        const b = (await page.getByTestId("journey-branch-o2").boundingBox())!;
+        expect(Math.abs(a.y - b.y)).toBeLessThan(4);
+        expect(b.x).toBeGreaterThan(a.x + a.width - 1);
+      }
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `test-results/campanha-ramos-${vp.nome}.png`, fullPage: true });
+
+      // A espera abre o editor da pergunta: cada opção diz para onde vai.
+      await page.getByTestId("journey-node-espera").click();
+      const painel = page.getByTestId("journey-panel");
+      await expect(painel.getByLabel("Caminho da opção 1")).toHaveValue("goto:s2");
+      await expect(painel.getByLabel("Caminho da opção 2")).toHaveValue("end:close");
+      await painel.getByLabel("Caminho da opção 2").selectOption("end:handoff");
+      await fecharGaveta(page);
+      await expect(page.getByTestId("journey-branch-o2")).toContainText("Passa para Comercial 3");
+      await semRolagemLateral(page);
     });
   });
 

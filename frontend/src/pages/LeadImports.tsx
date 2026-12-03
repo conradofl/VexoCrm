@@ -120,6 +120,7 @@ import { SchedulingStep } from "./LeadImports/SchedulingStep";
 import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
 import { JourneyBuilder, type JourneyNode } from "./LeadImports/JourneyBuilder";
+import { makeOptionId, remapBranchTargets, setOptionRoute, syncStepReply, type BranchRoute } from "@/lib/journey";
 import { CampaignHub } from "./LeadImports/CampaignHub";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
 import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
@@ -1177,8 +1178,56 @@ export default function LeadImports({
   // Handle sequence step modifications
   function updateCampaignStep(stepId: string, patch: Partial<CampaignSequenceStep & { buttons?: StepActionButton[] }>) {
     setCampaignSequence((current) =>
-      current.map((step) => (step.id === stepId ? { ...step, ...patch } : step))
+      current.map((step) => {
+        if (step.id !== stepId) return step;
+        const next = { ...step, ...patch };
+        // Botões mudaram (texto, ordem, apagado): o número e o texto das opções com caminho acompanham (Jornada).
+        return patch.buttons ? syncStepReply(next) : next;
+      })
     );
+  }
+
+  // Ramos por resposta (Jornada): para onde a opção leva. Destino que ainda sai "logo depois" passa a esperar a
+  // resposta, que é a única forma que o motor aceita para começo de caminho.
+  function handleSetOptionRoute(stepId: string, btnIndex: number, route: BranchRoute) {
+    setCampaignSequence((current) =>
+      current.map((step) => {
+        if (step.id === stepId) return setOptionRoute(step, btnIndex, route);
+        if (route && "goTo" in route && step.id === route.goTo && step.triggerMode !== "after_reply") {
+          return { ...step, triggerMode: "after_reply" as const };
+        }
+        return step;
+      })
+    );
+  }
+
+  function handleCreateBranchStep(stepId: string, btnIndex: number) {
+    setCampaignSequence((current) => {
+      const nova = createCampaignStep("text", current.length + 1, { triggerMode: "after_reply" });
+      return [...current.map((step) => (step.id === stepId ? setOptionRoute(step, btnIndex, { goTo: nova.id }) : step)), nova];
+    });
+  }
+
+  // Modelo pronto: "1. Sim" leva a uma mensagem nova (já aberta para escrever), "2. Não" encerra para a pessoa.
+  function handleApplyYesNo(stepId: string) {
+    setCampaignSequence((current) => {
+      const nova = createCampaignStep("text", current.length + 1, { triggerMode: "after_reply" });
+      return [
+        ...current.map((step) => {
+          if (step.id !== stepId) return step;
+          let next = {
+            ...step,
+            buttons: [
+              { displayText: "Sim", replyText: "Sim", type: "reply" as const, id: makeOptionId() },
+              { displayText: "Não", replyText: "Não", type: "reply" as const, id: makeOptionId() },
+            ],
+          };
+          next = setOptionRoute(next, 0, { goTo: nova.id });
+          return setOptionRoute(next, 1, { end: "close" });
+        }),
+        nova,
+      ];
+    });
   }
 
   function addCampaignStep(type: "text" | "image" | "link") {
@@ -1335,7 +1384,7 @@ export default function LeadImports({
       toast({ title: "Limite atingido", description: "O limite máximo é de 3 opções de resposta por mensagem." });
       return;
     }
-    const updated = [...currentButtons, { displayText: "", replyText: "", type: "reply" as const }];
+    const updated = [...currentButtons, { displayText: "", replyText: "", type: "reply" as const, id: makeOptionId() }];
     updateCampaignStep(stepId, { buttons: updated });
   }
 
@@ -2578,11 +2627,15 @@ export default function LeadImports({
     // Passos ganham ids novos: reaproveitar os da origem faria as duas campanhas
     // compartilharem identidade de passo, e um id de passo repetido atrapalha o
     // rastreio de envio (campaign_dispatch_runs guarda stepId).
-    const passosCopiados = (seq.length > 0 ? seq : [createCampaignStep("text", 1)]).map((step, idx) => ({
-      ...step,
-      id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
-      order: idx + 1,
-    }));
+    const idsNovos = new Map<string, string>();
+    const passosCopiados = remapBranchTargets(
+      (seq.length > 0 ? seq : [createCampaignStep("text", 1)]).map((step, idx) => {
+        const id = `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`;
+        idsNovos.set(step.id, id);
+        return { ...step, id, order: idx + 1 };
+      }),
+      idsNovos
+    );
 
     setBancoAudience(null);
     setBancoAudienceCriteria(null);
@@ -2872,6 +2925,9 @@ export default function LeadImports({
                   onAddStepButton={handleAddStepButton}
                   onRemoveStepButton={handleRemoveStepButton}
                   onUpdateStepButton={handleUpdateStepButton}
+                  onSetOptionRoute={handleSetOptionRoute}
+                  onCreateBranchStep={handleCreateBranchStep}
+                  onApplyYesNo={handleApplyYesNo}
                   />
                 );
               case "ritmo":

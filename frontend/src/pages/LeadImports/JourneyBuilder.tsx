@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bot,
   CalendarClock,
+  CircleSlash,
   Flag,
   Gauge,
   Hand,
@@ -12,13 +13,14 @@ import {
   MessageSquareText,
   PauseCircle,
   Plus,
+  Timer,
   Users,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
 import type { StepActionButton } from "@/lib/leadImports/spreadsheet";
-import { nodeKey, stepProblem, stepSummary } from "@/lib/journey";
+import { branchProblem, buildJourneyLayout, nodeKey, stepProblem, stepSummary, type BranchItem } from "@/lib/journey";
 
 type SequenceStep = CampaignSequenceStep & { buttons?: StepActionButton[] };
 
@@ -118,6 +120,17 @@ function NodeCard({ selected, onSelect, icon, eyebrow, title, detail, meta, prob
     </button>
   );
 }
+
+/** Fim de um caminho: não é editável por si; tocar leva ao ponto que decide aquele fim. */
+const END_INFO: Record<"sem_interesse" | "encerra" | "bastao" | "fim", { eyebrow: string; title: string; detail: string }> = {
+  sem_interesse: { eyebrow: "Fim", title: "Marca \"sem interesse\"", detail: "Não recebe mais nada desta campanha." },
+  encerra: { eyebrow: "Fim", title: "Encerra para esta pessoa", detail: "Não recebe mais nada desta campanha." },
+  bastao: { eyebrow: "Bastão", title: "Passa para o fechador", detail: "Outro chip assume a conversa." },
+  fim: { eyebrow: "Fim", title: "Fim do caminho", detail: "A conversa segue com quem atende a resposta." },
+};
+
+// Colunas dos caminhos no computador (até 3 opções + "outra coisa"). Classes fixas para o Tailwind enxergar.
+const BRANCH_GRID: Record<number, string> = { 1: "", 2: "xl:grid-cols-2", 3: "xl:grid-cols-3", 4: "xl:grid-cols-4" };
 
 function Edge({ label, gate }: { label?: string; gate?: boolean }) {
   return (
@@ -254,7 +267,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
     ...(ritmoProblem ? [{ node: { kind: "ritmo" } as JourneyNode, label: ritmoProblem }] : []),
     ...(publicoProblem ? [{ node: { kind: "publico" } as JourneyNode, label: publicoProblem }] : []),
     ...steps.flatMap((step, index) => {
-      const p = step.enabled === false ? null : stepProblem(step);
+      const p = step.enabled === false ? null : stepProblem(step) || branchProblem(steps, step);
       return p ? [{ node: { kind: "passo", stepId: step.id } as JourneyNode, label: `${index === 0 ? "Abertura" : `Mensagem ${index + 1}`}: ${p.toLowerCase()}` }] : [];
     }),
   ];
@@ -290,6 +303,88 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
   // Cada ponto do caminho.
   const point = (n: JourneyNode, card: ReactNode) => <div data-node={nodeKey(n)}>{card}</div>;
 
+  const layout = buildJourneyLayout(steps, { handoffEnabled });
+  const askingStep = layout.branched ? steps.find((s) => s.id === layout.askingId) : undefined;
+  const askingProblem = askingStep ? branchProblem(steps, askingStep) : null;
+  const branchColumns = layout.branched ? Math.min(layout.branches.length + 1, 4) : 1;
+
+  // Uma mensagem no caminho. edgeLabel null: sem rótulo na linha (primeiro passo de um caminho, abaixo do rótulo dele).
+  const stepNode = (step: SequenceStep, edgeLabel: string | null, gate: boolean, note: string | null = null) => {
+    const index = steps.findIndex((s) => s.id === step.id);
+    const Icon = TYPE_ICON[step.type];
+    const replyOptions = (step.buttons || []).filter((b) => b.type === "reply");
+    const variants = step.textVariants?.length || 0;
+    const n: JourneyNode = { kind: "passo", stepId: step.id };
+    return (
+      <Fragment key={step.id}>
+        <Edge label={edgeLabel || undefined} gate={gate} />
+        {point(
+          n,
+          <NodeCard
+            testId={`journey-node-passo-${index + 1}`}
+            selected={isSel(n)}
+            onSelect={() => select(n)}
+            icon={<Icon className="h-3.5 w-3.5" />}
+            eyebrow={`${index === 0 ? "Abertura" : `Mensagem ${index + 1}`} · ${TYPE_LABEL[step.type]}`}
+            title={stepSummary(step).split("\n")[0].slice(0, 90) || "Sem texto"}
+            detail={stepSummary(step).split("\n").slice(1).join(" ").slice(0, 160) || undefined}
+            muted={step.enabled === false}
+            meta={
+              <span className="flex shrink-0 gap-1">
+                {variants > 0 && <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{variants} variações</span>}
+                {step.enabled === false && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">desligada</span>}
+              </span>
+            }
+            problem={step.enabled === false ? null : stepProblem(step)}
+            info={note || (replyOptions.length ? `Opções: ${replyOptions.map((b, i) => `${i + 1} ${b.displayText || "…"}`).join(" · ")}` : null)}
+          />
+        )}
+      </Fragment>
+    );
+  };
+
+  const renderItem = (item: BranchItem) => {
+    if (item.kind === "step") {
+      const step = steps.find((s) => s.id === item.stepId);
+      return step ? stepNode(step, item.edge, item.edge === "espera o lead responder") : null;
+    }
+    if (item.kind === "ask") {
+      const step = steps.find((s) => s.id === item.stepId);
+      const options = step?.reply?.options || [];
+      return (
+        <Fragment key={`ask-${item.stepId}`}>
+          <Edge label="espera o lead responder" gate />
+          <NodeCard
+            selected={false}
+            onSelect={() => select({ kind: "passo", stepId: item.stepId })}
+            icon={<Timer className="h-3.5 w-3.5" />}
+            eyebrow="Espera"
+            title="Espera a resposta"
+            detail={options.map((o) => `${o.number} ${o.label}`).join(" · ")}
+            problem={step ? branchProblem(steps, step) : null}
+          />
+        </Fragment>
+      );
+    }
+    const info = END_INFO[item.end];
+    const toBastao = item.end === "bastao";
+    return (
+      <Fragment key={`end-${item.end}`}>
+        <Edge />
+        <NodeCard
+          testId={`journey-end-${item.end}`}
+          selected={false}
+          onSelect={() => (toBastao ? select({ kind: "bastao" }) : layout.branched && select({ kind: "passo", stepId: layout.askingId }))}
+          icon={toBastao ? <Hand className="h-3.5 w-3.5" /> : <CircleSlash className="h-3.5 w-3.5" />}
+          eyebrow={info.eyebrow}
+          title={toBastao && handoffChipNames.length ? `Passa para ${handoffChipNames.join(" ou ")}` : info.title}
+          detail={toBastao && !handoffEnabled ? "Ligue o bastão para escolher o fechador." : info.detail}
+          muted
+        />
+      </Fragment>
+    );
+  };
+
   const map = (
     <nav aria-label="Jornada da campanha" className="mx-auto w-full max-w-[520px]">
       {point(
@@ -323,41 +418,92 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
         />
       )}
 
-      {steps.map((step, index) => {
-        const Icon = TYPE_ICON[step.type];
-        const replyOptions = (step.buttons || []).filter((b) => b.type === "reply");
-        const variants = step.textVariants?.length || 0;
-        const gate = index > 0 && step.triggerMode === "after_reply";
-        const edgeLabel = index === 0 ? "sai primeiro" : gate ? "espera o lead responder" : "logo depois";
-        const n: JourneyNode = { kind: "passo", stepId: step.id };
-        return (
-          <Fragment key={step.id}>
-            <Edge label={edgeLabel} gate={gate} />
-            {point(
-              n,
-              <NodeCard
-                testId={`journey-node-passo-${index + 1}`}
-                selected={isSel(n)}
-                onSelect={() => select(n)}
-                icon={<Icon className="h-3.5 w-3.5" />}
-                eyebrow={`${index === 0 ? "Abertura" : `Mensagem ${index + 1}`} · ${TYPE_LABEL[step.type]}`}
-                title={stepSummary(step).split("\n")[0].slice(0, 90) || "Sem texto"}
-                detail={stepSummary(step).split("\n").slice(1).join(" ").slice(0, 160) || undefined}
-                muted={step.enabled === false}
-                meta={
-                  <span className="flex shrink-0 gap-1">
-                    {variants > 0 && <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{variants} variações</span>}
-                    {step.enabled === false && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground">desligada</span>}
-                  </span>
-                }
-                problem={step.enabled === false ? null : stepProblem(step)}
-                info={replyOptions.length ? `Opções: ${replyOptions.map((b, i) => `${i + 1} ${b.displayText || "…"}`).join(" · ")}` : null}
-              />
-            )}
-          </Fragment>
-        );
-      })}
+      {layout.branched ? (
+        <>
+          {layout.trunk.map((item) => renderItem(item))}
+          <Edge label="espera o lead responder" gate />
+          <NodeCard
+            testId="journey-node-espera"
+            selected={false}
+            onSelect={() => select({ kind: "passo", stepId: layout.askingId })}
+            icon={<Timer className="h-3.5 w-3.5" />}
+            eyebrow="Espera"
+            title="Espera a resposta"
+            detail="A resposta vale por até 7 dias. Cada resposta segue o seu caminho abaixo."
+            problem={askingProblem}
+          />
+        </>
+      ) : (
+        steps.map((step, index) => {
+          const gate = index > 0 && step.triggerMode === "after_reply";
+          return stepNode(step, index === 0 ? "sai primeiro" : gate ? "espera o lead responder" : "logo depois", gate);
+        })
+      )}
+    </nav>
+  );
 
+  // Depois da pergunta, o mapa abre em colunas: uma por opção e uma para "escreveu outra coisa" (igual ao motor).
+  const branchesView = layout.branched && (
+    <div className="mx-auto mt-0 w-full max-w-[1180px]" role="group" aria-label="Caminhos por resposta" data-testid="journey-branches">
+      <div className="mx-auto h-4 w-0.5 bg-primary/35" />
+      {/* Linha que liga as colunas: do centro da primeira ao da última, só quando estão todas lado a lado. */}
+      <div className="relative">
+        <span
+          aria-hidden
+          className={cn("absolute top-0 hidden h-0.5 bg-primary/35", !selected && "xl:block")}
+          style={{ left: `${50 / branchColumns}%`, right: `${50 / branchColumns}%` }}
+        />
+      </div>
+      <div className={cn("grid gap-x-4 gap-y-8 md:grid-cols-2", !selected && BRANCH_GRID[branchColumns])}>
+        {[...layout.branches, { key: "outra", label: "Escreveu outra coisa", items: [] as BranchItem[] }].map((branch) => (
+          <div key={branch.key} className="flex min-w-0 flex-col items-stretch" data-testid={`journey-branch-${branch.key}`}>
+            <span className="mx-auto h-3 w-0.5 bg-primary/35" />
+            <span className="mx-auto rounded-full border border-primary/40 bg-card px-3 py-1 text-center text-xs font-bold text-primary">{branch.label}</span>
+            {branch.key === "outra" ? (
+              <>
+                <Edge />
+                <NodeCard
+                  testId="journey-node-outra"
+                  selected={isSel({ kind: "resposta" })}
+                  onSelect={() => select({ kind: "resposta" })}
+                  icon={<Bot className="h-3.5 w-3.5" />}
+                  eyebrow="IA"
+                  title={replyAgent === "passos" ? "Vai para Conversas" : replyAgent === "campanha" ? "IA responde com o roteiro" : "IA de atendimento responde"}
+                  detail={replyAgent === "passos" ? "Ninguém responde automaticamente." : "Se depois ele mandar só o número da opção, volta para o caminho dela."}
+                />
+              </>
+            ) : branch.items.length === 0 ? (
+              <>
+                <Edge />
+                <NodeCard
+                  selected={false}
+                  onSelect={() => select({ kind: "passo", stepId: layout.askingId })}
+                  icon={<AlertTriangle className="h-3.5 w-3.5" />}
+                  eyebrow="Caminho"
+                  title="Escolha para onde vai"
+                  problem="Opção sem caminho"
+                />
+              </>
+            ) : (
+              branch.items.map((item) => renderItem(item))
+            )}
+          </div>
+        ))}
+      </div>
+      {layout.outside.length > 0 && (
+        <div className="mx-auto mt-8 w-full max-w-[520px] space-y-3" data-testid="journey-outside">
+          <p className="text-center text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Fora do caminho</p>
+          {layout.outside.map((id) => {
+            const step = steps.find((s) => s.id === id);
+            return step ? stepNode(step, null, false, step.enabled === false ? null : "Nenhuma resposta leva a esta mensagem.") : null;
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const tail = (
+    <nav aria-label="Fim da jornada" className="mx-auto w-full max-w-[520px]">
       <div className="flex flex-col items-center">
         <span className="h-4 w-0.5 bg-primary/35" />
         <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Adicionar mensagem">
@@ -379,7 +525,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
         </div>
       </div>
 
-      <Edge label="quando o lead responde" />
+      {layout.branched ? <div className="my-6 border-t border-dashed border-border" /> : <Edge label="quando o lead responde" />}
       {point(
         { kind: "resposta" },
         <NodeCard
@@ -474,6 +620,8 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
         }}
       >
         {map}
+        {branchesView}
+        {tail}
       </div>
       {/* Direto no body: algum pai da página tem transform, e aí o "fixed" deixaria de grudar na janela. */}
       {drawer && typeof document !== "undefined" ? createPortal(drawer, document.body) : drawer}

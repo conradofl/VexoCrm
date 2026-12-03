@@ -12,16 +12,42 @@ import { SchedulingStep } from "@/pages/LeadImports/SchedulingStep";
 import { MessageSequenceStep } from "@/pages/LeadImports/MessageSequenceStep";
 import { CampaignHub } from "@/pages/LeadImports/CampaignHub";
 import { createCampaignStep } from "@/lib/leadImports/spreadsheet";
+import { makeOptionId, setOptionRoute } from "@/lib/journey";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const nada = () => {};
 const tela = new URLSearchParams(window.location.search).get("tela") || "criar";
 
-type Passo = CampaignSequenceStep & { buttons?: { displayText: string; type: "url" | "reply"; url?: string; replyText?: string }[] };
+type Passo = CampaignSequenceStep & { buttons?: { displayText: string; type: "url" | "reply"; url?: string; replyText?: string; id?: string }[] };
+
+// ?tela=ramos: a jornada do protótipo B (1 Sim, 2 Não, 3 Mais tarde, e quem escreve outra coisa).
+function passosComRamos(): Passo[] {
+  let abertura: Passo = {
+    ...createCampaignStep("text", 1),
+    id: "s1",
+    text: "Oi, {{primeiro_nome}}, tudo bem? Aqui é do escritório Exemplo Advogados. Quer que a gente confira o seu caso?",
+    textVariants: Array.from({ length: 12 }, (_, i) => `variação ${i + 1}`),
+    buttons: [
+      { displayText: "Sim", type: "reply", replyText: "Sim", id: "o1" },
+      { displayText: "Não", type: "reply", replyText: "Não", id: "o2" },
+      { displayText: "Mais tarde", type: "reply", replyText: "Mais tarde", id: "o3" },
+    ],
+  };
+  abertura = setOptionRoute(abertura, 0, { goTo: "s2" });
+  abertura = setOptionRoute(abertura, 1, { end: "close" });
+  abertura = setOptionRoute(abertura, 2, { goTo: "s4" });
+  return [
+    abertura,
+    { ...createCampaignStep("text", 2), id: "s2", triggerMode: "after_reply", text: "Que bom, {{primeiro_nome}}! Para conferir, só preciso do seu órgão e do ano em que entrou.", then: "handoff" },
+    { ...createCampaignStep("link", 3), id: "s3", triggerMode: "with_previous", linkUrl: "https://exemplo.com/agenda", text: "Agenda da Dra. Exemplo" },
+    { ...createCampaignStep("text", 4), id: "s4", triggerMode: "after_reply", text: "Sem problema! Conseguiu ver minha mensagem sobre o terço de férias?", then: "close" },
+  ];
+}
 
 function Criar() {
-  const [steps, setSteps] = useState<Passo[]>([
+  const ramos = tela === "ramos";
+  const [steps, setSteps] = useState<Passo[]>(ramos ? passosComRamos() : [
     {
       ...createCampaignStep("text", 1),
       id: "s1",
@@ -76,8 +102,8 @@ function Criar() {
         batchSize={50}
         multiAgendaEnabled={false}
         replyAgent={replyAgent}
-        handoffEnabled={false}
-        handoffChipNames={[]}
+        handoffEnabled={ramos}
+        handoffChipNames={ramos ? ["Comercial 3"] : []}
         triggerType={trigger}
         scheduledLabel={null}
         isRecurring={false}
@@ -108,6 +134,27 @@ function Criar() {
                 onAddStepButton={nada}
                 onRemoveStepButton={nada}
                 onUpdateStepButton={nada}
+                onSetOptionRoute={(id, i, r) => setSteps((cur) => cur.map((s) => (s.id === id ? setOptionRoute(s, i, r) : s)))}
+                onCreateBranchStep={(id, i) =>
+                  setSteps((cur) => {
+                    const nova = { ...createCampaignStep("text", cur.length + 1, { triggerMode: "after_reply" }) };
+                    return [...cur.map((s) => (s.id === id ? setOptionRoute(s, i, { goTo: nova.id }) : s)), nova];
+                  })
+                }
+                onApplyYesNo={(id) =>
+                  setSteps((cur) => {
+                    const nova = { ...createCampaignStep("text", cur.length + 1, { triggerMode: "after_reply" }) };
+                    return [
+                      ...cur.map((s) => {
+                        if (s.id !== id) return s;
+                        let n: Passo = { ...s, buttons: [{ displayText: "Sim", type: "reply", id: makeOptionId() }, { displayText: "Não", type: "reply", id: makeOptionId() }] };
+                        n = setOptionRoute(n, 0, { goTo: nova.id });
+                        return setOptionRoute(n, 1, { end: "close" });
+                      }),
+                      nova,
+                    ];
+                  })
+                }
               />
             );
           const secs = { ritmo: ["ritmo", "lotes", "agenda"], resposta: ["resposta"], bastao: ["bastao"], inicio: ["momento", "salvar"] } as const;
