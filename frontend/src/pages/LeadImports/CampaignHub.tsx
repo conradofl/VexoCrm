@@ -1,22 +1,31 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpDown,
+  CalendarClock,
   CheckCircle2,
+  Megaphone,
   Copy,
   Download,
   Loader2,
   Pause,
   Pencil,
   Play,
+  Repeat2,
   RotateCcw,
   Search,
   Smartphone,
   Square,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/use-toast";
@@ -88,7 +97,14 @@ export interface CampaignHubProps {
   onDelete: (c: Campaign) => void;
   onStateAction: (c: Campaign, action: "pause" | "resume" | "end") => void | Promise<void>;
   onChipChange: (campaignId: string, chipId: string, chipName: string) => void | Promise<void>;
+  /**
+   * Monta uma campanha nova com as pessoas escolhidas na tabela. "repetir" copia as mensagens desta campanha;
+   * "remarketing" copia só o ritmo e os chips e começa as mensagens do zero. inDays agenda para daqui N dias.
+   */
+  onCampaignForPeople?: (source: Campaign, people: PeopleForCampaign[], opts: { mode: "repetir" | "remarketing"; inDays?: number }) => void;
 }
+
+export type PeopleForCampaign = { leadId: string | null; telefone: string; nome: string };
 
 /**
  * Gerenciar campanhas: uma lista ordenada pelo que precisa de atenção e uma página por campanha. A página começa
@@ -209,7 +225,12 @@ export function CampaignHub(props: CampaignHubProps) {
   );
 }
 
-const PAGE = 50;
+const PAGE_SIZES = [10, 50, 100] as const;
+type SortKey = "pessoa" | "situacao" | "quando";
+const GROUP_ORDER: Record<PersonGroup, number> = { respondeu: 0, enviado: 1, fila: 2, fora: 3 };
+const RETRY_DAYS = [1, 3, 7, 10, 15, 30];
+const personKey = (p: CampaignRecipientItem) => p.leadId || p.telefone;
+const lastEventAt = (p: CampaignRecipientItem) => Date.parse(p.repliedAt || p.sentAt || "") || 0;
 const FILTERS: { key: "todos" | PersonGroup; label: string }[] = [
   { key: "todos", label: "Todos" },
   { key: "respondeu", label: "Responderam" },
@@ -249,6 +270,7 @@ function CampaignPage({
   onDelete,
   onStateAction,
   onChipChange,
+  onCampaignForPeople,
 }: CampaignHubProps & { summary: DispatchSummaryCampaign; onBack: () => void }) {
   const { getIdToken } = useAuth();
   const recipients = useCampaignRecipients(c.campaignId, "all");
@@ -260,6 +282,9 @@ function CampaignPage({
   const [filter, setFilter] = useState<"todos" | PersonGroup>("todos");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState<number>(10);
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [exporting, setExporting] = useState(false);
   const restore = useRestoreCampaign();
   const trigger = useTriggerDispatch(c.campaignId);
@@ -274,8 +299,45 @@ function CampaignPage({
       return (p.nome || "").toLowerCase().includes(q) || (digits.length >= 3 && (p.telefone || "").includes(digits));
     });
   }, [items, filter, search]);
-  const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
-  useEffect(() => setPage(0), [filter, search]);
+  const sorted = useMemo(() => {
+    if (!sort) return filtered;
+    const cmp: Record<SortKey, (a: CampaignRecipientItem, b: CampaignRecipientItem) => number> = {
+      pessoa: (a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR", { sensitivity: "base" }),
+      situacao: (a, b) => GROUP_ORDER[personGroup(a)] - GROUP_ORDER[personGroup(b)],
+      quando: (a, b) => lastEventAt(a) - lastEventAt(b),
+    };
+    return [...filtered].sort((a, b) => cmp[sort.key](a, b) * sort.dir);
+  }, [filtered, sort]);
+  const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const pageItems = sorted.slice(page * pageSize, page * pageSize + pageSize);
+  useEffect(() => setPage(0), [filter, search, pageSize, sort]);
+  useEffect(() => setSelectedKeys(new Set()), [filter, search, c.campaignId]);
+
+  const selectedPeople = useMemo(() => items.filter((p) => selectedKeys.has(personKey(p))), [items, selectedKeys]);
+  const selectedInQueue = selectedPeople.filter((p) => personGroup(p) === "fila").length;
+  const pageAllSelected = pageItems.length > 0 && pageItems.every((p) => selectedKeys.has(personKey(p)));
+  const pageSomeSelected = pageItems.some((p) => selectedKeys.has(personKey(p)));
+  const toggle = (keys: string[], on: boolean) =>
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) (on ? next.add(k) : next.delete(k));
+      return next;
+    });
+  const sortBy = (key: SortKey) =>
+    setSort((cur) => (cur?.key !== key ? { key, dir: key === "quando" ? -1 : 1 } : cur.dir === 1 ? { key, dir: -1 } : null));
+
+  const [retryOpen, setRetryOpen] = useState(false);
+  const montarCampanha = (mode: "repetir" | "remarketing", inDays?: number) => {
+    if (!onCampaignForPeople) return;
+    const people = selectedPeople
+      .filter((p) => (p.telefone || "").replace(/\D/g, "").length >= 8)
+      .map((p) => ({ leadId: p.leadId, telefone: p.telefone, nome: p.nome || "" }));
+    if (people.length === 0) {
+      toast({ title: "Ninguém com telefone na seleção", variant: "destructive" });
+      return;
+    }
+    needCampaign((x) => onCampaignForPeople(x, people, { mode, inDays }))();
+  };
 
   const isTrashed = Boolean(c.archivedAt);
   const isEnded = c.status === "concluida" || c.status === "cancelada";
@@ -520,6 +582,26 @@ function CampaignPage({
             ))}
           </div>
 
+          {/* No celular as colunas Situação e O que aconteceu viram texto embaixo do nome: a ordem vem daqui. */}
+          <label className="flex items-center gap-2 text-xs text-muted-foreground sm:hidden">
+            Ordenar
+            <select
+              aria-label="Ordenar por"
+              className="h-8 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+              value={sort ? `${sort.key}:${sort.dir}` : ""}
+              onChange={(e) => {
+                const [key, dir] = e.target.value.split(":");
+                setSort(key ? { key: key as SortKey, dir: Number(dir) === -1 ? -1 : 1 } : null);
+              }}
+            >
+              <option value="">Padrão</option>
+              <option value="situacao:1">Situação (responderam primeiro)</option>
+              <option value="situacao:-1">Situação (não vão receber primeiro)</option>
+              <option value="pessoa:1">Nome (A a Z)</option>
+              <option value="quando:-1">Mais recente primeiro</option>
+            </select>
+          </label>
+
           {filter === "fora" && people.motivos.length > 0 && (
             <ul className="space-y-1.5 rounded-lg bg-muted/50 p-3" aria-label="Motivos">
               {people.motivos.map((m) => (
@@ -531,20 +613,99 @@ function CampaignPage({
             </ul>
           )}
 
+          {onCampaignForPeople && selectedKeys.size > 0 && (
+            <div className="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3" role="region" aria-label="Pessoas selecionadas">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold">
+                  {selectedKeys.size.toLocaleString("pt-BR")} {selectedKeys.size === 1 ? "pessoa selecionada" : "pessoas selecionadas"}
+                </span>
+                {selectedKeys.size < filtered.length && (
+                  <button type="button" className="text-xs font-semibold text-primary underline-offset-2 hover:underline" onClick={() => toggle(filtered.map(personKey), true)}>
+                    Selecionar todas as {filtered.length.toLocaleString("pt-BR")} deste filtro
+                  </button>
+                )}
+                <button type="button" className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setSelectedKeys(new Set())}>
+                  <X className="h-3.5 w-3.5" /> Limpar
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" className="gap-1.5" onClick={() => montarCampanha("repetir")}>
+                  <Repeat2 className="h-4 w-4" /> Mandar de novo
+                </Button>
+                <Popover open={retryOpen} onOpenChange={setRetryOpen}>
+                  <PopoverTrigger asChild>
+                    <Button size="sm" variant="outline" className="gap-1.5">
+                      <CalendarClock className="h-4 w-4" /> Tentar de novo daqui a…
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-64 space-y-2" align="start">
+                    <p className="text-xs text-muted-foreground">Monta a mesma mensagem para estas pessoas, agendada às 9h do dia escolhido.</p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {RETRY_DAYS.map((d) => (
+                        <Button
+                          key={d}
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setRetryOpen(false);
+                            montarCampanha("repetir", d);
+                          }}
+                        >
+                          {d} {d === 1 ? "dia" : "dias"}
+                        </Button>
+                      ))}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                <Button size="sm" variant="outline" className="gap-1.5" onClick={() => montarCampanha("remarketing")}>
+                  <Megaphone className="h-4 w-4" /> Nova campanha (remarketing)
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">Abre a campanha nova montada para você conferir e salvar. Nada sai antes disso.</p>
+              {selectedInQueue > 0 && !isEnded && (
+                <p className="flex flex-wrap items-center gap-x-2 text-xs font-medium text-amber-800 dark:text-amber-200">
+                  {selectedInQueue.toLocaleString("pt-BR")} {selectedInQueue === 1 ? "ainda está" : "ainda estão"} na fila desta campanha: se ela continuar, recebem duas vezes. Encerre esta campanha ou
+                  <button
+                    type="button"
+                    className="font-semibold underline underline-offset-2"
+                    onClick={() => toggle(selectedPeople.filter((p) => personGroup(p) === "fila").map(personKey), false)}
+                  >
+                    tire da seleção
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-left font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-                  <th className="py-2 pr-3 font-semibold">Pessoa</th>
-                  <th className="hidden py-2 pr-3 font-semibold sm:table-cell">Situação</th>
-                  <th className="hidden py-2 font-semibold sm:table-cell">O que aconteceu</th>
+                  {onCampaignForPeople && (
+                    <th className="w-8 py-2 pr-2">
+                      <Checkbox
+                        aria-label="Selecionar as pessoas desta página"
+                        checked={pageAllSelected ? true : pageSomeSelected ? "indeterminate" : false}
+                        onCheckedChange={(v) => toggle(pageItems.map(personKey), v === true)}
+                      />
+                    </th>
+                  )}
+                  <SortHeader label="Pessoa" k="pessoa" sort={sort} onSort={sortBy} />
+                  <SortHeader label="Situação" k="situacao" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
+                  <SortHeader label="O que aconteceu" k="quando" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
                 </tr>
               </thead>
               <tbody>
-                {filtered.slice(page * PAGE, page * PAGE + PAGE).map((p, i) => {
+                {pageItems.map((p, i) => {
                   const g = personGroup(p);
+                  const key = personKey(p);
                   return (
-                    <tr key={`${p.leadId || p.telefone}-${i}`} className="border-b border-border/70 last:border-0 align-top">
+                    <tr key={`${key}-${i}`} className={cn("border-b border-border/70 last:border-0 align-top", selectedKeys.has(key) && "bg-primary/5")}>
+                      {onCampaignForPeople && (
+                        <td className="py-2.5 pr-2">
+                          <Checkbox aria-label={`Selecionar ${p.nome || p.telefone}`} checked={selectedKeys.has(key)} onCheckedChange={(v) => toggle([key], v === true)} />
+                        </td>
+                      )}
                       <td className="py-2.5 pr-3">
                         <span className="block font-semibold">{p.nome || "Sem nome"}</span>
                         <span className="block text-xs tabular-nums text-muted-foreground">{p.telefone}</span>
@@ -565,10 +726,24 @@ function CampaignPage({
             </table>
             {!recipients.isLoading && filtered.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Ninguém aqui.</p>}
           </div>
-          {pages > 1 && (
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>
-                {(page * PAGE + 1).toLocaleString("pt-BR")}–{Math.min(filtered.length, (page + 1) * PAGE).toLocaleString("pt-BR")} de {filtered.length.toLocaleString("pt-BR")}
+          {filtered.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="flex items-center gap-2">
+                {(page * pageSize + 1).toLocaleString("pt-BR")}–{Math.min(sorted.length, (page + 1) * pageSize).toLocaleString("pt-BR")} de {sorted.length.toLocaleString("pt-BR")}
+                <span className="flex items-center gap-1" role="group" aria-label="Pessoas por página">
+                  <span className="hidden sm:inline">· mostrar</span>
+                  {PAGE_SIZES.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      aria-pressed={pageSize === n}
+                      onClick={() => setPageSize(n)}
+                      className={cn("rounded-md border px-1.5 py-0.5 font-semibold tabular-nums", pageSize === n ? "border-foreground bg-foreground text-background" : "border-border hover:text-foreground")}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </span>
               </span>
               <span className="flex gap-1.5">
                 <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
@@ -599,5 +774,30 @@ function CampaignPage({
       </div>
       {outsideWindowDialog}
     </div>
+  );
+}
+
+function SortHeader({
+  label,
+  k,
+  sort,
+  onSort,
+  className,
+}: {
+  label: string;
+  k: SortKey;
+  sort: { key: SortKey; dir: 1 | -1 } | null;
+  onSort: (k: SortKey) => void;
+  className?: string;
+}) {
+  const on = sort?.key === k;
+  const Icon = !on ? ArrowUpDown : sort.dir === 1 ? ArrowUp : ArrowDown;
+  return (
+    <th className={cn("py-2 pr-3 font-semibold", className)} aria-sort={!on ? "none" : sort.dir === 1 ? "ascending" : "descending"}>
+      <button type="button" onClick={() => onSort(k)} className={cn("inline-flex items-center gap-1 uppercase hover:text-foreground", on && "text-foreground")}>
+        {label}
+        <Icon className="h-3 w-3" />
+      </button>
+    </th>
   );
 }

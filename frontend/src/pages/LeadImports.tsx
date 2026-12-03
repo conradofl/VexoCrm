@@ -119,7 +119,7 @@ import { MessageSequenceStep } from "./LeadImports/MessageSequenceStep";
 import { SchedulingStep } from "./LeadImports/SchedulingStep";
 import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
-import { JourneyBuilder } from "./LeadImports/JourneyBuilder";
+import { JourneyBuilder, type JourneyNode } from "./LeadImports/JourneyBuilder";
 import { CampaignHub } from "./LeadImports/CampaignHub";
 import { WhatsAppPreviewPanel } from "./LeadImports/WhatsAppPreviewPanel";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
@@ -316,6 +316,8 @@ export default function LeadImports({
   // Lead spreadsheet upload states
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [bancoAudience, setBancoAudience] = useState<BancoAudienceInfo | null>(null);
+  // Ponto da Jornada que deve abrir quando o formulário é montado por fora (ex.: "Mandar de novo" na página da campanha).
+  const [focoDaJornada, setFocoDaJornada] = useState<{ node: JourneyNode; seq: number } | null>(null);
   const [bancoAudienceCriteria, setBancoAudienceCriteria] = useState<CampaignAudienceCriteria | null>(null);
   const [legacyAudienceWarning, setLegacyAudienceWarning] = useState<string | null>(null);
   const [defaultDdd, setDefaultDdd] = useState<string>("34");
@@ -2501,7 +2503,76 @@ export default function LeadImports({
     ) {
       return;
     }
+    carregarCopiaDaCampanha(c);
+    toast({
+      title: "Campanha duplicada",
+      description: "Ajuste o que precisar e salve. A campanha original não foi alterada.",
+    });
+  };
 
+  /**
+   * Página da campanha → campanha nova só com as pessoas escolhidas. Usa o mesmo caminho do Banco de Dados (lista de
+   * pessoas vira a base ao salvar). Nada é salvo aqui: o formulário abre montado para a pessoa conferir.
+   */
+  const handleCampaignForPeople = (
+    c: Campaign,
+    people: { leadId: string | null; telefone: string; nome: string }[],
+    opts: { mode: "repetir" | "remarketing"; inDays?: number }
+  ) => {
+    if (
+      formularioTemAlteracao() &&
+      !window.confirm("Há conteúdo preenchido no formulário de nova campanha. Ele será substituído. Continuar?")
+    ) {
+      return;
+    }
+    carregarCopiaDaCampanha(c);
+    const n = people.length;
+    const rotulo = `${n.toLocaleString("pt-BR")} ${n === 1 ? "pessoa" : "pessoas"} da campanha "${c.name}"`;
+    setSelectedFile(null);
+    setSelectedImportId("");
+    setSelectedImportIds([]);
+    setFilterRules([]);
+    setBancoAudienceCriteria(null);
+    setParsedRows(people.map((p) => ({ ...(p.leadId ? { id: p.leadId } : {}), telefone: p.telefone, nome: p.nome })));
+    setBancoAudience({ description: rotulo, count: n });
+
+    let primeiroPasso: string | null = null;
+    if (opts.mode === "remarketing") {
+      const passo = createCampaignStep("text", 1);
+      primeiroPasso = passo.id;
+      setCampaignSequence([passo]);
+      setCampaignTemplateStrategy("single");
+      setCampaignName(`Remarketing · ${c.name}`);
+    } else {
+      setCampaignName(opts.inDays ? `${c.name} · nova tentativa em ${opts.inDays} ${opts.inDays === 1 ? "dia" : "dias"}` : `${c.name} · de novo`);
+    }
+    // Formulário de campanha NOVA: grava direto no gatilho salvo (o setNewTriggerType olha o modo de edição de antes).
+    if (opts.inDays) {
+      const quando = new Date();
+      quando.setDate(quando.getDate() + opts.inDays);
+      const pad = (x: number) => String(x).padStart(2, "0");
+      setSavedTriggerType("scheduled");
+      setSavedScheduledAt(`${quando.getFullYear()}-${pad(quando.getMonth() + 1)}-${pad(quando.getDate())}T09:00`);
+    } else {
+      setSavedTriggerType("manual");
+      setSavedScheduledAt("");
+    }
+    setActiveTab("campanha");
+    setFocoDaJornada((f) => ({
+      node: primeiroPasso ? { kind: "passo", stepId: primeiroPasso } : { kind: "inicio" },
+      seq: (f?.seq ?? 0) + 1,
+    }));
+    toast({
+      title: opts.mode === "remarketing" ? "Remarketing montado" : opts.inDays ? `Nova tentativa em ${opts.inDays} ${opts.inDays === 1 ? "dia" : "dias"}` : "Campanha montada",
+      description:
+        opts.mode === "remarketing"
+          ? `${rotulo}. Escreva a mensagem nova e salve.`
+          : `${rotulo}, com as mesmas mensagens. Confira e salve.`,
+    });
+  };
+
+  // Carrega no formulário uma cópia da campanha (mensagens, chips, ritmo, quem responde), sem agendamento.
+  const carregarCopiaDaCampanha = (c: Campaign) => {
     const meta = c.analytics_meta || {};
     const seq = normalizeCampaignSequence(c.analytics_meta);
 
@@ -2559,11 +2630,6 @@ export default function LeadImports({
     setRecurrenceNoEndConfirmed(false);
     setRecurrenceOverrunConfirmed(false);
     setActiveTab("campanha");
-
-    toast({
-      title: "Campanha duplicada",
-      description: "Ajuste o que precisar e salve. A campanha original não foi alterada.",
-    });
   };
 
 
@@ -2706,7 +2772,8 @@ export default function LeadImports({
         <JourneyBuilder
           campaignName={campaignName}
           totalLeads={totalLeadsDoFormulario}
-          hasSource={!isWithoutSource && (Boolean(selectedFile) || Boolean(bancoAudience) || sourceRows.length > 0)}
+          hasSource={(editingCampaignId ? !isWithoutSource : true) && (Boolean(selectedFile) || Boolean(bancoAudience) || sourceRows.length > 0)}
+          focus={focoDaJornada}
           sourceLabel={origemDoFormulario}
           steps={campaignSequence}
           chipNames={chipsDoFormulario.map((c) => c.name)}
@@ -3159,6 +3226,7 @@ export default function LeadImports({
           }}
           onEdit={handleEditCampaign}
           onDuplicate={handleDuplicateCampaign}
+          onCampaignForPeople={handleCampaignForPeople}
           onDelete={handleDeleteCampaign}
           onStateAction={runCampaignStateAction}
           onChipChange={handleQuickChipChange}
