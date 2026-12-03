@@ -264,7 +264,104 @@ function normalizeSequenceStep(step, index) {
     // undefined e a funcao devolvia null. Nao era disparo congelado nem falta de
     // montagem na continuacao — o campo morria na porta de entrada.
     buttons: normalizeStepButtons(step?.buttons),
+    // Ramos por resposta (Jornada, 03/12/2026). Entram so quando configurados: passo sem ramo continua com
+    // exatamente os mesmos campos de antes (stepNormalizationInvariants).
+    ...normalizeStepBranching(step),
   };
+}
+
+export const STEP_END_KINDS = Object.freeze(["close", "handoff"]);
+export const STEP_THEN_KINDS = Object.freeze(["wait", "handoff", "close"]);
+export const REPLY_TIMEOUT_MAX_DAYS = 6;
+
+function normalizeEnd(value) {
+  const v = normalizeString(value).toLowerCase();
+  return STEP_END_KINDS.includes(v) ? v : null;
+}
+
+/**
+ * `reply`: o passo oferece opcoes e cada uma leva a um trecho (goTo = id do passo que abre o trecho) ou a um fim.
+ * `then`: o que acontece quando o trecho que COMECA neste passo termina (espera, passa o bastao ou encerra).
+ * Nada disso e lido pelo motor ainda (fase R3); aqui so sobrevive a salvar, ao lote congelado e a leitura.
+ */
+function normalizeStepBranching(step) {
+  const out = {};
+  const reply = step?.reply;
+  if (reply && typeof reply === "object" && Array.isArray(reply.options)) {
+    const options = reply.options
+      .filter((opt) => opt && typeof opt === "object")
+      .map((opt, i) => {
+        const number = Number.parseInt(opt.number, 10);
+        const aliases = Array.isArray(opt.aliases)
+          ? [...new Set(opt.aliases.map((a) => normalizeString(a)).filter(Boolean))].slice(0, 20)
+          : [];
+        return {
+          id: normalizeString(opt.id) || `opt-${i + 1}`,
+          number: Number.isInteger(number) && number > 0 ? number : i + 1,
+          label: normalizeString(opt.label),
+          aliases,
+          goTo: normalizeString(opt.goTo) || null,
+          end: normalizeEnd(opt.end),
+        };
+      })
+      .filter((opt) => opt.label || opt.goTo || opt.end);
+    if (options.length > 0) {
+      const t = reply.timeout && typeof reply.timeout === "object" ? reply.timeout : null;
+      const days = t ? Number.parseInt(t.days, 10) : NaN;
+      out.reply = {
+        options,
+        other: "agent",
+        timeout:
+          t && Number.isInteger(days) && days > 0
+            ? { days, goTo: normalizeString(t.goTo) || null, end: normalizeEnd(t.end) }
+            : null,
+      };
+    }
+  }
+  const then = normalizeString(step?.then).toLowerCase();
+  if (STEP_THEN_KINDS.includes(then)) out.then = then;
+  return out;
+}
+
+/**
+ * Confere o grafo de ramos: cada destino e um passo ativo que vem DEPOIS (sem laco) e abre um trecho
+ * (after_reply); cada opcao tem destino ou fim; numeros e apelidos nao repetem; prazo de 1 a 6 dias
+ * (a resposta so vale 7 dias, replyGuard).
+ */
+export function validateStepBranching(enabledSteps) {
+  const position = new Map(enabledSteps.map((step, index) => [step.id, index]));
+  const checkTarget = (from, goTo, what) => {
+    if (!goTo) return null;
+    if (!position.has(goTo)) return `${what} do passo ${from.order} aponta para um passo que nao existe ou esta desligado.`;
+    const target = enabledSteps[position.get(goTo)];
+    if (position.get(goTo) <= position.get(from.id)) return `${what} do passo ${from.order} precisa levar a um passo que vem depois.`;
+    if (target.triggerMode !== "after_reply") return `${what} do passo ${from.order} precisa levar a um passo que espera a resposta do lead.`;
+    return null;
+  };
+  for (const step of enabledSteps) {
+    if (!step.reply) continue;
+    const numbers = new Set();
+    const words = new Set();
+    for (const opt of step.reply.options) {
+      if (!opt.goTo && !opt.end) return `A opcao ${opt.number} do passo ${step.order} precisa de um caminho ou de um fim.`;
+      if (numbers.has(opt.number)) return `O passo ${step.order} tem duas opcoes com o numero ${opt.number}.`;
+      numbers.add(opt.number);
+      for (const w of [opt.label, ...opt.aliases].map((x) => normalizeString(x).toLowerCase()).filter(Boolean)) {
+        if (words.has(w)) return `O passo ${step.order} usa "${w}" em mais de uma opcao.`;
+        words.add(w);
+      }
+      const err = checkTarget(step, opt.goTo, `A opcao ${opt.number}`);
+      if (err) return err;
+    }
+    const timeout = step.reply.timeout;
+    if (timeout) {
+      if (timeout.days < 1 || timeout.days > REPLY_TIMEOUT_MAX_DAYS) return `O prazo do passo ${step.order} precisa ser de 1 a ${REPLY_TIMEOUT_MAX_DAYS} dias.`;
+      if (!timeout.goTo && !timeout.end) return `O prazo do passo ${step.order} precisa de um caminho ou de um fim.`;
+      const err = checkTarget(step, timeout.goTo, "O prazo");
+      if (err) return err;
+    }
+  }
+  return null;
 }
 
 /**
@@ -282,6 +379,9 @@ function normalizeStepButtons(buttons) {
       displayText: normalizeString(btn.displayText || btn.label),
       url: normalizeString(btn.url || btn.href),
       value: normalizeString(btn.value),
+      // id e replyText so quando vieram: botao antigo continua com os mesmos campos.
+      ...(normalizeString(btn.id) ? { id: normalizeString(btn.id) } : {}),
+      ...(normalizeString(btn.replyText) ? { replyText: normalizeString(btn.replyText) } : {}),
     }))
     .filter((btn) => btn.label || btn.displayText || btn.url);
 }
@@ -537,6 +637,11 @@ export function validateCampaignAnalyticsMeta(rawMeta = {}) {
         message: `O passo ${step.order} precisa de uma URL de link valida para envio.`,
       };
     }
+  }
+
+  const branchError = validateStepBranching(enabledSteps);
+  if (branchError) {
+    return { valid: false, analyticsMeta, message: branchError };
   }
 
   if (analyticsMeta.dispatchOptions.waitForReply === true) {
