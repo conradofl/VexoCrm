@@ -455,9 +455,10 @@ describe("fila de leads — quem já recebeu em lote não recebe de novo", () =>
       const semO9 = FONE(1).replace(/^(55\d\d)9/, "$1");
       await db.query("INSERT INTO public.campaign_dispatch_runs (dispatch_id, campaign_id, client_id, phone, status, sent_at) VALUES ($1, $2, $3, $4, 'sent', now())", [lote.id, CAMP, T, semO9]);
       expect(await w.progressoDe(1)).toBeNull(); // sem andamento: era candidato antes
+      // F6 (um motor só): com lote na campanha a fila nem anda; o filtro da F6a fica como segunda trava.
       const res = await w.startNext();
-      expect(res.started).toBe(true);
-      expect(enviados).toEqual([FONE(2)]);
+      expect(res).toMatchObject({ started: false, reason: "campaign_uses_lots" });
+      expect(enviados).toEqual([]);
     } finally {
       await db.exec("DROP TABLE public.campaign_dispatches CASCADE");
     }

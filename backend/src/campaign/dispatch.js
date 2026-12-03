@@ -943,7 +943,16 @@ export async function startNextCampaignLeadInQueue({ campaign, clientId, replied
       console.error("[campaigns] proximo da fila recusado: lotes ilegiveis", { campaignId: campaign.id, error: lotesError.message });
       return { started: false, reason: "lots_unreadable" };
     }
-    if (!queueAllowedByLots((lotesError ? [] : lotes || []).map((l) => l.status))) {
+    // F6 (03/12/2026), UM MOTOR SÓ: campanha com lotes manda aberturas SÓ pelos lotes. Antes a fila também mandava uma
+    // abertura fria ao próximo lead a cada resposta, em paralelo com os lotes e sem recibo (campaign_dispatch_runs):
+    // 14 dias até 03/12, Container LED 23, Terço 1 32, Nous 9 aberturas a mais, fora da conta dos lotes, da cota
+    // planejada e da Auditoria. A fila continua só para campanha sem nenhum lote (o jeito antigo de campanha).
+    const listaDeLotes = lotesError ? [] : lotes || [];
+    if (listaDeLotes.length > 0) {
+      logCampaignReplyFlow("info", "queue_off_campaign_uses_lots", { clientId, campaignId: campaign.id, lotes: listaDeLotes.length });
+      return { started: false, reason: "campaign_uses_lots" };
+    }
+    if (!queueAllowedByLots(listaDeLotes.map((l) => l.status))) {
       logCampaignReplyFlow("info", "queue_blocked_no_live_lot", { clientId, campaignId: campaign.id });
       return { started: false, reason: "no_live_lot" };
     }
