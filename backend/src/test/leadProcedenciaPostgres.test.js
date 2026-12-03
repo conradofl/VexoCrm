@@ -44,6 +44,9 @@ const SCHEMA = `
     UNIQUE (client_id, telefone));
   CREATE TABLE lead_imports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), client_id text NOT NULL REFERENCES leads_clients(id) ON DELETE CASCADE,
     source_name text NOT NULL, source_type text NOT NULL DEFAULT 'spreadsheet', total_rows integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
+  -- escopo do operador lê a distribuição de leads da empresa (migration 20261203180000_lead_owner_rotation.sql)
+  CREATE TABLE public.lead_owner_rotation (client_id text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false,
+    member_uids text[] NOT NULL DEFAULT '{}'::text[], cursor integer NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), updated_by text);
 `;
 
 let db;

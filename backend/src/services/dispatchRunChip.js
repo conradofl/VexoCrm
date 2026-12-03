@@ -5,6 +5,8 @@
 // Nunca o nome, nunca o chip configurado na campanha: se o envio não soube qual chip usou, a coluna fica NULL.
 // Quem lê (dashboard) trata NULL como "sem chip registrado", separado dos chips.
 
+import { assignChipOwnerOnSend } from "./leadOwnerRotation.js";
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -96,6 +98,14 @@ export async function finalizeRunSent(pool, { clientId = null, dispatchId, leadI
       [effectiveSentAt, clientId, effectiveLeadId, cleanPhone]
     ).catch((err) => {
       console.warn("[campaign-dispatch] lead stamp failed:", { dispatchId, leadId, phone: cleanPhone, err: err?.message || err });
+    });
+  }
+
+  // Distribuição de leads (regra 1): lead sem dono que acabou de receber envio por um chip passa a ser do dono do
+  // chip. Só com a distribuição ligada na empresa (o SQL confere). Falhar aqui não desfaz o envio já gravado.
+  if (clientId && safeChipId && (effectiveLeadId || cleanPhone) && (result?.rowCount ?? 0) > 0) {
+    await assignChipOwnerOnSend(pool, { clientId, leadId: effectiveLeadId, phone: cleanPhone, chipId: safeChipId }).catch((err) => {
+      console.warn("[campaign-dispatch] dono pelo chip não gravado:", { dispatchId, leadId, chipId: safeChipId, err: err?.message || err });
     });
   }
 

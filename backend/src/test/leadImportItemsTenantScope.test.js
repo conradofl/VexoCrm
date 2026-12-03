@@ -48,6 +48,7 @@ function makeHarness({ rows = [], dispatchRows = [] } = {}) {
       handlers[`GET ${path}`] = rest[rest.length - 1];
     },
     post: () => {},
+    put: () => {},
     patch: () => {},
     delete: () => {},
   };

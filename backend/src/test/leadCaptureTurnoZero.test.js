@@ -131,7 +131,8 @@ describe("POST /api/public/leads/capture com formulario=turno-zero-kit", () => {
           dailyMessages: "Mais de 30",
           segment: "Studio ou academia",
         }),
-      })
+      }),
+      expect.objectContaining({ ownerForNewLead: expect.any(Function) })
     );
     expect(sendSpy).not.toHaveBeenCalled();
     const notif = pool.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.notifications"));
@@ -150,7 +151,7 @@ describe("POST /api/public/leads/capture com formulario=turno-zero-kit", () => {
     await new Promise((r) => setTimeout(r, 20));
 
     expect(res.statusCode).toBe(200);
-    expect(upsertSpy).toHaveBeenCalledWith(pool, "vexo-adm", "5534991751267", expect.objectContaining({ tags: ["diagnostico-site"] }));
+    expect(upsertSpy).toHaveBeenCalledWith(pool, "vexo-adm", "5534991751267", expect.objectContaining({ tags: ["diagnostico-site"] }), expect.objectContaining({ ownerForNewLead: expect.any(Function) }));
     const dados = upsertSpy.mock.calls[0][3].dados;
     expect(dados).not.toHaveProperty("qualificado");
     expect(dados).not.toHaveProperty("isOwner");

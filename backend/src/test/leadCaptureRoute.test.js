@@ -188,7 +188,8 @@ describe("Rotas Públicas de Captura de Leads (/api/public/leads/capture e /api/
         dados: expect.objectContaining({
           email: "carlos@solarprime.com.br",
         }),
-      })
+      }),
+      expect.objectContaining({ ownerForNewLead: expect.any(Function) })
     );
 
     // Aguarda microtask para disparo assíncrono
@@ -227,7 +228,8 @@ describe("Rotas Públicas de Captura de Leads (/api/public/leads/capture e /api/
       pool,
       "tenant-alfa",
       "5534991751267",
-      expect.objectContaining({ nome: "Cliente Tenant A" })
+      expect.objectContaining({ nome: "Cliente Tenant A" }),
+      expect.objectContaining({ ownerForNewLead: expect.any(Function) })
     );
 
     // Garante que NUNCA foi chamado com tenant-beta ou vexo-adm
@@ -235,11 +237,13 @@ describe("Rotas Públicas de Captura de Leads (/api/public/leads/capture e /api/
       expect.anything(),
       "tenant-beta",
       expect.anything(),
+      expect.anything(),
       expect.anything()
     );
     expect(upsertSpy).not.toHaveBeenCalledWith(
       expect.anything(),
       "vexo-adm",
+      expect.anything(),
       expect.anything(),
       expect.anything()
     );
@@ -369,7 +373,8 @@ describe("Rotas Públicas de Captura de Leads (/api/public/leads/capture e /api/
       poolSemChip,
       "tenant-sem-chip",
       "5534991751267",
-      expect.objectContaining({ nome: "Lead Valioso Salvo" })
+      expect.objectContaining({ nome: "Lead Valioso Salvo" }),
+      expect.objectContaining({ ownerForNewLead: expect.any(Function) })
     );
 
     // Aguarda microtask assíncrona

@@ -51,6 +51,9 @@ const SCHEMA = `
     updated_at timestamptz DEFAULT now(), last_message_at timestamptz,
     raw_chat_summary text, assigned_to text, UNIQUE (client_id, telefone));
   CREATE INDEX idx_leads_client_id ON leads (client_id);
+  -- escopo do operador lê a distribuição de leads da empresa (migration 20261203180000_lead_owner_rotation.sql)
+  CREATE TABLE public.lead_owner_rotation (client_id text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false,
+    member_uids text[] NOT NULL DEFAULT '{}'::text[], cursor integer NOT NULL DEFAULT 0, updated_at timestamptz NOT NULL DEFAULT now(), updated_by text);
 `;
 
 let db;

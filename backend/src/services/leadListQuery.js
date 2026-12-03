@@ -60,6 +60,7 @@ import {
   sqlIsStalled,
   sqlDaysIdle,
 } from "./leadReactivationEngine.js";
+import { unassignedVisibleSql } from "./leadOwnerRotation.js";
 
 const tableExistsByPool = new WeakMap();
 export async function checkTableExists(pool, tableName) {
@@ -285,13 +286,14 @@ export function escapeLike(text) {
 }
 
 /**
- * O escopo do usuário: operador interno vê os seus e os sem dono; usuário interno pode filtrar por responsável; cliente vê tudo
+ * O escopo do usuário: operador interno vê os seus e os sem dono (os sem dono, só com a distribuição de leads desligada); usuário interno pode filtrar por responsável; cliente vê tudo
  * do tenant. Sempre filtra por client_id (multi-tenant).
  */
 export function buildScope(params, { clientId, operatorIdentifiers = null, assignedTo = null }) {
   const parts = [`s.client_id = ${params.add(clientId)}`];
   if (operatorIdentifiers && operatorIdentifiers.length > 0) {
-    parts.push(`(s.assigned_to = ANY(${params.add(operatorIdentifiers)}::text[]) OR s.assigned_to IS NULL)`);
+    // Sem dono só aparece enquanto a distribuição de leads da empresa está desligada (services/leadOwnerRotation.js).
+    parts.push(`(s.assigned_to = ANY(${params.add(operatorIdentifiers)}::text[]) OR ${unassignedVisibleSql("s")})`);
   } else if (assignedTo) {
     parts.push(`s.assigned_to = ${params.add(assignedTo)}`);
   }

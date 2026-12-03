@@ -36,6 +36,7 @@ import { getVigiaEtapaStatus } from "../../campaign/vigiaEtapa.js";
 import { getLeadStateShadowStatus } from "../../campaign/leadStateShadow.js";
 import { getDueDispatchSchedulerStatus } from "../../campaign/dueDispatchScheduler.js";
 import { enviosEmAndamento, estaDesligando } from "../../services/shutdownSignal.js";
+import { isLeadOwnerRotationEnabled, operatorOrClauses } from "../../services/leadOwnerRotation.js";
 
 const dirnameInsights = dirname(fileURLToPath(import.meta.url));
 
@@ -427,10 +428,10 @@ export function registerInsightsRoutes(app, deps) {
           .eq("client_id", clientId);
 
         if (operatorIdentifiers && operatorIdentifiers.length > 0) {
-          const orClauses = operatorIdentifiers
-            .map((id) => `assigned_to.eq.${id}`)
-            .concat("assigned_to.is.null")
-            .join(",");
+          const orClauses = operatorOrClauses(operatorIdentifiers, {
+            // Sem dono só com a distribuição de leads desligada (services/leadOwnerRotation.js).
+            includeUnassigned: !(await isLeadOwnerRotationEnabled(pgDatabasePool, clientId)),
+          });
           q = q.or(orClauses);
         } else if (targetAssignedTo) {
           q = q.eq("assigned_to", targetAssignedTo);
@@ -513,10 +514,10 @@ export function registerInsightsRoutes(app, deps) {
         .eq("client_id", clientId);
 
       if (operatorIdentifiers && operatorIdentifiers.length > 0) {
-        const orClauses = operatorIdentifiers
-          .map((id) => `assigned_to.eq.${id}`)
-          .concat("assigned_to.is.null")
-          .join(",");
+        const orClauses = operatorOrClauses(operatorIdentifiers, {
+          // Sem dono só com a distribuição de leads desligada (services/leadOwnerRotation.js).
+          includeUnassigned: !(await isLeadOwnerRotationEnabled(pgDatabasePool, clientId)),
+        });
         leadsQuery = leadsQuery.or(orClauses);
       } else if (targetAssignedTo) {
         leadsQuery = leadsQuery.eq("assigned_to", targetAssignedTo);
