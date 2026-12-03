@@ -3537,7 +3537,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         const chipName = activeChip?.instanceId || activeChip?.instanceName || instanceName || dispatchSettings?.instanceName || null;
         const mediaUrl = step.mediaUrl || step.media_url || step.image?.url || step.image?.dataUrl || null;
         const isImageStep = step.type === "image" || Boolean(mediaUrl);
-        const contentType = isImageStep ? "image" : (step.contentType || step.content_type || (step.type === "link" ? "link" : "text"));
+        const contentType = step.type === "audio" ? "audio" : isImageStep ? "image" : (step.contentType || step.content_type || (step.type === "link" ? "link" : "text"));
         const stepCaption = step.caption || step.image?.caption || "";
         let linkText = step.message || step.text || "";
         if (step.type === "link" || step.linkUrl) {
@@ -3546,7 +3546,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
             linkText = linkText ? `${linkText}\n\n${lUrl}` : lUrl;
           }
         }
-        const messageText = sentText || linkText || stepCaption || (isImageStep ? (step.image?.name ? `[Imagem: ${step.image.name}]` : "[Imagem da Campanha]") : "");
+        const messageText = sentText || linkText || stepCaption || (step.type === "audio" ? `[Áudio: ${step.audio?.name || "áudio da campanha"}]` : isImageStep ? (step.image?.name ? `[Imagem: ${step.image.name}]` : "[Imagem da Campanha]") : "");
 
         await appendLeadMessage({
           clientId,
