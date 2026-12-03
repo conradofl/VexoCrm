@@ -64,6 +64,7 @@ import { evaluateReplySendGate } from "./sendGate.js";
 import { phoneSpellingsOf } from "../services/canonicalPhone.js";
 import { compararAndamentoComTabela } from "./leadStateShadow.js";
 import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
+import { afterSegment, decideBranchReply, segmentEndIndex, sequenceHasBranches } from "./replyBranch.js";
 
 const { appendLeadMessage } = createLeadMessaging({
   supabase,
@@ -2546,6 +2547,50 @@ export async function executeCampaignChipHandoff({
 const replyDispatchLocks = new Map();
 const REPLY_DISPATCH_LOCK_TTL_MS = 10_000;
 
+// Ramos por resposta (Jornada R3): o ponto onde o lead está, o ramo que ele escolheu e por que acabou vão também para
+// as colunas de campaign_lead_state (F2, #371), que o gatilho do espelho não toca. Melhor esforço: a fonte continua
+// sendo o andamento (JSON); falha aqui nunca segura o envio.
+async function gravarRamoNoEstado({ campaignId, phone, currentNode = null, branchTaken = null, endReason = null }) {
+  if (!pgDatabasePool || !campaignId || !phone) return;
+  try {
+    await pgDatabasePool.query(
+      `UPDATE public.campaign_lead_state
+          SET current_node = COALESCE($3, current_node),
+              branch_taken = COALESCE($4, branch_taken),
+              end_reason = COALESCE($5, end_reason)
+        WHERE campaign_id = $1::uuid AND phone_canon = public.vexo_phone_canon($2)`,
+      [String(campaignId), String(phone), currentNode, branchTaken, endReason]
+    );
+  } catch (err) {
+    logCampaignReplyFlow("warn", "reply_branch_state_write_failed", { campaignId, erro: err?.message || String(err) });
+  }
+}
+
+/**
+ * "Outra coisa" (Jornada R3): o lead respondeu algo que não é nenhuma das opções. Nada sai; a IA de atendimento ou a
+ * aba Conversas atende. O andamento guarda desde quando ele está conversando: a partir daí só a mensagem exata com o
+ * número da opção volta ao ramo (decisão do Conrado, 03/12). Não mexe em status, updatedAt nem nextStepIndex.
+ * Nunca lança.
+ */
+export async function markCampaignLeadConversando({ clientId, campaignId, leadImportItemId, phone, progress = {}, at, askingStepId = null }) {
+  try {
+    if (leadImportItemId && !progress?.conversandoDesde) {
+      await updateLeadImportItemCampaignProgress({
+        clientId,
+        leadImportItemId,
+        campaignId,
+        progressPatch: { conversandoDesde: at || new Date().toISOString() },
+        ultimaInteracaoUsuario: at || undefined,
+      });
+    }
+    await gravarRamoNoEstado({ campaignId, phone, currentNode: askingStepId });
+    return true;
+  } catch (err) {
+    logCampaignReplyFlow("warn", "reply_other_mark_failed", { clientId, campaignId, erro: err?.message || String(err) });
+    return false;
+  }
+}
+
 export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt, campaignMatch, replyPayload = {} }) {
   if (!supabase || !clientId || !phone || !campaignMatch?.id) {
     return { continued: false, reason: "missing_context" };
@@ -2770,7 +2815,82 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     return { continued: false, reason: "campaign_not_waiting_reply" };
   }
 
-  const nextStepIndex = nextIdxBase;
+  // RAMOS POR RESPOSTA (Jornada R3): numa campanha com opções, a resposta escolhe o trecho que sai. Sem nenhum passo
+  // com opções, branchDecision é "linear" e tudo abaixo segue exatamente como antes.
+  const branched = sequenceHasBranches(steps);
+  const replyText = String(replyPayload?.message ?? replyPayload?.text ?? "");
+  const branchDecision = branched
+    ? decideBranchReply(steps, progress, replyText, { buttonId: replyPayload?.buttonId || null })
+    : { kind: "linear", index: nextIdxBase };
+  const branchTaken = branchDecision.option ? branchDecision.option.label || branchDecision.option.id : null;
+  if (branched) {
+    logCampaignReplyFlow("info", "reply_branch_decision", {
+      clientId,
+      campaignId: campaign.id,
+      phone: maskPhoneForLog(phone),
+      kind: branchDecision.kind,
+      askingStepId: branchDecision.asking?.step?.id || null,
+      optionId: branchDecision.option?.id || null,
+      how: branchDecision.how || null,
+      nextStepIndex: branchDecision.index ?? null,
+    });
+  }
+  if (branchDecision.kind === "other") {
+    await markCampaignLeadConversando({
+      clientId,
+      campaignId: campaign.id,
+      leadImportItemId: leadImportItem?.id || null,
+      phone,
+      progress,
+      at: repliedAt,
+      askingStepId: branchDecision.asking?.step?.id || null,
+    });
+    return { continued: false, reason: "reply_other", route: "other", campaignId: campaign.id, campaignName: campaign.name };
+  }
+  if (branchDecision.kind === "end" && branchDecision.end === "close") {
+    // "Não" (ou outra opção que encerra): acaba SÓ esta campanha para o lead, sem enviar nada e sem bastão. Não é opt-out
+    // da empresa (decisão do Conrado, 03/12); frase de opt-out explícita continua indo antes, pelo optOutCapture.
+    const closePatch = {
+      ...progress,
+      status: "finalizado",
+      leadStatus: "sem_interesse",
+      nextStepIndex: null,
+      waitingStepId: null,
+      conversandoDesde: null,
+      branchTaken,
+      endReason: "sem_interesse",
+      updatedAt: repliedAt,
+      lastReplyAt: repliedAt,
+      completedAt: repliedAt,
+    };
+    if (leadImportItem?.id) {
+      await updateLeadImportItemCampaignProgress({
+        clientId,
+        leadImportItemId: leadImportItem.id,
+        campaignId: campaign.id,
+        progressPatch: closePatch,
+        statusConversa: "finalizado",
+        ultimaInteracaoUsuario: repliedAt,
+      });
+    }
+    await finalizeAllPhoneRowsForCampaign({ clientId, phone, campaignId: campaign.id, progressPatch: closePatch });
+    await updateLeadConversationState({ clientId, phone, statusConversa: "finalizado", ultimaInteracaoUsuario: repliedAt });
+    await gravarRamoNoEstado({ campaignId: campaign.id, phone, currentNode: branchDecision.asking?.step?.id || null, branchTaken, endReason: "sem_interesse" });
+    const closeFinalization = await maybeFinalizeCampaignAfterReply({ campaignId: campaign.id, clientId });
+    return {
+      continued: false,
+      finalized: true,
+      reason: "reply_branch_end",
+      end: "close",
+      campaignFinalized: closeFinalization.finalized === true,
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+    };
+  }
+  // Opção que leva a um ramo: o trecho começa no passo de destino. Opção "falar com alguém" (fim com bastão): nada a
+  // enviar, cai no fim com bastão logo abaixo (remainingSteps vazio).
+  const branchHandoffNow = branchDecision.kind === "end" && branchDecision.end === "handoff";
+  const nextStepIndex = branchDecision.kind === "goto" ? branchDecision.index : nextIdxBase;
 
   if (nextStepIndex >= steps.length) {
     if (leadImportItem?.id) {
@@ -2949,9 +3069,11 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     },
   };
 
-  const remainingReplyEntries = steps
-    .map((step, index) => ({ step, index }))
-    .filter((entry) => entry.index >= nextStepIndex);
+  const remainingReplyEntries = branchHandoffNow
+    ? []
+    : steps
+      .map((step, index) => ({ step, index }))
+      .filter((entry) => entry.index >= nextStepIndex);
   const remainingSteps = remainingReplyEntries.map((entry) => entry.step);
   const finalStepEntry = remainingReplyEntries[remainingReplyEntries.length - 1] || null;
   const finalStep = finalStepEntry?.step || null;
@@ -3090,6 +3212,15 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
   }
 
   if (remainingSteps.length === 0) {
+    if (branched) {
+      await gravarRamoNoEstado({
+        campaignId: campaign.id,
+        phone,
+        currentNode: branchDecision.asking?.step?.id || null,
+        branchTaken,
+        endReason: branchHandoffNow ? "handoff" : null,
+      });
+    }
     if (leadImportItem?.id) {
       await updateLeadImportItemCampaignProgress({
         clientId,
@@ -3102,6 +3233,9 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           updatedAt: repliedAt,
           lastReplyAt: repliedAt,
           completedAt: repliedAt,
+          ...(branched
+            ? { waitingStepId: null, conversandoDesde: null, branchTaken, ...(branchHandoffNow ? { endReason: "handoff" } : {}) }
+            : {}),
         },
         statusConversa: "finalizado",
         ultimaInteracaoUsuario: repliedAt,
@@ -3477,8 +3611,13 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     ? lastDispatchedOriginalIndex
     : nextStepIndex;
   const actuallySentStep = lastDispatchedStep || remainingSteps[0] || null;
-  const hasMoreStepsAhead = actuallySentStepIndex < steps.length - 1;
-  const pendingNextStepIndex = hasMoreStepsAhead ? actuallySentStepIndex + 1 : null;
+  // Campanha com ramos: o que vem depois do trecho é do grafo (afterSegment), não do índice seguinte, que pode ser o
+  // começo de OUTRO ramo. Trecho cortado no meio (desligamento): segue do passo seguinte, como antes.
+  const segmentPlan =
+    branched && actuallySentStepIndex >= segmentEndIndex(steps, nextStepIndex) ? afterSegment(steps, nextStepIndex) : null;
+  const hasMoreStepsAhead = segmentPlan ? segmentPlan.nextStepIndex !== null : actuallySentStepIndex < steps.length - 1;
+  const pendingNextStepIndex = segmentPlan ? segmentPlan.nextStepIndex : hasMoreStepsAhead ? actuallySentStepIndex + 1 : null;
+  const segmentEndReason = segmentPlan?.end === "close" ? "encerrado" : segmentPlan?.end === "handoff" ? "handoff" : null;
   const newProgressStatus = hasMoreStepsAhead ? "aguardando_usuario" : "finalizado";
   const newLeadStatus = hasMoreStepsAhead ? "aguardando_resposta" : "sequencia_concluida";
   const finalizedCurrentLead = summary.successCount > 0 && !hasMoreStepsAhead;
@@ -3505,24 +3644,53 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           ? error.message
           : "Falha ao salvar o progresso da campanha apos envio bem-sucedido.";
     }
+    if (branched) {
+      try {
+        await updateLeadImportItemCampaignProgress({
+          clientId,
+          leadImportItemId: leadImportItem.id,
+          campaignId: campaign.id,
+          progressPatch: {
+            waitingStepId: segmentPlan?.waitingStepId ?? null,
+            conversandoDesde: null,
+            ...(branchTaken ? { branchTaken } : {}),
+            ...(segmentEndReason ? { endReason: segmentEndReason } : {}),
+          },
+        });
+      } catch (error) {
+        finalizationWarning = error instanceof Error ? error.message : "Falha ao salvar o ramo do lead.";
+      }
+    }
+  }
+  if (branched && summary.successCount > 0) {
+    await gravarRamoNoEstado({
+      campaignId: campaign.id,
+      phone,
+      currentNode: segmentPlan?.waitingStepId || actuallySentStep?.id || null,
+      branchTaken,
+      endReason: segmentEndReason,
+    });
   }
 
   let n8nQualification = { called: false, skipped: true, reason: hasMoreStepsAhead ? "has_more_steps" : "lead_not_finalized" };
   let handoff = { executed: false, skipped: true, reason: hasMoreStepsAhead ? "has_more_steps" : "lead_not_finalized" };
   if (finalizedCurrentLead) {
-    handoff = await executeCampaignChipHandoff({
-      clientId,
-      campaign: campaignWithChip,
-      lead,
-      phone,
-      repliedAt,
-      chipA: { name: dispatchSettings.selectedEvolutionInstanceName || dispatchSettings.instanceName },
-      dispatchSettings,
-      progress,
-      leadImportItemId: leadImportItem?.id || null,
-      leadImportItem,
-      dispatchId: dispatchId || progress?.dispatchId || null,
-    });
+    // Ramo que termina em "encerra" (then: "close", Jornada R3): acaba sem bastão. O resto do fim é igual.
+    handoff = segmentPlan?.end === "close"
+      ? { executed: false, skipped: true, reason: "branch_close" }
+      : await executeCampaignChipHandoff({
+        clientId,
+        campaign: campaignWithChip,
+        lead,
+        phone,
+        repliedAt,
+        chipA: { name: dispatchSettings.selectedEvolutionInstanceName || dispatchSettings.instanceName },
+        dispatchSettings,
+        progress,
+        leadImportItemId: leadImportItem?.id || null,
+        leadImportItem,
+        dispatchId: dispatchId || progress?.dispatchId || null,
+      });
 
     n8nQualification = await callCampaignQualificationWebhook({
       clientId,

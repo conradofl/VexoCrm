@@ -128,7 +128,8 @@ import { resolveSdrTarget, resolveTenantSdrNumbers, normalizeSdrNumber } from ".
 import { resolveCampaignAgent, AGENTE_CAMPANHA, AGENTE_NENHUM } from "../../services/campaignAgentRouting.js";
 import { validateOutboundMessage } from "../../services/jsonExtractor.js";
 import { getCampaignStepPlan, normalizeCampaignAnalyticsMeta } from "../../campaign-outbound.js";
-import { normalizeCampaignPendingStepIndex } from "../../campaign/dispatch.js";
+import { markCampaignLeadConversando, normalizeCampaignPendingStepIndex } from "../../campaign/dispatch.js";
+import { decideBranchReply, sequenceHasBranches } from "../../campaign/replyBranch.js";
 import { pickCampaignAwaitingReply } from "../../campaign/replyRouting.js";
 import { enfileirarEtapaAtrasada } from "../../campaign/etapaAtrasadaFila.js";
 import { registrarIdadeDaEntrada } from "../../services/inboundDelayAlert.js";
@@ -3862,7 +3863,29 @@ export function registerChatbotRoutes(app, deps) {
         const nextStepIndex = normalizeCampaignPendingStepIndex(progress.nextStepIndex);
         const hasRemainingSteps = nextStepIndex !== null && nextStepIndex < steps.length;
 
-        if (hasRemainingSteps) {
+        // Ramos por resposta (Jornada R3): numa campanha com opções, resposta que não é nenhuma delas ("quanto custa?")
+        // não manda passo: segue para a IA ou para Conversas, com esta campanha como a do lead. Campanha sem opções: nada
+        // muda. continueCampaignLeadFromReply decide de novo (rede de segurança para o desvio e a fila atrasada).
+        const decisaoDoRamo =
+          hasRemainingSteps && sequenceHasBranches(steps) ? decideBranchReply(steps, progress, messageData?.text || "") : null;
+        if (decisaoDoRamo?.kind === "other") {
+          console.log("[campaign-routing] resposta_outra_coisa", {
+            clientId,
+            phone: maskPhoneForLog(phone),
+            campaignId: activeWaitCampaign.id,
+            perguntaId: decisaoDoRamo.asking?.step?.id || null,
+          });
+          activeCampaignForLead = activeCampaignForLead || activeWaitCampaign;
+          await markCampaignLeadConversando({
+            clientId,
+            campaignId: activeWaitCampaign.id,
+            leadImportItemId: activeWaitCampaign.leadImportItem?.id || null,
+            phone,
+            progress,
+            at: new Date().toISOString(),
+            askingStepId: decisaoDoRamo.asking?.step?.id || null,
+          });
+        } else if (hasRemainingSteps) {
           activeWaitCampaignToDispatch = activeWaitCampaign;
         } else {
           // Se a sequência de disparos acabou e a campanha possui modo "agente", aciona o prompt da campanha

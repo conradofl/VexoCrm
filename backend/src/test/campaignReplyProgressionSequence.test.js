@@ -57,8 +57,9 @@ const dispatchSource = readFileSync(resolve("src/campaign/dispatch.js"), "utf8")
 describe("Fluxo de Respostas Múltiplas (Cadência Conversacional 1 Passo por Resposta)", () => {
   it("mantém o progresso aberto (aguardando_usuario) quando ainda existem passos à frente e finaliza apenas no último", () => {
     // Prova estática no código do dispatch.js
-    expect(dispatchSource).toContain("const hasMoreStepsAhead = actuallySentStepIndex < steps.length - 1;");
-    expect(dispatchSource).toContain('const pendingNextStepIndex = hasMoreStepsAhead ? actuallySentStepIndex + 1 : null;');
+    // Campanha sem ramos (segmentPlan null): o passo seguinte, como sempre. Com ramos: o grafo decide (Jornada R3).
+    expect(dispatchSource).toContain("const hasMoreStepsAhead = segmentPlan ? segmentPlan.nextStepIndex !== null : actuallySentStepIndex < steps.length - 1;");
+    expect(dispatchSource).toContain("const pendingNextStepIndex = segmentPlan ? segmentPlan.nextStepIndex : hasMoreStepsAhead ? actuallySentStepIndex + 1 : null;");
     expect(dispatchSource).toContain('const newProgressStatus = hasMoreStepsAhead ? "aguardando_usuario" : "finalizado";');
     expect(dispatchSource).toContain('const finalizedCurrentLead = summary.successCount > 0 && !hasMoreStepsAhead;');
   });

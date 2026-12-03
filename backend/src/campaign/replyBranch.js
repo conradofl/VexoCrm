@@ -163,3 +163,119 @@ export function walkSegment(sequence, startStepId = null) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fase R3: o caminho do lead dentro da sequencia (usado pelo motor em continueCampaignLeadFromReply e pelo webhook).
+// Tudo aqui recebe os passos HABILITADOS (getCampaignStepPlan().enabledSteps) e o andamento do lead (progress).
+// Campanha sem nenhum passo com opcoes: nada muda (sequenceHasBranches false e o motor segue como antes).
+
+function hasOptions(step) {
+  return Array.isArray(step?.reply?.options) && step.reply.options.length > 0;
+}
+
+/** A sequencia tem algum passo com opcoes de resposta? */
+export function sequenceHasBranches(steps) {
+  return (Array.isArray(steps) ? steps : []).some(hasOptions);
+}
+
+/** Ids dos passos para onde alguma opcao (ou prazo) leva: o comeco de cada ramo. */
+export function branchTargets(steps) {
+  const out = new Set();
+  for (const step of Array.isArray(steps) ? steps : []) {
+    for (const opt of step?.reply?.options || []) if (opt?.goTo) out.add(opt.goTo);
+    if (step?.reply?.timeout?.goTo) out.add(step.reply.timeout.goTo);
+  }
+  return out;
+}
+
+/** Ultimo indice do trecho que comeca em startIndex (para antes do proximo passo que espera a resposta). */
+export function segmentEndIndex(steps, startIndex) {
+  let end = startIndex;
+  for (let i = startIndex + 1; i < steps.length; i += 1) {
+    if (steps[i]?.triggerMode === "after_reply") break;
+    end = i;
+  }
+  return end;
+}
+
+function toIndex(value) {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+/**
+ * Qual passo fez a pergunta que o lead esta respondendo, ou null (nenhuma pergunta: segue o caminho reto).
+ * - O motor grava progress.waitingStepId depois de cada trecho que ele manda (null = sem pergunta). Vale o gravado.
+ * - Sem o campo (abertura, que sai pelas portas antigas): o passo com opcoes no trecho que terminou logo antes de
+ *   progress.nextStepIndex.
+ */
+export function findAskingStep(steps, progress = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  if (progress && Object.prototype.hasOwnProperty.call(progress, "waitingStepId")) {
+    const id = progress.waitingStepId;
+    if (!id) return null;
+    const index = list.findIndex((s) => s?.id === id);
+    return index >= 0 && hasOptions(list[index]) ? { step: list[index], index } : null;
+  }
+  const next = toIndex(progress?.nextStepIndex);
+  if (next === null || next === 0) return null;
+  for (let i = Math.min(next, list.length) - 1; i >= 0; i -= 1) {
+    if (hasOptions(list[i])) return { step: list[i], index: i };
+    if (i === 0 || list[i]?.triggerMode === "after_reply") break; // comeco do trecho: nao olha o trecho anterior
+  }
+  return null;
+}
+
+/**
+ * O que fazer com a resposta do lead.
+ * @returns {{kind:"linear", index:number|null}
+ *   | {kind:"goto", index:number, option:object, asking:object, how:string}
+ *   | {kind:"end", end:"close"|"handoff", option:object, asking:object, how:string}
+ *   | {kind:"other", asking:object}}
+ *   linear: sem pergunta pendente (o motor manda o proximo trecho como hoje); goto: manda o ramo escolhido;
+ *   end: o ramo escolhido acaba ali (sem envio); other: "outra coisa", a IA ou Conversas atende e nada sai.
+ */
+export function decideBranchReply(steps, progress = {}, text = "", ctx = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  const linear = { kind: "linear", index: toIndex(progress?.nextStepIndex) };
+  if (!sequenceHasBranches(list)) return linear;
+  const asking = findAskingStep(list, progress);
+  if (!asking) return linear;
+  const route = resolveReplyRoute(asking.step, text, { buttonId: ctx.buttonId || null, conversando: Boolean(progress?.conversandoDesde) });
+  if (route.kind !== "option") return { kind: "other", asking };
+  if (route.goTo) {
+    const index = list.findIndex((s) => s?.id === route.goTo);
+    // Destino sumiu ou foi desligado depois do envio: na duvida, ninguem chuta um ramo.
+    if (index < 0) return { kind: "other", asking };
+    return { kind: "goto", index, option: route.option, asking, how: route.how };
+  }
+  if (route.end) return { kind: "end", end: route.end, option: route.option, asking, how: route.how };
+  return { kind: "other", asking };
+}
+
+/**
+ * Depois de mandar o trecho que comeca em startIndex: o lead espera o que?
+ * @returns {{ nextStepIndex: number|null, waitingStepId: string|null, end: null|"close"|"handoff"|"finish" }}
+ *   - o trecho tem passo com opcoes: espera a resposta a ele (waitingStepId);
+ *   - o 1o passo do trecho diz `then` "handoff"/"close": acaba ali;
+ *   - senao segue reto para o proximo trecho, MENOS quando ele e o comeco de outro ramo (o lead nao escolheu aquele
+ *     ramo): ai acaba como a ultima etapa de hoje ("finish": bastao se a campanha tiver).
+ */
+export function afterSegment(steps, startIndex) {
+  const list = Array.isArray(steps) ? steps : [];
+  const end = segmentEndIndex(list, startIndex);
+  const following = end + 1 < list.length ? end + 1 : null;
+  for (let i = end; i >= startIndex; i -= 1) {
+    if (hasOptions(list[i])) {
+      return following === null
+        ? { nextStepIndex: null, waitingStepId: null, end: "finish" }
+        : { nextStepIndex: following, waitingStepId: list[i].id, end: null };
+    }
+  }
+  const then = list[startIndex]?.then;
+  if (then === "handoff" || then === "close") return { nextStepIndex: null, waitingStepId: null, end: then };
+  if (following !== null && !branchTargets(list).has(list[following]?.id)) {
+    return { nextStepIndex: following, waitingStepId: null, end: null };
+  }
+  return { nextStepIndex: null, waitingStepId: null, end: "finish" };
+}
