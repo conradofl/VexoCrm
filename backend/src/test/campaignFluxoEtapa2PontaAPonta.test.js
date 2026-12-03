@@ -137,7 +137,8 @@ afterEach(async () => {
 async function mundo({ continuar = continueCampaignLeadFromReply } = {}) {
   const db = await createPgliteDb(SCHEMA);
   abertos.push(db);
-  for (const f of ["20261008180000_add_recurrence_to_campaigns.sql", "20261012120000_campaign_recurrence_occurrences.sql"]) {
+  // F2: tabela campaign_lead_state espelhada por gatilho; cada cenário confere que ela acompanha o JSON.
+  for (const f of ["20261008180000_add_recurrence_to_campaigns.sql", "20261012120000_campaign_recurrence_occurrences.sql", "20261202230000_campaign_lead_state.sql"]) {
     await db.exec(await readFile(join(MIGRATIONS, f), "utf8"));
   }
   await db.query("INSERT INTO leads_clients (id, name) VALUES ($1, 'Advocacia Almeida')", [T]);
@@ -303,6 +304,7 @@ async function mundo({ continuar = continueCampaignLeadFromReply } = {}) {
       const { rows } = await db.query("SELECT normalized_data AS d FROM lead_import_items WHERE id = $1", [lead.id]);
       return rows[0]?.d?.campaign_progress?.[camp.id] || null;
     },
+    espelho: async () => (await db.query("SELECT * FROM campaign_lead_state WHERE campaign_id = $1", [camp.id])).rows[0] || null,
     estadoCampanha: async () => (await db.query("SELECT status FROM campaigns WHERE id = $1", [camp.id])).rows[0].status,
     arquivar: () => chamar("DELETE", "/api/campaigns/:id", { params: { id: camp.id } }),
     restaurar: () => chamar("POST", "/api/campaigns/:id/restore", { params: { id: camp.id } }),
@@ -324,6 +326,8 @@ const esperarEtapa2 = async (w, texto = "Segue o vídeo explicativo") => {
   expect(etapa2.url).toBe(CHIP_URL); // pelo mesmo chip da abertura
   expect(textos()).not.toContain("Quer que a Dra. Maria José analise o seu caso?"); // a etapa 3 espera a próxima resposta
   await vi.waitFor(async () => expect(await w.progresso()).toMatchObject({ status: "aguardando_usuario", nextStepIndex: 2 }), { timeout: 10_000 });
+  // F2: o espelho acompanha (mesma transação do JSON).
+  expect(await w.espelho()).toMatchObject({ status: "aguardando_usuario", next_step_index: 2, phone_canon: TELEFONE, dispatch_id: w.lote.id });
 };
 const nadaSaiu = async () => {
   await new Promise((r) => timeoutOriginal(r, 300));
@@ -336,6 +340,7 @@ describe("fluxo de campanha de ponta a ponta: abertura, resposta, etapa 2", () =
     await w.abrir();
     expect(textos()).toEqual([PASSOS[0].text]);
     expect(await w.progresso()).toMatchObject({ status: "aguardando_usuario", nextStepIndex: 1, waitForReply: true });
+    expect(await w.espelho()).toMatchObject({ status: "aguardando_usuario", next_step_index: 1, source: "planilha", lead_import_item_id: w.lead.id });
 
     const out = await w.responder("Sim.");
     expect(out).toMatchObject({ status: "campaign_step_dispatched" });
