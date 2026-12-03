@@ -8,6 +8,7 @@ import { filterParams } from "@/lib/leads/leadListApi";
 import { toast } from "@/components/ui/use-toast";
 import { buildCampaignCriteria } from "@/pages/BancoDeDados";
 import bancoSrc from "@/pages/BancoDeDados.tsx?raw";
+import { abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 // Espião do Toast
 vi.mock("@/components/ui/use-toast", () => ({
@@ -195,6 +196,7 @@ describe("Handoff de Público do Banco para Campanhas (Resolução do Público R
     expect(sentBody.rules).toEqual([]);
 
     // O banner de público reflete os 2 leads carregados
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByText(/Público do Banco de Dados Ativo/i)).toBeInTheDocument();
       expect(screen.getByText(/2 leads/i)).toBeInTheDocument();
@@ -263,6 +265,7 @@ describe("Handoff de Público do Banco para Campanhas (Resolução do Público R
     });
 
     // O público carregado é estritamente 141 leads, e NUNCA 366
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByText(/141 leads/i)).toBeInTheDocument();
       expect(screen.queryByText(/366 leads/i)).toBeNull();
@@ -355,6 +358,7 @@ describe("Handoff de Público do Banco para Campanhas (Resolução do Público R
     renderLeadImports();
 
     // Deve carregar 2 leads (lead-1 e lead-3), com lead-2 excluído
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByText(/2 leads/i)).toBeInTheDocument();
     });

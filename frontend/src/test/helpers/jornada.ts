@@ -13,3 +13,12 @@ export function abrirPontoDaJornada(ponto: PontoDaJornada) {
 export function painelDaJornada() {
   return within(screen.getByTestId("journey-panel"));
 }
+
+/**
+ * Desde 03/12/2026 a Jornada abre só com o caminho (o editor é uma gaveta que abre no toque). Espera o ponto aparecer
+ * (ex.: depois de "Editar", que troca de aba) e abre a gaveta dele.
+ */
+export async function abrirPontoQuandoAparecer(ponto: PontoDaJornada) {
+  fireEvent.click(await screen.findByTestId(`journey-node-${ponto}`));
+  return within(screen.getByTestId("journey-panel"));
+}

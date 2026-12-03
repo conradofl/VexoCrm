@@ -6,6 +6,12 @@
 // Uso: npx playwright test --config playwright.harness.config.ts planilhas-pagina
 import { expect, test, type Page } from "@playwright/test";
 
+/** A gaveta do editor cobre a tela no celular: fecha antes de tocar em outra coisa (como a pessoa faria). */
+async function fecharGaveta(page: Page) {
+  const fechar = page.getByTestId("journey-panel").getByRole("button", { name: "Fechar" });
+  if (await fechar.isVisible().catch(() => false)) await fechar.click();
+}
+
 const URL_PAGINA = "/e2e/harness/planilhas-pagina.html";
 
 async function servidor(page: Page) {
@@ -73,20 +79,27 @@ for (const vp of [
       await expect(page.getByText("Configurações de Disparo")).toHaveCount(0);
 
       // Base de leads: o painel real (nome da campanha) abre ao clicar.
+      await fecharGaveta(page);
       await page.getByTestId("journey-node-publico").click();
       await expect(page.getByTestId("journey-panel").getByText(/Nome da Campanha/i).first()).toBeInViewport();
 
       // Ritmo: os chips da empresa aparecem no painel.
+      await fecharGaveta(page);
       await page.getByTestId("journey-node-ritmo").click();
       await expect(page.getByTestId("journey-panel").getByRole("button", { name: /Atendimento Exemplo/ })).toBeInViewport();
 
       // Abertura: o editor de um passo só (sem o cabeçalho "Timeline de Envio").
+      await fecharGaveta(page);
       await page.getByTestId("journey-node-passo-1").click();
       await expect(page.getByTestId("journey-panel").locator("textarea").first()).toBeVisible();
       await expect(page.getByText("Timeline de Envio")).toHaveCount(0);
 
+      await fecharGaveta(page);
+
       await page.getByTestId("journey-node-resposta").click();
       await expect(page.getByTestId("journey-panel").getByText("Quando o lead responder").first()).toBeInViewport();
+
+      await fecharGaveta(page);
 
       await page.getByTestId("journey-node-inicio").click();
       await expect(page.getByTestId("journey-panel").getByRole("button", { name: /Salvar e Disparar Lote Agora/ })).toBeVisible();
@@ -94,11 +107,13 @@ for (const vp of [
       expect(r.w).toBeLessThanOrEqual(r.c);
       await page.waitForTimeout(800); // a rolagem suave termina antes da foto
       await page.screenshot({ path: `test-results/planilhas-jornada-${vp.nome}.png` });
+      await fecharGaveta(page);
       await page.getByTestId("journey-node-publico").click();
       await page.waitForTimeout(800);
       await page.screenshot({ path: `test-results/planilhas-jornada-publico-${vp.nome}.png` });
 
       // Aba Campanhas: lista nova e página da campanha.
+      await fecharGaveta(page);
       await page.getByRole("button", { name: /^Campanhas$/ }).first().click();
       await expect(page.getByTestId("campaign-hub")).toBeVisible();
       await expect(page.getByTestId("campaign-row")).toHaveCount(2);
@@ -125,7 +140,8 @@ for (const vp of [
       expect(r.w).toBeLessThanOrEqual(r.c);
 
       const abrirCampanha = async () => {
-        await page.getByRole("button", { name: /^Campanhas$/ }).first().click();
+        await fecharGaveta(page);
+      await page.getByRole("button", { name: /^Campanhas$/ }).first().click();
         await page.getByRole("button", { name: /Ver detalhes de Terço de férias/ }).click();
         await expect(page.getByText("30 pessoas = 2 enviados + 27 na fila + 1 não vão receber")).toBeVisible();
       };

@@ -18,7 +18,7 @@ import {
   campaignLocalDateTimeToUtcIso,
   campaignUtcIsoToLocalDateTime,
 } from "@/lib/leadImports/spreadsheet";
-import { abrirPontoDaJornada } from "./helpers/jornada";
+import { abrirPontoDaJornada, abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -259,6 +259,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     fireEvent.click(editBtn);
 
     // Deve abrir a aba de edição
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Black Friday Antecipada")).toBeInTheDocument();
     });
@@ -293,6 +294,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Black Friday Antecipada")).toBeInTheDocument();
     });
@@ -343,6 +345,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Black Friday Antecipada")).toBeInTheDocument();
     });
@@ -391,6 +394,7 @@ describe("BLOCO 3 — Agendamento na edição e trava de data vencida", () => {
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Black Friday Antecipada")).toBeInTheDocument();
       expect(screen.getByText(/Público do Banco de Dados Ativo/i)).toBeInTheDocument();

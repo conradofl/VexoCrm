@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
-import { abrirPontoDaJornada, painelDaJornada } from "./helpers/jornada";
+import { abrirPontoDaJornada, painelDaJornada, abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 // O que a tela pinta e o que sai no POST, na tela real: o botao marcado nao prova envio.
 
@@ -202,6 +202,7 @@ describe("Chip marcado na tela é o chip que sai no POST", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument());
     // Os chips moram no ponto Ritmo da Jornada.
     abrirPontoDaJornada("ritmo");

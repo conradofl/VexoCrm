@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Bot,
@@ -12,6 +13,7 @@ import {
   PauseCircle,
   Plus,
   Users,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CampaignSequenceStep } from "@/hooks/useCampanhas";
@@ -67,21 +69,6 @@ const plural = (n: number, um: string, varios: string) => `${n.toLocaleString("p
 
 const TYPE_LABEL = { text: "Texto", image: "Imagem", link: "Link" } as const;
 const TYPE_ICON = { text: MessageSquareText, image: ImagePlus, link: Link2 } as const;
-
-/** Lado a lado (caminho no meio, editor à direita) só em tela larga; abaixo disso o editor abre embaixo do ponto. */
-const WIDE_QUERY = "(min-width: 1280px)";
-function useWide() {
-  const get = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(WIDE_QUERY).matches;
-  const [wide, setWide] = useState(get);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia(WIDE_QUERY);
-    const on = () => setWide(mq.matches);
-    mq.addEventListener?.("change", on);
-    return () => mq.removeEventListener?.("change", on);
-  }, []);
-  return wide;
-}
 
 interface NodeCardProps {
   selected: boolean;
@@ -161,8 +148,8 @@ const NODE_TITLE: Record<Exclude<JourneyNode["kind"], "passo">, { title: string;
 };
 
 /**
- * Criar campanha como um caminho na vertical, no centro da tela. Tocar num ponto abre o editor dele: à direita em
- * tela larga, logo embaixo do ponto no celular e em telas menores.
+ * Criar campanha como um caminho na vertical, sozinho no centro da tela. Tocar num ponto abre o editor dele numa
+ * gaveta lateral (tela cheia no celular), que fecha no X ou no Esc; tocar em outro ponto troca o que a gaveta mostra.
  */
 export function JourneyBuilder(props: JourneyBuilderProps) {
   const {
@@ -190,15 +177,11 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
     focus,
   } = props;
 
-  const wide = useWide();
-  const [selected, setSelected] = useState<JourneyNode>({ kind: "publico" });
-  const panelRef = useRef<HTMLElement>(null);
+  const [selected, setSelected] = useState<JourneyNode | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const stepCount = useRef(steps.length);
 
-  // Leva o editor até a vista DEPOIS que ele foi desenhado no lugar novo (no celular ele muda de lugar junto com o
-  // ponto). Na tela larga ele é fixo (sticky) à direita e só volta ao topo do próprio conteúdo, rolando a página
-  // apenas se estiver fora da janela; no celular a tela sempre desce até ele.
-  // Conta os toques: tocar de novo no ponto já aberto também traz o editor de volta à vista.
+  // Conta os toques: cada toque num ponto volta a gaveta para o topo do conteúdo, depois que ela foi desenhada.
   const [revealTick, setRevealTick] = useState(0);
   const select = useCallback((node: JourneyNode) => {
     setSelected(node);
@@ -206,22 +189,24 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
   }, []);
   useEffect(() => {
     if (revealTick === 0) return;
-    requestAnimationFrame(() => {
-      const panel = panelRef.current;
-      if (!panel) return;
-      panel.scrollTo?.({ top: 0 });
-      const r = panel.getBoundingClientRect();
-      if (!wide || r.top < 0 || r.top > window.innerHeight - 120) panel.scrollIntoView?.({ behavior: "smooth", block: "start" });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    requestAnimationFrame(() => panelRef.current?.scrollTo?.({ top: 0 }));
   }, [revealTick]);
+  const close = useCallback(() => setSelected(null), []);
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, close]);
 
   // Passo novo já abre no editor. Passo apagado devolve a seleção para o anterior.
   useEffect(() => {
     if (steps.length > stepCount.current && steps.length > 0) {
       select({ kind: "passo", stepId: steps[steps.length - 1].id });
-    } else if (selected.kind === "passo" && !steps.some((s) => s.id === selected.stepId)) {
-      setSelected(steps.length ? { kind: "passo", stepId: steps[steps.length - 1].id } : { kind: "publico" });
+    } else if (selected?.kind === "passo" && !steps.some((s) => s.id === selected.stepId)) {
+      setSelected(steps.length ? { kind: "passo", stepId: steps[steps.length - 1].id } : null);
     }
     stepCount.current = steps.length;
   }, [steps, selected, select]);
@@ -231,16 +216,22 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.seq]);
 
-  const isSel = (node: JourneyNode) => nodeKey(node) === nodeKey(selected);
+  const isSel = (node: JourneyNode) => selected !== null && nodeKey(node) === nodeKey(selected);
   const enabledSteps = steps.filter((s) => s.enabled !== false);
   const waitsReply = enabledSteps.some((s, i) => i > 0 && s.triggerMode === "after_reply");
   const days = dailyQuota > 0 && totalLeads > 0 ? Math.ceil(totalLeads / dailyQuota) : null;
 
-  const selectedStepIndex = selected.kind === "passo" ? steps.findIndex((s) => s.id === selected.stepId) : -1;
-  const panelTitle =
-    selected.kind === "passo" ? (selectedStepIndex === 0 ? "Abertura" : `Mensagem ${selectedStepIndex + 1}`) : NODE_TITLE[selected.kind].title;
-  const panelHint =
-    selected.kind === "passo"
+  const selectedStepIndex = selected?.kind === "passo" ? steps.findIndex((s) => s.id === selected.stepId) : -1;
+  const panelTitle = !selected
+    ? ""
+    : selected.kind === "passo"
+      ? selectedStepIndex === 0
+        ? "Abertura"
+        : `Mensagem ${selectedStepIndex + 1}`
+      : NODE_TITLE[selected.kind].title;
+  const panelHint = !selected
+    ? ""
+    : selected.kind === "passo"
       ? selectedStepIndex === 0
         ? "A primeira mensagem que cada pessoa recebe."
         : "Escolha se ela sai logo depois da anterior ou só quando o lead responder."
@@ -268,34 +259,39 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
     }),
   ];
 
-  const editor = (
+  const drawer = selected && (
     <section
-      ref={panelRef}
+      role="dialog"
+      aria-modal="false"
       aria-label={`Editar: ${panelTitle}`}
       data-testid="journey-panel"
-      className={cn(
-        "min-w-0 scroll-mt-4 space-y-4 rounded-2xl border border-primary/30 bg-card p-4 shadow-sm sm:p-6",
-        wide && "sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto"
-      )}
+      className="fixed inset-y-0 right-0 z-50 flex w-full flex-col border-l border-border bg-card shadow-2xl sm:w-[min(620px,92vw)]"
     >
-      <header>
-        <h2 className="text-lg font-bold text-foreground">{panelTitle}</h2>
-        <p className="text-sm text-muted-foreground">{panelHint}</p>
+      <header className="flex items-start justify-between gap-3 border-b border-border px-5 py-4 sm:px-6">
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold text-foreground">{panelTitle}</h2>
+          <p className="text-sm text-muted-foreground">{panelHint}</p>
+        </div>
+        <button
+          type="button"
+          onClick={close}
+          aria-label="Fechar"
+          className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <X className="h-5 w-5" />
+        </button>
       </header>
-      {renderPanel(selected)}
+      <div ref={panelRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-6">
+        {renderPanel(selected)}
+      </div>
     </section>
   );
 
-  // Cada ponto do caminho. Fora da tela larga, o editor entra logo depois do ponto escolhido.
-  const point = (n: JourneyNode, card: ReactNode) => (
-    <div data-node={nodeKey(n)}>
-      {card}
-      {!wide && isSel(n) ? <div className="mt-3">{editor}</div> : null}
-    </div>
-  );
+  // Cada ponto do caminho.
+  const point = (n: JourneyNode, card: ReactNode) => <div data-node={nodeKey(n)}>{card}</div>;
 
   const map = (
-    <nav aria-label="Jornada da campanha" className="mx-auto w-full max-w-[560px]">
+    <nav aria-label="Jornada da campanha" className="mx-auto w-full max-w-[520px]">
       {point(
         { kind: "ritmo" },
         <NodeCard
@@ -469,7 +465,8 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
       </div>
 
       <div
-        className={cn("rounded-2xl border border-border p-4 sm:p-8", wide && "grid grid-cols-[minmax(0,1fr)_minmax(480px,600px)] items-start gap-8")}
+        // Com a gaveta aberta, no computador o caminho anda para a esquerda e continua todo à vista.
+        className={cn("rounded-2xl border border-border px-4 py-6 transition-[padding] sm:px-8 sm:py-10", selected && "lg:pr-[640px]")}
         style={{
           backgroundColor: "hsl(var(--muted) / 0.35)",
           backgroundImage: "radial-gradient(hsl(var(--muted-foreground) / 0.16) 1px, transparent 1px)",
@@ -477,8 +474,9 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
         }}
       >
         {map}
-        {wide && editor}
       </div>
+      {/* Direto no body: algum pai da página tem transform, e aí o "fixed" deixaria de grudar na janela. */}
+      {drawer && typeof document !== "undefined" ? createPortal(drawer, document.body) : drawer}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
-import { abrirPontoDaJornada } from "./helpers/jornada";
+import { abrirPontoDaJornada, abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -225,6 +225,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
@@ -257,6 +258,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
@@ -309,6 +311,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     renderLeadImports("enviadas");
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument());
     abrirPontoDaJornada("inicio");
     fireEvent.click(screen.getByRole("button", { name: /^Salvar e Disparar Agora/i }));
@@ -340,6 +343,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
 
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
@@ -385,6 +389,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     const editBtn = await screen.findByRole("button", { name: /^Editar$/i });
     fireEvent.click(editBtn);
 
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha Sem Origem")).toBeInTheDocument();
     });
@@ -437,6 +442,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
     renderLeadImports("enviadas");
     fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
     fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
     });
@@ -486,6 +492,7 @@ describe("Frente A — Botão 'Disparar agora' separado de 'Salvar Alterações'
       renderLeadImports("enviadas");
       fireEvent.click(await screen.findByRole("button", { name: /Ver detalhes de Campanha em Edição/i }));
       fireEvent.click(await screen.findByRole("button", { name: /^Editar$/i }));
+      await abrirPontoQuandoAparecer("publico");
       await waitFor(() => {
         expect(screen.getByDisplayValue("Campanha em Edição")).toBeInTheDocument();
       });

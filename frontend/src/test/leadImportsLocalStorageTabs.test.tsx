@@ -10,6 +10,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import LeadImports, { normalizeSheetTab } from "@/pages/LeadImports";
+import { abrirPontoDaJornada } from "./helpers/jornada";
 
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({
@@ -137,6 +138,8 @@ describe("Regra 2.3 — Normalização de Abas Residuais do localStorage e Preve
       expect(novoDisparoBtn.className).toContain("bg-white text-slate-900 shadow");
 
       // 2. O conteúdo da campanha é renderizado (não há tela em branco)
+      // A Jornada abre só com o caminho; o formulário da base mora na gaveta do ponto "Quem recebe".
+      abrirPontoDaJornada("publico");
       expect(screen.getByText("Base de Leads")).toBeInTheDocument();
       expect(screen.getByText(/Selecione uma base salva ou use o público segmentado do Banco de Dados/i)).toBeInTheDocument();
       expect(screen.getByText(/Nome da Campanha \/ Disparo/i)).toBeInTheDocument();
