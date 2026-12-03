@@ -11,7 +11,7 @@ import {
 } from "./evolution.js";
 import { maskPhoneForLog, normalizeTenantKey } from "./tenant.js";
 import { leadSourceForAdOrigin, parseAdAttribution, recordLeadAdOrigin } from "../traffic/adOrigin.js";
-import { INSTANCIA_PADRAO_VEXO_ADM } from "./defaultInstances.js";
+import { INSTANCIA_ZAP_VENDAS_VEXO_ADM } from "./defaultInstances.js";
 
 /** Memória em processo para rate limit de IP (captura e telemetria). */
 const ipSubmissionWindow = new Map();
@@ -162,10 +162,17 @@ export function validateCapturePayload(body = {}) {
  * Formulários de captura com regra própria. Fora desta lista, vale o
  * diagnóstico padrão do site (etiqueta diagnostico-site, auto-resposta e aviso ao dono).
  *
- * turno-zero-kit: cadastro do Kit Madrugada (anúncios do Turno Zero). O lead pediu
- * o Kit e entra na comunidade pela tela de obrigado; ninguém manda mensagem para ele,
- * e o aviso de diagnóstico da Vexo não sai para a equipe de vendas da Vexo.
+ * Formulários de produto (Turno Zero, Agenda Cheia, Painel): o lead NÃO recebe o texto de
+ * diagnóstico e a equipe de vendas da Vexo não recebe o aviso de diagnóstico. Quem fala com
+ * ele é a boas-vindas do produto (services/boasVindasCaptura.js): a captura inscreve o lead
+ * na campanha "Boas-vindas · <produto>", que só envia se estiver ATIVA, e sempre pelo chip
+ * Zap Vendas (03/12/2026).
+ *
+ * turno-zero-kit: cadastro do Kit Madrugada (anúncios do Turno Zero).
+ * turno-zero-ferramenta: anúncio C5 "ferramenta" do Turno Zero (mesmo produto, mesma etiqueta).
  */
+const BOAS_VINDAS_CHIP = INSTANCIA_ZAP_VENDAS_VEXO_ADM;
+
 export const CAPTURE_FORMS = Object.freeze({
   "turno-zero-kit": Object.freeze({
     tag: "turno-zero",
@@ -173,12 +180,37 @@ export const CAPTURE_FORMS = Object.freeze({
     autoReply: false,
     ownerAlert: false,
     notificationTitle: "Cadastro Turno Zero",
+    boasVindas: Object.freeze({ produto: "turno-zero", chip: BOAS_VINDAS_CHIP }),
+  }),
+  "turno-zero-ferramenta": Object.freeze({
+    tag: "turno-zero",
+    origin: "turno-zero-ferramenta",
+    autoReply: false,
+    ownerAlert: false,
+    notificationTitle: "Cadastro Turno Zero",
+    boasVindas: Object.freeze({ produto: "turno-zero", chip: BOAS_VINDAS_CHIP }),
+  }),
+  "agenda-cheia": Object.freeze({
+    tag: "agenda-cheia",
+    origin: "agenda-cheia",
+    autoReply: false,
+    ownerAlert: false,
+    notificationTitle: "Cadastro Agenda Cheia",
+    boasVindas: Object.freeze({ produto: "agenda-cheia", chip: BOAS_VINDAS_CHIP }),
+  }),
+  painel: Object.freeze({
+    tag: "painel",
+    origin: "painel",
+    autoReply: false,
+    ownerAlert: false,
+    notificationTitle: "Cadastro Painel",
+    boasVindas: Object.freeze({ produto: "painel", chip: BOAS_VINDAS_CHIP }),
   }),
 });
 
 /**
  * @param {unknown} raw
- * @returns {null | { key: string, tag: string, origin: string, autoReply: boolean, ownerAlert: boolean, notificationTitle: string }}
+ * @returns {null | { key: string, tag: string, origin: string, autoReply: boolean, ownerAlert: boolean, notificationTitle: string, boasVindas?: { produto: string, chip: string } }}
  */
 export function resolveCaptureForm(raw) {
   const key = String(raw || "").trim().toLowerCase();
@@ -481,7 +513,7 @@ export async function saveCaptureLead(pool, { clientId, phone, fullName, email, 
       ...answers,
       email: email || null,
       captura_origem: captureOrigin,
-      ...(form?.key === "turno-zero-kit" ? { qualificado: isQualifiedTurnoZeroLead(answers) } : {}),
+      ...(form?.tag === "turno-zero" ? { qualificado: isQualifiedTurnoZeroLead(answers) } : {}),
       submitted_at: new Date().toISOString(),
     },
   };
@@ -706,7 +738,7 @@ export async function dispatchCaptureAutoReply(
       `[leadCapture] Nome técnico da instância Evolution não encontrado para tenant "${clientId}". URL ausente ou malformada em lead_client_evolution_instances.`
     );
     if (clientId === "vexo-adm") {
-      targetInstanceName = INSTANCIA_PADRAO_VEXO_ADM;
+      targetInstanceName = INSTANCIA_ZAP_VENDAS_VEXO_ADM;
     } else {
       console.warn(
         `[leadCapture] Tenant "${clientId}" sem chip configurado em lead_client_evolution_instances. Mensagem automática não enviada.`
@@ -876,7 +908,7 @@ export async function notifyOwnerOnCapture(pool, { clientId, alertText, chipInst
         `[leadCapture] Nome técnico da instância Evolution não encontrado para alerta ao dono (tenant "${clientId}"). URL ausente ou malformada em lead_client_evolution_instances.`
       );
       if (clientId === "vexo-adm") {
-        targetInstance = INSTANCIA_PADRAO_VEXO_ADM;
+        targetInstance = INSTANCIA_ZAP_VENDAS_VEXO_ADM;
       } else {
         console.warn(
           `[leadCapture] Tenant "${clientId}" sem chip configurado para alertar dono. Alerta não enviado.`

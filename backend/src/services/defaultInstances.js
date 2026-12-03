@@ -11,6 +11,9 @@
 // O /health (evolutionConfig.instanciasPadrao) diz se cada um está cadastrado.
 
 export const INSTANCIA_PADRAO_VEXO_ADM = "vexo-adm-vexo-atende";
+// Chip de atendimento/vendas da Vexo ("Zap Vendas", 34 99175 1267). É por ele que sai tudo o que a porta pública de captura
+// manda ao lead (diagnóstico do site e boas-vindas por produto). Nunca o pessoal do Conrado nem a Wandinha (03/12/2026).
+export const INSTANCIA_ZAP_VENDAS_VEXO_ADM = "vexo-adm-zap-vendas";
 export const INSTANCIA_PADRAO_GD_COMERCIAL = "geracao-digital-comercial-hostery";
 export const INSTANCIA_TESTE_GD = "geracao-digital-teste-vexo";
 export const INSTANCIA_GD_SEM_ENV = "gd-oficial";
@@ -23,6 +26,7 @@ export function instanciaGdDoEnv(fallback) {
 
 export const INSTANCIAS_PADRAO_DO_CODIGO = [
   INSTANCIA_PADRAO_VEXO_ADM,
+  INSTANCIA_ZAP_VENDAS_VEXO_ADM,
   INSTANCIA_PADRAO_GD_COMERCIAL,
   INSTANCIA_TESTE_GD,
   INSTANCIA_GD_SEM_ENV,

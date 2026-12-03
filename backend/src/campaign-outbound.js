@@ -7,6 +7,7 @@ import { validateOutboundMessage } from "./services/jsonExtractor.js";
 import { registerSystemSentFromResponse } from "./services/systemSentMessages.js";
 import { pgDatabasePool } from "./services/database.js";
 import { isPhoneOptedOut } from "./services/optOut.js";
+import { phoneSpellingsOf } from "./services/canonicalPhone.js";
 import {
   ANTIBLOQUEIO,
   TEXTO_INEXISTENTE_NO_ENVIO,
@@ -1138,6 +1139,26 @@ export function countBurstSteps(enabledSteps, isReplyTrigger = false) {
   return count;
 }
 
+/**
+ * O lead respondeu (mensagem recebida) desde `desde`? Lê as duas marcas que o webhook grava na chegada: a linha em
+ * lead_messages (direction inbound) e leads.ultima_interacao_usuario. Usado por dispatchOptions.stopOnLeadReply.
+ */
+export async function leadRespondeuDesde({ pool, clientId, phone, desde }) {
+  if (!pool || !clientId || !phone || !desde) return false;
+  const grafias = phoneSpellingsOf(phone);
+  if (grafias.length === 0) return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM public.lead_messages
+      WHERE client_id = $1 AND phone = ANY($2::text[]) AND direction = 'inbound' AND delivered_at >= $3::timestamptz
+     UNION ALL
+     SELECT 1 FROM public.leads
+      WHERE client_id = $1 AND telefone = ANY($2::text[]) AND ultima_interacao_usuario >= $3::timestamptz
+     LIMIT 1`,
+    [clientId, grafias, desde]
+  );
+  return rows.length > 0;
+}
+
 // Todo envio de campanha conta como "envio em andamento" (services/shutdownSignal.js): no SIGTERM o desligamento espera,
 // com prazo, o passo em voo terminar e ser registrado antes de fechar o pool Postgres (21/11/2026).
 export function dispatchCampaignSequence(args = {}) {
@@ -1167,9 +1188,14 @@ async function dispatchCampaignSequenceSemRegistro({
   optOutPool = pgDatabasePool,
   freioConfig = ANTIBLOQUEIO.freio,
   avisarFreio = avisarFreioNoWhatsApp,
+  leadReplied = leadRespondeuDesde,
 }) {
   const normalizedMeta = normalizeCampaignAnalyticsMeta(analyticsMeta);
   const enabledSteps = normalizedMeta.sequence.filter((step) => step.enabled);
+  // Boas-vindas (03/12/2026): o lote marcado com stopOnLeadReply para a sequência do lead que respondeu depois do
+  // primeiro envio. Os passos seguintes saem minutos depois, dentro desta mesma rajada, e não devem atropelar a conversa.
+  const pararSeResponder =
+    normalizedMeta.dispatchOptions?.stopOnLeadReply === true && !context?.isReplyTrigger && !manualSingleSend;
   // Entra na seed do embaralhamento: campanhas diferentes no mesmo chip nao
   // repetem a mesma ordem de variacoes.
   const rotationCampaignId = normalizeString(context?.campaign?.id);
@@ -1415,6 +1441,7 @@ async function dispatchCampaignSequenceSemRegistro({
     let lastSuccessfulStep = null;
     let lastSuccessfulStepIndex = null;
     let lastSentAt = null;
+    let primeiroEnvioEm = null;
     // Marca "envio iniciado" (21/11/2026): gravada uma vez por lead, ANTES da primeira chamada à Evolution. Sem ela o
     // lead não é enviado, para que no reinício "sem marca" prove que a chamada não aconteceu (claimedConference.js).
     let marcaDeEnvioGravada = false;
@@ -1444,6 +1471,29 @@ async function dispatchCampaignSequenceSemRegistro({
       ) {
         summary.paused = true;
         break;
+      }
+
+      if (pararSeResponder && primeiroEnvioEm) {
+        let respondeu = true;
+        try {
+          respondeu = await leadReplied({
+            pool: optOutPool,
+            clientId: normalizeString(context?.client?.id) || normalizeString(lead?.client_id),
+            phone,
+            desde: primeiroEnvioEm,
+          });
+        } catch (err) {
+          // Sem saber se respondeu, não manda: a conversa pode já estar com o atendimento.
+          console.error("[campaign-outbound] falha ao conferir resposta do lead; sequência parada:", err?.message || err);
+        }
+        if (respondeu) {
+          console.info("[campaign-outbound] sequencia_parada_lead_respondeu", {
+            campanha: context?.campaign?.id || null,
+            telefone: maskOutboundPhone(phone),
+            passosEnviados: stepIndex,
+          });
+          break;
+        }
       }
 
       let stepText = applyMessagePlaceholders(
@@ -1525,6 +1575,7 @@ async function dispatchCampaignSequenceSemRegistro({
         lastSuccessfulStep = step;
         lastSuccessfulStepIndex = stepIndex;
         lastSentAt = sentAt;
+        if (!primeiroEnvioEm) primeiroEnvioEm = sentAt;
         if (typeof onStepDispatched === "function") {
           try {
             await onStepDispatched({

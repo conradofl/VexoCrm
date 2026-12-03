@@ -574,9 +574,9 @@ describe("Serviço de Captura de Leads e Diagnóstico Comercial", () => {
     });
 
     expect(res.sent).toBe(true);
-    expect(res.instanceUsed).toBe("vexo-adm-vexo-atende");
+    expect(res.instanceUsed).toBe("vexo-adm-zap-vendas");
     expect(evoSendSpy).toHaveBeenCalledWith({
-      instanceName: "vexo-adm-vexo-atende",
+      instanceName: "vexo-adm-zap-vendas",
       number: "5534991751267",
       text: "Oi Carlos!",
       webhookToken: "token-123",
@@ -1059,7 +1059,7 @@ describe("Serviço de Captura de Leads e Diagnóstico Comercial", () => {
       success: true,
     });
 
-    // 1. Caso vexo-adm com URL nula: cai no fallback vexo-adm-vexo-atende e emite console.error
+    // 1. Caso vexo-adm com URL nula: cai no fallback vexo-adm-zap-vendas e emite console.error
     const poolVexoNull = {
       query: vi.fn(async (sql) => {
         if (sql.includes("FROM public.lead_client_evolution_instances")) {
@@ -1085,7 +1085,7 @@ describe("Serviço de Captura de Leads e Diagnóstico Comercial", () => {
     });
 
     expect(resVexo.sent).toBe(true);
-    expect(resVexo.instanceUsed).toBe("vexo-adm-vexo-atende");
+    expect(resVexo.instanceUsed).toBe("vexo-adm-zap-vendas");
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('[leadCapture] Nome técnico da instância Evolution não encontrado para tenant "vexo-adm"')
     );
@@ -1286,7 +1286,7 @@ describe("Serviço de Captura de Leads e Diagnóstico Comercial", () => {
       success: true,
     });
 
-    // 1. Para vexo-adm: URL sem /message/ dá null no parse -> cai no fallback vexo-adm-vexo-atende e NUNCA usa "xyz"
+    // 1. Para vexo-adm: URL sem /message/ dá null no parse -> cai no fallback vexo-adm-zap-vendas e NUNCA usa "xyz"
     const mockPoolVexo = {
       query: vi.fn(async (sql) => {
         if (sql.includes("FROM public.lead_client_evolution_instances")) {
@@ -1312,13 +1312,13 @@ describe("Serviço de Captura de Leads e Diagnóstico Comercial", () => {
     });
 
     expect(resVexo.sent).toBe(true);
-    expect(resVexo.instanceUsed).toBe("vexo-adm-vexo-atende");
+    expect(resVexo.instanceUsed).toBe("vexo-adm-zap-vendas");
     expect(resVexo.instanceUsed).not.toBe("xyz");
     expect(resVexo.instanceUsed).not.toBe("Vexo atende");
 
     expect(evoSendSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        instanceName: "vexo-adm-vexo-atende",
+        instanceName: "vexo-adm-zap-vendas",
       })
     );
     expect(evoSendSpy).not.toHaveBeenCalledWith(
