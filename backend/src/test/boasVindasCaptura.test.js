@@ -279,11 +279,11 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
       jornadas[produto].analyticsMeta.sequence
         .filter((p) => p.enabled)
         .map((p) => (p.type === "link" ? p.linkUrl : p.type === "audio" ? `audio:${p.audio.arquivo}` : p.type));
-    const tz = "audio:solo-marketing/conversa/audios/boas-vindas-turno-zero.opus";
+    const tz = "audio:solo-marketing/conversa/audios/2026-12-03_turno-zero_boas-vindas_37s.ogg";
     expect(saem("turno-zero-kit")).toEqual(["text", tz, "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
     expect(saem("turno-zero")).toEqual(["text", tz, "https://demo.vexoia.com/turno-zero"]);
-    expect(saem("agenda-cheia")).toEqual(["text", "audio:solo-marketing/conversa/audios/boas-vindas-agenda-cheia.opus", "https://demo.vexoia.com/agenda-cheia"]);
-    expect(saem("painel")).toEqual(["text", "audio:solo-marketing/conversa/audios/boas-vindas-painel.opus", "https://demo.vexoia.com/painel"]);
+    expect(saem("agenda-cheia")).toEqual(["text", "audio:solo-marketing/conversa/audios/2026-12-03_agenda-cheia_boas-vindas_33s.ogg", "https://demo.vexoia.com/agenda-cheia"]);
+    expect(saem("painel")).toEqual(["text", "audio:solo-marketing/conversa/audios/2026-12-03_painel_boas-vindas_25s.ogg", "https://demo.vexoia.com/painel"]);
     const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[2];
     expect(kit).toMatchObject({ text: "Seu Kit Madrugada, com as 10 respostas prontas:", triggerMode: "with_previous" });
     for (const produto of Object.keys(BOAS_VINDAS_CAMPANHAS)) {

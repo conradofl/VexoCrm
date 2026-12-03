@@ -18,11 +18,11 @@
           "type": "audio",
           "order": 2,
           "audio": {
-            "name": "boas-vindas-turno-zero.opus",
+            "name": "2026-12-03_turno-zero_boas-vindas_37s.ogg",
             "type": "audio/ogg",
             "size": 92658,
             "dataUrl": null,
-            "arquivo": "solo-marketing/conversa/audios/boas-vindas-turno-zero.opus"
+            "arquivo": "solo-marketing/conversa/audios/2026-12-03_turno-zero_boas-vindas_37s.ogg"
           },
           "enabled": true,
           "triggerMode": "immediate",
@@ -81,11 +81,11 @@
           "type": "audio",
           "order": 2,
           "audio": {
-            "name": "boas-vindas-turno-zero.opus",
+            "name": "2026-12-03_turno-zero_boas-vindas_37s.ogg",
             "type": "audio/ogg",
             "size": 92658,
             "dataUrl": null,
-            "arquivo": "solo-marketing/conversa/audios/boas-vindas-turno-zero.opus"
+            "arquivo": "solo-marketing/conversa/audios/2026-12-03_turno-zero_boas-vindas_37s.ogg"
           },
           "enabled": true,
           "triggerMode": "immediate",
@@ -134,11 +134,11 @@
           "type": "audio",
           "order": 2,
           "audio": {
-            "name": "boas-vindas-agenda-cheia.opus",
+            "name": "2026-12-03_agenda-cheia_boas-vindas_33s.ogg",
             "type": "audio/ogg",
             "size": 84513,
             "dataUrl": null,
-            "arquivo": "solo-marketing/conversa/audios/boas-vindas-agenda-cheia.opus"
+            "arquivo": "solo-marketing/conversa/audios/2026-12-03_agenda-cheia_boas-vindas_33s.ogg"
           },
           "enabled": true,
           "triggerMode": "immediate",
@@ -187,11 +187,11 @@
           "type": "audio",
           "order": 2,
           "audio": {
-            "name": "boas-vindas-painel.opus",
+            "name": "2026-12-03_painel_boas-vindas_25s.ogg",
             "type": "audio/ogg",
             "size": 62402,
             "dataUrl": null,
-            "arquivo": "solo-marketing/conversa/audios/boas-vindas-painel.opus"
+            "arquivo": "solo-marketing/conversa/audios/2026-12-03_painel_boas-vindas_25s.ogg"
           },
           "enabled": true,
           "triggerMode": "immediate",
