@@ -8,7 +8,7 @@
           "id": "etapa-1-texto",
           "type": "text",
           "order": 1,
-          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Recebi seu cadastro no anúncio do Turno Zero. Te gravei um áudio rápido explicando o que vem agora.",
+          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Recebi seu cadastro no anúncio do Turno Zero. Já te mando a página com tudo explicado.",
           "enabled": true,
           "triggerMode": "immediate",
           "delayAfterSeconds": 0
@@ -56,7 +56,7 @@
           "id": "etapa-1-texto",
           "type": "text",
           "order": 1,
-          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Recebi seu cadastro no anúncio do Turno Zero. Te gravei um áudio rápido explicando o que vem agora.",
+          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Recebi seu cadastro no anúncio do Turno Zero. Já te mando a página com tudo explicado.",
           "enabled": true,
           "triggerMode": "immediate",
           "delayAfterSeconds": 120
@@ -94,7 +94,7 @@
           "id": "etapa-1-texto",
           "type": "text",
           "order": 1,
-          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo, aqui de Uberlândia. Vi que você se interessou pelo Agenda Cheia. Te mandei um áudio rápido.",
+          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo, aqui de Uberlândia. Vi que você se interessou pelo Agenda Cheia. Já te mando os detalhes, com o teste de 7 dias.",
           "enabled": true,
           "triggerMode": "immediate",
           "delayAfterSeconds": 120
@@ -132,7 +132,7 @@
           "id": "etapa-1-texto",
           "type": "text",
           "order": 1,
-          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Você viu o painel da nossa equipe de IA trabalhando ao vivo. Te gravei um áudio contando o que tem por trás dele.",
+          "text": "Oi, {{primeiro_nome}}! Aqui é o Conrado, da Vexo. Você viu o painel da nossa equipe de IA trabalhando ao vivo. Já te mando o link pra voltar quando quiser.",
           "enabled": true,
           "triggerMode": "immediate",
           "delayAfterSeconds": 120
