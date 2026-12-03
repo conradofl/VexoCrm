@@ -153,3 +153,14 @@ describe("sem resposta em N dias (R4)", () => {
     expect(branchProblem(seq, semPrazo)).toBeNull();
   });
 });
+
+describe("passo de áudio na Jornada", () => {
+  it("sem arquivo, o ponto pede o áudio; com arquivo, mostra o nome", async () => {
+    const { stepProblem, stepSummary } = await import("@/lib/journey");
+    const vazio = passo("au", { type: "audio", audio: null } as Partial<S>);
+    expect(stepProblem(vazio)).toBe("Falta escolher o áudio");
+    const cheio = passo("au", { type: "audio", audio: { name: "recado.opus", type: "audio/ogg", size: 10, dataUrl: "data:audio/ogg;base64,AA" } } as Partial<S>);
+    expect(stepProblem(cheio)).toBeNull();
+    expect(stepSummary(cheio)).toBe("Áudio: recado.opus");
+  });
+});

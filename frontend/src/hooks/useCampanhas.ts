@@ -140,12 +140,14 @@ export interface CampaignImageAsset {
 
 export interface CampaignSequenceStep {
   id: string;
-  type: "text" | "image" | "link";
+  type: "text" | "image" | "link" | "audio";
   order: number;
   text: string;
   linkUrl?: string;
   textVariants?: string[];
   image: CampaignImageAsset | null;
+  /** Passo de áudio: o arquivo vai como dataUrl (até 5 MB) e sai como mensagem de voz. */
+  audio?: CampaignImageAsset | null;
   enabled: boolean;
   delayAfterSeconds: number;
   /**

@@ -11,6 +11,7 @@ import {
   ImagePlus,
   Link2,
   MessageSquareText,
+  Mic,
   PauseCircle,
   Plus,
   Timer,
@@ -50,7 +51,7 @@ export interface JourneyBuilderProps {
   scheduledLabel: string | null;
   isRecurring: boolean;
   editingName: string | null;
-  onAddStep: (type: "text" | "image" | "link") => void;
+  onAddStep: (type: "text" | "image" | "link" | "audio") => void;
   renderPanel: (node: JourneyNode) => ReactNode;
   /** Pede para abrir um ponto (ex.: quem chega pelo "Mandar de novo" cai direto em Começar). Muda o seq para repetir. */
   focus?: { node: JourneyNode; seq: number } | null;
@@ -71,8 +72,8 @@ function minutos(segundos: number) {
 
 const plural = (n: number, um: string, varios: string) => `${n.toLocaleString("pt-BR")} ${n === 1 ? um : varios}`;
 
-const TYPE_LABEL = { text: "Texto", image: "Imagem", link: "Link" } as const;
-const TYPE_ICON = { text: MessageSquareText, image: ImagePlus, link: Link2 } as const;
+const TYPE_LABEL = { text: "Texto", image: "Imagem", link: "Link", audio: "Áudio" } as const;
+const TYPE_ICON = { text: MessageSquareText, image: ImagePlus, link: Link2, audio: Mic } as const;
 
 interface NodeCardProps {
   selected: boolean;
@@ -527,7 +528,7 @@ export function JourneyBuilder(props: JourneyBuilderProps) {
       <div className="flex flex-col items-center">
         <span className="h-4 w-0.5 bg-primary/35" />
         <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Adicionar mensagem">
-          {(["text", "image", "link"] as const).map((type) => {
+          {(["text", "image", "link", "audio"] as const).map((type) => {
             const Icon = TYPE_ICON[type];
             return (
               <button

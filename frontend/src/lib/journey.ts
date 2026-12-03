@@ -20,6 +20,7 @@ export type JourneyNode =
 export function stepSummary(step: SequenceStep) {
   if (step.type === "image") return step.text?.trim() || (step.image ? "Imagem sem legenda" : "");
   if (step.type === "link") return step.linkUrl?.trim() || "";
+  if (step.type === "audio") return step.audio ? `Áudio: ${step.audio.name}` : "";
   return step.text?.trim() || "";
 }
 
@@ -29,6 +30,7 @@ export function stepProblem(step: SequenceStep): string | null {
   if (step.type === "text" && !step.text?.trim()) return "Mensagem vazia";
   if (step.type === "image" && !step.image) return "Falta escolher a imagem";
   if (step.type === "link" && !step.linkUrl?.trim()) return "Falta o endereço do link";
+  if (step.type === "audio" && !step.audio) return "Falta escolher o áudio";
   return null;
 }
 

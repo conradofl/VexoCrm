@@ -1253,7 +1253,7 @@ export default function LeadImports({
     });
   }
 
-  function addCampaignStep(type: "text" | "image" | "link") {
+  function addCampaignStep(type: "text" | "image" | "link" | "audio") {
     setCampaignSequence((current) => [
       ...current,
       createCampaignStep(type, current.length + 1),

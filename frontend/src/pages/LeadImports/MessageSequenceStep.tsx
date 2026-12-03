@@ -1,5 +1,5 @@
-import { useRef, type ChangeEvent, type RefObject } from "react";
-import { ArrowDown, ArrowUp, ImagePlus, Info, Link2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { useRef, useState, type ChangeEvent, type RefObject } from "react";
+import { ArrowDown, ArrowUp, ImagePlus, Info, Link2, Mic, Plus, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -51,7 +51,8 @@ const ESTILO_POR_COR = {
   },
 } as const;
 
-export function getStepChromaticStyle(order: number, type: "text" | "image" | "link") {
+export function getStepChromaticStyle(order: number, type: "text" | "image" | "link" | "audio") {
+  if (type === "audio") return { ...ESTILO_POR_COR.purple, badgeText: `🎙️ PASSO ${order} · ÁUDIO` };
   if (type === "link") return { ...ESTILO_POR_COR.cyan, badgeText: `🔗 PASSO ${order} · LINK / PÁGINA` };
   if (type === "image") return { ...ESTILO_POR_COR.amber, badgeText: `🖼️ PASSO ${order} · MÍDIA / IMAGEM` };
   const cor = order === 1 ? "blue" : order === 2 ? "emerald" : order % 2 === 0 ? "purple" : "rose";
@@ -68,7 +69,7 @@ interface MessageSequenceStepProps {
   updateCampaignStep: (stepId: string, patch: Partial<SequenceStep>) => void;
   moveCampaignStep: (stepId: string, direction: -1 | 1) => void;
   removeCampaignStep: (stepId: string) => void;
-  addCampaignStep: (type: "text" | "image" | "link") => void;
+  addCampaignStep: (type: "text" | "image" | "link" | "audio") => void;
   onSelectImageStep: (stepId: string) => void;
   isGeneratingVariants: boolean;
   onGenerateVariants: (stepId: string, baseText: string) => void;
@@ -131,6 +132,7 @@ export function MessageSequenceStep({
   // o fim: o selectionStart dele existe, mas nao foi o usuario quem escolheu. So texto
   // entra, entao {{nome}} e a contagem de caracteres do proprio campo seguem valendo.
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const [erroAudio, setErroAudio] = useState<Record<string, string>>({});
   const camposFocados = useRef(new Set<string>());
 
   function selecaoDoCampo(stepId: string, base: string) {
@@ -292,7 +294,7 @@ export function MessageSequenceStep({
                     </div>
                   </div>
                 </div>
-              ) : (
+              ) : step.type === "audio" ? null : (
                 /* Message editor */
                 <div className="space-y-2">
                   <Textarea
@@ -312,6 +314,57 @@ export function MessageSequenceStep({
                       <button key={variavel} type="button" onClick={() => inserirVariavel(step.id, step.text, variavel)} className="rounded-full bg-slate-100 hover:bg-slate-200 px-2 py-0.5 dark:bg-slate-800 dark:hover:bg-slate-700">{variavel}</button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* Audio selector (passo de áudio: sai como mensagem de voz) */}
+              {step.type === "audio" && (
+                <div className="space-y-2">
+                  {step.audio ? (
+                    <div className="space-y-2 rounded-lg border border-slate-200/80 bg-slate-50 p-2 dark:border-white/5 dark:bg-slate-900/40">
+                      <div className="flex items-center gap-3">
+                        <Mic className="h-5 w-5 shrink-0 text-purple-600" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">{step.audio.name}</p>
+                          <p className="text-[10px] text-slate-500">{Math.round(step.audio.size / 1024)} KB · sai como mensagem de voz</p>
+                        </div>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => updateCampaignStep(step.id, { audio: null })} className="h-8 text-xs text-rose-500">Remover</Button>
+                      </div>
+                      <audio controls src={step.audio.dataUrl} className="w-full" aria-label={`Ouvir ${step.audio.name}`} />
+                    </div>
+                  ) : (
+                    <label className="flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-input bg-background text-sm font-medium hover:bg-accent">
+                      <Mic className="h-4 w-4" />
+                      Carregar áudio do computador
+                      <input
+                        type="file"
+                        accept="audio/*,.opus,.ogg,.mp3,.m4a,.wav"
+                        className="sr-only"
+                        aria-label="Escolher arquivo de áudio"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          if (file.size > 5 * 1024 * 1024) {
+                            setErroAudio((m) => ({ ...m, [step.id]: "O áudio passa de 5 MB. Use um arquivo menor." }));
+                            return;
+                          }
+                          const leitor = new FileReader();
+                          leitor.onload = () => {
+                            let dataUrl = String(leitor.result || "");
+                            // .opus do WhatsApp chega sem tipo no navegador: marca como áudio ogg (o motor só aceita áudio).
+                            if (dataUrl.startsWith("data:application/octet-stream") || dataUrl.startsWith("data:;")) {
+                              dataUrl = dataUrl.replace(/^data:[^;]*;/, "data:audio/ogg;");
+                            }
+                            setErroAudio((m) => ({ ...m, [step.id]: "" }));
+                            updateCampaignStep(step.id, { audio: { name: file.name, type: file.type || "audio/ogg", size: file.size, dataUrl } });
+                          };
+                          leitor.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                  )}
+                  {erroAudio[step.id] && <p className="text-[11px] font-medium text-rose-600">{erroAudio[step.id]}</p>}
                 </div>
               )}
 

@@ -128,6 +128,7 @@ for (const vp of [
       await expect(sim).toContainText("Que bom");
       await expect(sim).toContainText("exemplo.com/agenda");
       await expect(sim).toContainText("Passa para Comercial 3");
+      await expect(sim).toContainText("Áudio: recado-da-doutora.opus");
       await expect(page.getByTestId("journey-branch-o2")).toContainText('Marca "sem interesse"');
       await expect(page.getByTestId("journey-branch-o3")).toContainText("Encerra para esta pessoa");
       await expect(page.getByTestId("journey-node-outra")).toBeVisible();
@@ -153,6 +154,21 @@ for (const vp of [
       await painel.getByLabel("Caminho da opção 2").selectOption("end:handoff");
       await fecharGaveta(page);
       await expect(page.getByTestId("journey-branch-o2")).toContainText("Passa para Comercial 3");
+      await semRolagemLateral(page);
+    });
+  });
+
+  test.describe(`Passo de áudio — ${vp.nome}`, () => {
+    test.use({ viewport: { width: vp.width, height: vp.height } });
+    test("o passo de áudio abre com o player para ouvir e o botão + Áudio cria um novo pedindo o arquivo", async ({ page }) => {
+      await page.goto(RAMOS);
+      await page.getByText("Áudio: recado-da-doutora.opus").click();
+      const painel = page.getByTestId("journey-panel");
+      await expect(painel.getByLabel("Ouvir recado-da-doutora.opus")).toBeVisible();
+      await expect(painel.getByText("sai como mensagem de voz")).toBeVisible();
+      await fecharGaveta(page);
+      await page.getByRole("group", { name: "Adicionar mensagem" }).getByRole("button", { name: /Áudio/ }).click();
+      await expect(page.getByTestId("journey-panel").getByText("Carregar áudio do computador")).toBeVisible();
       await semRolagemLateral(page);
     });
   });

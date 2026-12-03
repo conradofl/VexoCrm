@@ -200,6 +200,24 @@ function normalizeImageAsset(asset) {
   };
 }
 
+// Passo de áudio (03/12/2026): o arquivo vai como dataUrl dentro do analytics_meta, como a imagem (sem upload).
+// Até 5 MB de arquivo (o dataUrl em base64 fica ~1,37x maior). Sai como áudio de voz (sendWhatsAppAudio).
+export const AUDIO_MAX_BYTES = 5 * 1024 * 1024;
+const AUDIO_MAX_DATAURL_CHARS = Math.ceil(AUDIO_MAX_BYTES * 1.37) + 200;
+
+function normalizeAudioAsset(asset) {
+  if (!asset || typeof asset !== "object") return null;
+  const dataUrl = normalizeString(asset.dataUrl);
+  if (!/^data:(audio|video\/ogg|application\/ogg)/i.test(dataUrl)) return null;
+  if (dataUrl.length > AUDIO_MAX_DATAURL_CHARS) return null;
+  return {
+    name: normalizeString(asset.name) || `audio-${randomUUID().slice(0, 8)}.ogg`,
+    type: normalizeString(asset.type) || dataUrl.slice(5, dataUrl.indexOf(";")) || "audio/ogg",
+    size: clampPositiveSize(asset.size),
+    dataUrl,
+  };
+}
+
 function getLegacySequence(rawMeta = {}) {
   const sequence = [];
   const message = normalizeString(rawMeta.message);
@@ -235,7 +253,7 @@ function getLegacySequence(rawMeta = {}) {
 
 function normalizeSequenceStep(step, index) {
   const rawType = normalizeString(step?.type).toLowerCase();
-  const type = rawType === "image" ? "image" : rawType === "link" ? "link" : "text";
+  const type = rawType === "image" ? "image" : rawType === "link" ? "link" : rawType === "audio" ? "audio" : "text";
   const rawTrigger = normalizeString(step?.triggerMode).toLowerCase();
   const triggerMode =
     rawTrigger === "after_reply"
@@ -268,6 +286,8 @@ function normalizeSequenceStep(step, index) {
     // Ramos por resposta (Jornada, 03/12/2026). Entram so quando configurados: passo sem ramo continua com
     // exatamente os mesmos campos de antes (stepNormalizationInvariants).
     ...normalizeStepBranching(step),
+    // Só o passo de áudio leva o campo: os outros continuam com exatamente os mesmos campos.
+    ...(type === "audio" ? { audio: normalizeAudioAsset(step?.audio) } : {}),
   };
 }
 
@@ -647,6 +667,14 @@ export function validateCampaignAnalyticsMeta(rawMeta = {}) {
       };
     }
 
+    if (step.type === "audio" && !step.audio) {
+      return {
+        valid: false,
+        analyticsMeta,
+        message: `O passo ${step.order} precisa de um audio valido (ate 5 MB) para envio.`,
+      };
+    }
+
     if (step.type === "link" && !step.linkUrl) {
       return {
         valid: false,
@@ -733,6 +761,9 @@ function resolveStepWebhookUrl(webhookUrl, payload) {
   if (typeof webhookUrl === "string") {
     if (payload?.type === "image") {
       return webhookUrl.replace("/message/sendText/", "/message/sendMedia/");
+    }
+    if (payload?.type === "audio") {
+      return webhookUrl.replace("/message/sendText/", "/message/sendWhatsAppAudio/");
     }
     // sendButtons REMOVIDO. Botao interativo foi descontinuado pelo WhatsApp para
     // conexoes nao-oficiais (Baileys): a API aceita e envia, e o celular recebe uma
@@ -858,6 +889,26 @@ export function buildTextPayload(phone, step, context = {}) {
     // `buttons` NAO vai mais no payload: sem o sendButtons, a Evolution enviaria
     // por sendText e o campo seria ignorado — mandar sugeriria um recurso que nao
     // existe nesta conexao. Os links ja estao no corpo (textWithButtons).
+    campaign: context.campaign || null,
+    client: context.client || null,
+  };
+}
+
+/** Passo de áudio: sai como mensagem de voz (Evolution sendWhatsAppAudio, encoding true = vira nota de voz). */
+export function buildAudioPayload(phone, step, context = {}) {
+  const parsed = parseDataUrl(step.audio?.dataUrl || "");
+  const base64 = parsed?.base64 || null;
+  return {
+    source: "vexocrm",
+    provider: "evolution",
+    type: "audio",
+    stepType: "audio",
+    stepId: step.id,
+    number: phone,
+    audio: base64,
+    encoding: true,
+    fileName: step.audio?.name || "audio.ogg",
+    mimetype: parsed?.mimeType || step.audio?.type || "audio/ogg",
     campaign: context.campaign || null,
     client: context.client || null,
   };
@@ -1001,9 +1052,9 @@ async function postEvolutionPayloadOnce(webhookUrl, webhookToken, payload) {
       type: payload?.type || null,
       stepId: payload?.stepId || null,
       phone: maskOutboundPhone(payload?.number),
-      endpointMode: payload?.type === "image" ? "media" : "text",
+      endpointMode: payload?.type === "image" ? "media" : payload?.type === "audio" ? "audio" : "text",
       ...endpointInfo,
-      hasMedia: Boolean(payload?.base64 || payload?.mediaBase64 || payload?.dataUrl),
+      hasMedia: Boolean(payload?.base64 || payload?.mediaBase64 || payload?.dataUrl || payload?.audio),
       hasCaption: Boolean(payload?.caption),
     });
     const response = await fetch(stepWebhookUrl, {
@@ -1554,7 +1605,9 @@ async function dispatchCampaignSequenceSemRegistro({
       const payload =
         step.type === "image"
           ? buildImagePayload(phone, stepForPayload, extendedContext)
-          : buildTextPayload(phone, stepForPayload, extendedContext);
+          : step.type === "audio"
+            ? buildAudioPayload(phone, stepForPayload, extendedContext)
+            : buildTextPayload(phone, stepForPayload, extendedContext);
 
       if (!marcaDeEnvioGravada && typeof onLeadSendStarting === "function") {
         let marcou = false;
@@ -1674,32 +1727,45 @@ async function dispatchCampaignSequenceSemRegistro({
           break;
         }
 
-        leadFailed = true;
-        failedPhones.add(phone);
-        if (error?.code !== "OUTBOUND_GUARD_BLOCKED" && error?.name !== "AbortError") {
-          resultadoDaEvolution = tipoFalha === "inexistente" ? "inexistente" : "falha";
-        }
-        // Recusa certa da Evolution ("não existe"): entra na lista e nunca mais é tentado.
-        if (tipoFalha === "inexistente") await registrarInexistente(optOutPool, phone);
-        const failureReason =
-          tipoFalha === "inexistente"
-            ? TEXTO_INEXISTENTE_NO_ENVIO
-            : error?.name === "AbortError"
-            ? "Timeout ao chamar a integracao Evolution."
-            : error instanceof Error
-              ? error.message
-              : "Falha ao chamar a integracao Evolution.";
-        if (!leadFailReason) leadFailReason = failureReason;
-        summary.failures.push({
-          phone,
-          stepId: step.id,
-          stepType: step.type,
-          reason: failureReason,
-        });
+        // Passo de áudio que falha (formato recusado, arquivo que a Evolution não aceita): NÃO derruba o lead nem conta no
+        // freio antibloqueio. Fica registrado e o lead segue para o próximo passo (ex.: o link da página nas boas-vindas).
+        // Chip desconectado ou restrito já pararam acima; número inexistente continua parando abaixo.
+        if (step.type === "audio" && tipoFalha !== "inexistente") {
+          const motivoAudio = error instanceof Error ? error.message : "Falha ao enviar o áudio.";
+          summary.warnings.push({ phone, stepId: step.id, stepType: "audio", reason: `Áudio não saiu; o lead seguiu para o próximo passo. ${motivoAudio}`.slice(0, 300) });
+          console.warn("[campaign-outbound] passo de áudio falhou; seguindo para o próximo passo", {
+            phone: maskOutboundPhone(phone),
+            stepId: step.id,
+            error: String(motivoAudio).slice(0, 200),
+          });
+        } else {
+          leadFailed = true;
+          failedPhones.add(phone);
+          if (error?.code !== "OUTBOUND_GUARD_BLOCKED" && error?.name !== "AbortError") {
+            resultadoDaEvolution = tipoFalha === "inexistente" ? "inexistente" : "falha";
+          }
+          // Recusa certa da Evolution ("não existe"): entra na lista e nunca mais é tentado.
+          if (tipoFalha === "inexistente") await registrarInexistente(optOutPool, phone);
+          const failureReason =
+            tipoFalha === "inexistente"
+              ? TEXTO_INEXISTENTE_NO_ENVIO
+              : error?.name === "AbortError"
+              ? "Timeout ao chamar a integracao Evolution."
+              : error instanceof Error
+                ? error.message
+                : "Falha ao chamar a integracao Evolution.";
+          if (!leadFailReason) leadFailReason = failureReason;
+          summary.failures.push({
+            phone,
+            stepId: step.id,
+            stepType: step.type,
+            reason: failureReason,
+          });
 
-        // Número inexistente não recebe os passos seguintes.
-        if (tipoFalha === "inexistente" || normalizedMeta.dispatchOptions.stopOnStepFailure) {
-          break;
+          // Número inexistente não recebe os passos seguintes.
+          if (tipoFalha === "inexistente" || normalizedMeta.dispatchOptions.stopOnStepFailure) {
+            break;
+          }
         }
       }
 

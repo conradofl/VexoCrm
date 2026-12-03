@@ -42,6 +42,7 @@ function passosComRamos(): Passo[] {
     abertura,
     { ...createCampaignStep("text", 2), id: "s2", triggerMode: "after_reply", text: "Que bom, {{primeiro_nome}}! Para conferir, só preciso do seu órgão e do ano em que entrou.", then: "handoff" },
     { ...createCampaignStep("link", 3), id: "s3", triggerMode: "with_previous", linkUrl: "https://exemplo.com/agenda", text: "Agenda da Dra. Exemplo" },
+    { ...createCampaignStep("audio", 4), id: "s3a", triggerMode: "with_previous", audio: { name: "recado-da-doutora.opus", type: "audio/ogg", size: 48213, dataUrl: "data:audio/ogg;base64,T2dnUwACAAAAAAAAAAA=" } },
     { ...createCampaignStep("text", 4), id: "s4", triggerMode: "after_reply", text: "Sem problema! Te procuro na semana que vem.", then: "close" },
     { ...createCampaignStep("text", 5), id: "s5", triggerMode: "after_reply", text: "{{primeiro_nome}}, conseguiu ver minha mensagem sobre o terço de férias?", then: "close" },
   ];

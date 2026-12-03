@@ -1187,9 +1187,9 @@ export function createCampaignDispatchEngine(deps) {
           const chipName = canonicalName || rawChip;
           const mediaUrl = step.mediaUrl || step.media_url || step.image?.url || step.image?.dataUrl || null;
           const isImageStep = step.type === "image" || Boolean(mediaUrl);
-          const contentType = isImageStep ? "image" : (step.contentType || step.content_type || "text");
+          const contentType = step.type === "audio" ? "audio" : isImageStep ? "image" : (step.contentType || step.content_type || "text");
           const stepCaption = step.caption || step.image?.caption || "";
-          const messageText = sentText || step.message || step.text || stepCaption || (isImageStep ? (step.image?.name ? `[Imagem: ${step.image.name}]` : "[Imagem da Campanha]") : "");
+          const messageText = sentText || step.message || step.text || stepCaption || (step.type === "audio" ? `[Áudio: ${step.audio?.name || "áudio da campanha"}]` : isImageStep ? (step.image?.name ? `[Imagem: ${step.image.name}]` : "[Imagem da Campanha]") : "");
 
           await appendLeadMessage({
             clientId,
