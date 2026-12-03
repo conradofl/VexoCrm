@@ -166,6 +166,13 @@ vi.mock("../services/database.js", () => {
         if (sql.includes("FROM public.campaign_dispatch_runs")) {
           return { rows: [{ evolution_instance_id: "chip-a-batedor-uuid" }] };
         }
+        // Gravação atômica do andamento (campaign/progressSql.js): registra o patch da campanha como o update antigo.
+        if (sql.includes("UPDATE public.lead_import_items SET normalized_data")) {
+          const [, itemId, campaignId, patchJson] = params;
+          const normalized_data = { campaign_progress: { [campaignId]: JSON.parse(patchJson) } };
+          mockUpdatedProgressPatches.push({ normalized_data });
+          return { rows: [{ id: itemId, normalized_data, status_conversa: null, ultima_interacao_bot: null, ultima_interacao_usuario: null }] };
+        }
         return { rows: [] };
       }),
     },

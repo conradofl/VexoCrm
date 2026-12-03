@@ -18,6 +18,8 @@
 
 import { advanceSdrRotationCursor } from "./sdrRotationState.js";
 import { phoneDigits } from "./canonicalPhone.js";
+import { pgDatabasePool } from "./database.js";
+import { mesclarDadosDoLead } from "../campaign/progressSql.js";
 
 export const SDR_MOTIVOS = {
   OK: "ok",
@@ -81,6 +83,11 @@ async function getLeadRotationOwner({ supabase, clientId, leadId }) {
 
 /** Grava o dono no lead — a partir daqui, os avisos SEGUINTES vao so pra ele. */
 async function setLeadRotationOwner({ supabase, clientId, leadId, dados, owner }) {
+  // Postgres direto: só a chave do dono (sem regravar o dados lido antes e apagar andamento de campanha).
+  if (pgDatabasePool) {
+    await mesclarDadosDoLead(pgDatabasePool, { clientId, leadId, patch: { sdr_rotation_owner: owner } });
+    return;
+  }
   await supabase
     .from("leads")
     .update({ dados: { ...dados, sdr_rotation_owner: owner } })

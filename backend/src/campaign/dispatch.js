@@ -62,6 +62,7 @@ import { buildQuotaGateForWebhook } from "../services/campaignQuotaGate.js";
 import { getLeadClientN8nSettings } from "../services/n8nSettings.js";
 import { evaluateReplySendGate } from "./sendGate.js";
 import { phoneSpellingsOf } from "../services/canonicalPhone.js";
+import { splitProgressPatch, sqlPatchCampaignProgress } from "./progressSql.js";
 import { compararAndamentoComTabela } from "./leadStateShadow.js";
 import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
 import { afterSegment, decideBranchReply, segmentEndIndex, sequenceHasBranches } from "./replyBranch.js";
@@ -1259,6 +1260,26 @@ export function mergeCampaignProgress(rawNormalizedData = {}, campaignId, progre
   };
 }
 
+// Andamento gravado por chave, atômico (campaign/progressSql.js): duas campanhas no mesmo lead não se apagam mais.
+async function patchImportItemProgressSql({ clientId, leadImportItemId, campaignId, progressPatch, statusConversa, ultimaInteracaoBot, ultimaInteracaoUsuario }) {
+  const { patch, remover } = splitProgressPatch(progressPatch);
+  const params = [clientId, leadImportItemId, campaignId, JSON.stringify(patch), remover];
+  const sets = [`normalized_data = ${sqlPatchCampaignProgress("normalized_data", "$3", "$4", "$5")}`];
+  for (const [coluna, valor] of [["status_conversa", statusConversa], ["ultima_interacao_bot", ultimaInteracaoBot], ["ultima_interacao_usuario", ultimaInteracaoUsuario]]) {
+    if (valor !== undefined) {
+      params.push(valor);
+      sets.push(`${coluna} = $${params.length}`);
+    }
+  }
+  const { rows } = await pgDatabasePool.query(
+    `UPDATE public.lead_import_items SET ${sets.join(", ")}
+      WHERE client_id = $1 AND id::text = $2::text
+      RETURNING id, normalized_data, status_conversa, ultima_interacao_bot, ultima_interacao_usuario`,
+    params
+  );
+  return rows[0] || null;
+}
+
 export async function updateLeadImportItemCampaignProgress({
   clientId,
   leadImportItemId,
@@ -1269,6 +1290,19 @@ export async function updateLeadImportItemCampaignProgress({
   ultimaInteracaoUsuario = undefined,
 }) {
   if (!supabase || !clientId || !leadImportItemId || !campaignId) return null;
+
+  // Postgres direto (produção): gravação atômica por chave. Erro de schema (coluna de conversa ausente em deploy
+  // antigo): cai no caminho antigo, que trata isso.
+  if (pgDatabasePool) {
+    try {
+      const linha = await patchImportItemProgressSql({ clientId, leadImportItemId, campaignId, progressPatch, statusConversa, ultimaInteracaoBot, ultimaInteracaoUsuario });
+      if (linha) return linha;
+      // Nenhum item com esse id: destinatário da base CRM (o id é de public.leads).
+      return updateCrmLeadCampaignProgress({ clientId, leadId: leadImportItemId, campaignId, progressPatch });
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+  }
 
   const { data: item, error: fetchError } = await supabase
     .from("lead_import_items")
@@ -1331,6 +1365,25 @@ export async function updateLeadImportItemCampaignProgress({
 // Progresso de campanha de um lead da base CRM, em public.leads.dados.campaign_progress (mesmo formato do
 // normalized_data.campaign_progress da planilha). Devolve a linha no formato de item de planilha, ou null se o lead não existe.
 async function updateCrmLeadCampaignProgress({ clientId, leadId, campaignId, progressPatch }) {
+  // Postgres direto: mesma gravação atômica por chave em leads.dados (ver sqlPatchCampaignProgress).
+  if (pgDatabasePool) {
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID.test(String(leadId || ""))) return null; // id que não é uuid: não é lead do CRM
+    try {
+      const { patch, remover } = splitProgressPatch(progressPatch);
+      const { rows } = await pgDatabasePool.query(
+        `UPDATE public.leads SET dados = ${sqlPatchCampaignProgress("dados", "$3", "$4", "$5")}
+          WHERE client_id = $1 AND id = $2::uuid
+          RETURNING id, dados`,
+        [clientId, leadId, campaignId, JSON.stringify(patch), remover]
+      );
+      if (!rows[0]) return null;
+      return { id: rows[0].id, normalized_data: rows[0].dados, status_conversa: null, ultima_interacao_bot: null, ultima_interacao_usuario: null };
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      return null;
+    }
+  }
   const { data: lead, error } = await supabase
     .from("leads")
     .select("id, dados")
