@@ -87,6 +87,7 @@ vi.mock("@/hooks/useCampanhas", async (importOriginal) => {
       mutate: vi.fn(),
       isPending: false,
     }),
+    useJornadaContagem: () => ({ data: undefined, isLoading: false }),
     useCampaignRecipients: (campaignId: string | null, statusFilter?: string) => ({
       data: mockRecipientsData,
       isLoading: false,

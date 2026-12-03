@@ -87,6 +87,8 @@ interface MessageSequenceStepProps {
   onSetOptionRoute?: (stepId: string, btnIndex: number, route: BranchRoute) => void;
   onCreateBranchStep?: (stepId: string, btnIndex: number) => void;
   onApplyYesNo?: (stepId: string) => void;
+  /** "Sem resposta em N dias" (route goTo "__nova__" = criar a mensagem do lembrete). */
+  onSetReplyTimeout?: (stepId: string, timeout: { days: number; route: BranchRoute } | null) => void;
 }
 
 export function MessageSequenceStep({
@@ -113,6 +115,7 @@ export function MessageSequenceStep({
   onSetOptionRoute,
   onCreateBranchStep,
   onApplyYesNo,
+  onSetReplyTimeout,
 }: MessageSequenceStepProps) {
   const ativos = campaignSequence.filter((s) => s.enabled !== false);
   const destinosDeRamo = new Set(ativos.flatMap((s) => (s.reply?.options || []).map((o) => o.goTo).filter(Boolean) as string[]));
@@ -586,6 +589,55 @@ export function MessageSequenceStep({
                       ))}
                     </div>
                   )}
+                  {onSetReplyTimeout && step.reply && (() => {
+                    const t = step.reply.timeout;
+                    const dias = t?.days || 0;
+                    const destino = !t ? "" : t.goTo ? `goto:${t.goTo}` : t.end ? `end:${t.end}` : "";
+                    const depois = campaignSequence.slice(index + 1).filter((s) => s.enabled !== false);
+                    const mudar = (novosDias: number, valor: string) => {
+                      if (!novosDias) return onSetReplyTimeout(step.id, null);
+                      const route: BranchRoute =
+                        valor === "nova" ? { goTo: "__nova__" }
+                        : valor.startsWith("goto:") ? { goTo: valor.slice(5) }
+                        : valor.startsWith("end:") ? { end: valor.slice(4) as "close" | "handoff" }
+                        : { end: "close" };
+                      onSetReplyTimeout(step.id, { days: novosDias, route });
+                    };
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200/60 bg-slate-50 p-2 text-[11px] text-slate-600 dark:border-white/5 dark:bg-slate-900/40 dark:text-slate-300">
+                        <span className="shrink-0">Quem não responder em</span>
+                        <select
+                          aria-label="Prazo sem resposta"
+                          value={String(dias)}
+                          onChange={(e) => mudar(Number(e.target.value), destino || (depois[0] ? "nova" : "end:close"))}
+                          className="h-8 rounded-md border border-slate-200 bg-white px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
+                        >
+                          <option value="0">nunca (sem prazo)</option>
+                          {[1, 2, 3, 4, 5, 6].map((d) => (
+                            <option key={d} value={d}>{d} {d === 1 ? "dia" : "dias"}</option>
+                          ))}
+                        </select>
+                        {dias > 0 && (
+                          <>
+                            <span className="shrink-0">vai para</span>
+                            <select
+                              aria-label="Caminho de quem não responder"
+                              value={destino}
+                              onChange={(e) => mudar(dias, e.target.value)}
+                              className="h-8 min-w-0 flex-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
+                            >
+                              {depois.map((s) => (
+                                <option key={s.id} value={`goto:${s.id}`}>{nomeDoPasso(s.id)}</option>
+                              ))}
+                              <option value="nova">+ Nova mensagem de lembrete</option>
+                              <option value="end:close">Encerra para esta pessoa</option>
+                              <option value="end:handoff">Passa para o fechador</option>
+                            </select>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {onSetOptionRoute && branchProblem(campaignSequence, step) && (
                     <p className="rounded-md bg-amber-500/10 px-2 py-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-200">
                       {branchProblem(campaignSequence, step)}

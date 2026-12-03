@@ -237,6 +237,7 @@ export function findAskingStep(steps, progress = {}) {
  */
 export function decideBranchReply(steps, progress = {}, text = "", ctx = {}) {
   const list = Array.isArray(steps) ? steps : [];
+  if (ctx.trigger === "timeout") return decideTimeout(list, progress);
   const linear = { kind: "linear", index: toIndex(progress?.nextStepIndex) };
   if (!sequenceHasBranches(list)) return linear;
   const asking = findAskingStep(list, progress);
@@ -278,4 +279,32 @@ export function afterSegment(steps, startIndex) {
     return { nextStepIndex: following, waitingStepId: null, end: null };
   }
   return { nextStepIndex: null, waitingStepId: null, end: "finish" };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Fase R4: "sem resposta em N dias". O prazo nasce quando sai um trecho com pergunta que tem reply.timeout; o ciclo
+// campaign/prazoResposta.js dispara este caminho quando o prazo vence sem resposta.
+
+export const TIMEOUT_OPTION = Object.freeze({ id: "sem_resposta", number: 0, label: "Sem resposta" });
+
+/** Prazo (em dias) da pergunta que o lead tem pendente, ou null. */
+export function pendingReplyTimeoutDays(steps, progress = {}) {
+  const asking = findAskingStep(Array.isArray(steps) ? steps : [], progress);
+  const days = asking?.step?.reply?.timeout?.days;
+  return Number.isInteger(days) && days > 0 ? days : null;
+}
+
+/** O prazo venceu: para onde vai. kind "none" = a pergunta não tem prazo (nada a fazer). */
+export function decideTimeout(steps, progress = {}) {
+  const list = Array.isArray(steps) ? steps : [];
+  const asking = findAskingStep(list, progress);
+  const t = asking?.step?.reply?.timeout;
+  if (!asking || !t) return { kind: "none" };
+  if (t.goTo) {
+    const index = list.findIndex((s) => s?.id === t.goTo);
+    if (index < 0) return { kind: "none" };
+    return { kind: "goto", index, option: TIMEOUT_OPTION, asking, how: "timeout" };
+  }
+  if (t.end === "close" || t.end === "handoff") return { kind: "end", end: t.end, option: TIMEOUT_OPTION, asking, how: "timeout" };
+  return { kind: "none" };
 }

@@ -65,7 +65,7 @@ import { phoneSpellingsOf } from "../services/canonicalPhone.js";
 import { splitProgressPatch, sqlPatchCampaignProgress } from "./progressSql.js";
 import { compararAndamentoComTabela } from "./leadStateShadow.js";
 import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
-import { afterSegment, decideBranchReply, segmentEndIndex, sequenceHasBranches } from "./replyBranch.js";
+import { afterSegment, decideBranchReply, pendingReplyTimeoutDays, segmentEndIndex, sequenceHasBranches } from "./replyBranch.js";
 
 const { appendLeadMessage } = createLeadMessaging({
   supabase,
@@ -2169,6 +2169,12 @@ export async function markCampaignLeadWaitingReply({
     ultimaInteracaoBot: dispatchedAt,
     ultimaInteracaoUsuario: storedUserTimestamp,
   });
+
+  // Jornada R4: a pergunta que ficou pendente tem "sem resposta em N dias"? Arma o prazo (ou apaga). Só campanha com
+  // ramos; nunca lança.
+  if (campaign?.id) {
+    await armarPrazoDaResposta({ campaign, phone, nextStepIndex: progressPatch?.nextStepIndex ?? null, sentAt: dispatchedAt });
+  }
 }
 
 export function buildCampaignAutomationHeaders(token) {
@@ -2620,6 +2626,41 @@ async function gravarRamoNoEstado({ campaignId, phone, currentNode = null, branc
 }
 
 /**
+ * Prazo "sem resposta em N dias" do lead nesta campanha (Jornada R4): wait_until em campaign_lead_state, que o ciclo
+ * campaign/prazoResposta.js lê. null apaga (o lead respondeu, a campanha acabou para ele, ou o trecho não tem prazo).
+ * Melhor esforço: nunca lança.
+ */
+export async function gravarPrazoDaResposta({ campaignId, phone, waitUntil = null }) {
+  if (!pgDatabasePool || !campaignId || !phone) return;
+  try {
+    await pgDatabasePool.query(
+      `UPDATE public.campaign_lead_state SET wait_until = $3::timestamptz
+        WHERE campaign_id = $1::uuid AND phone_canon = public.vexo_phone_canon($2)`,
+      [String(campaignId), String(phone), waitUntil]
+    );
+  } catch (err) {
+    logCampaignReplyFlow("warn", "reply_timeout_write_failed", { campaignId, erro: err?.message || String(err) });
+  }
+}
+
+/** Depois de um envio: arma o prazo da pergunta que ficou pendente (ou apaga, se ela não tem prazo). */
+export async function armarPrazoDaResposta({ campaign, phone, nextStepIndex, sentAt }) {
+  try {
+    const steps = getCampaignStepPlan(campaign?.analytics_meta || campaign?.analyticsMeta || {}).enabledSteps || [];
+    if (!sequenceHasBranches(steps)) return;
+    const days = nextStepIndex === null || nextStepIndex === undefined ? null : pendingReplyTimeoutDays(steps, { nextStepIndex });
+    const base = Date.parse(sentAt || "") || Date.now();
+    await gravarPrazoDaResposta({
+      campaignId: campaign?.id,
+      phone,
+      waitUntil: days ? new Date(base + days * 86_400_000).toISOString() : null,
+    });
+  } catch (err) {
+    logCampaignReplyFlow("warn", "reply_timeout_arm_failed", { campaignId: campaign?.id, erro: err?.message || String(err) });
+  }
+}
+
+/**
  * "Outra coisa" (Jornada R3): o lead respondeu algo que não é nenhuma das opções. Nada sai; a IA de atendimento ou a
  * aba Conversas atende. O andamento guarda desde quando ele está conversando: a partir daí só a mensagem exata com o
  * número da opção volta ao ramo (decisão do Conrado, 03/12). Não mexe em status, updatedAt nem nextStepIndex.
@@ -2637,6 +2678,7 @@ export async function markCampaignLeadConversando({ clientId, campaignId, leadIm
       });
     }
     await gravarRamoNoEstado({ campaignId, phone, currentNode: askingStepId });
+    await gravarPrazoDaResposta({ campaignId, phone, waitUntil: null }); // respondeu: o lembrete não sai mais
     return true;
   } catch (err) {
     logCampaignReplyFlow("warn", "reply_other_mark_failed", { clientId, campaignId, erro: err?.message || String(err) });
@@ -2648,6 +2690,11 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
   if (!supabase || !clientId || !phone || !campaignMatch?.id) {
     return { continued: false, reason: "missing_context" };
   }
+  // Prazo "sem resposta em N dias" vencido (Jornada R4, campaign/prazoResposta.js): o lead NÃO respondeu. Mesmo caminho
+  // de envio (chip do lote, cota, janela, trava de etapa já enviada), mas nada grava que ele respondeu.
+  const isTimeout = replyPayload?.trigger === "timeout";
+  const userInteractionAt = isTimeout ? undefined : repliedAt;
+  const userReplyAt = isTimeout ? campaignMatch?.leadImportItem?.progress?.lastReplyAt ?? null : repliedAt;
 
   // Opt-out: quem pediu para sair não recebe o próximo passo, nem tem o progresso mexido. O envio em si confere de novo
   // (dispatchCampaignSequence); aqui é para sair antes de qualquer escrita. Erro de leitura = não continua (nunca libera).
@@ -2832,7 +2879,8 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
       progress: firstSentAt ? { ...progress, firstSentAt } : progress,
       inbound: readInboundShape(replyPayload),
     });
-    if (!guard.allowed) {
+    // Prazo vencido não é resposta: a regra dos 7 dias (resposta velha) não se aplica (o prazo vai até 6 dias).
+    if (!guard.allowed && !(isTimeout && guard.reason === "reply_too_old")) {
       logCampaignReplyFlow("info", "reply_progression_blocked", {
         clientId,
         campaignId: campaign.id,
@@ -2872,9 +2920,14 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
   // com opções, branchDecision é "linear" e tudo abaixo segue exatamente como antes.
   const branched = sequenceHasBranches(steps);
   const replyText = String(replyPayload?.message ?? replyPayload?.text ?? "");
-  const branchDecision = branched
-    ? decideBranchReply(steps, progress, replyText, { buttonId: replyPayload?.buttonId || null })
+  const branchDecision = branched || isTimeout
+    ? decideBranchReply(steps, progress, replyText, { buttonId: replyPayload?.buttonId || null, trigger: isTimeout ? "timeout" : null })
     : { kind: "linear", index: nextIdxBase };
+  if (branchDecision.kind === "none") {
+    return { continued: false, reason: "timeout_sem_caminho", campaignId: campaign.id, campaignName: campaign.name };
+  }
+  // O lead respondeu: o lembrete "sem resposta em N dias" desta pergunta não sai mais (o próximo envio arma outro).
+  if (!isTimeout) await gravarPrazoDaResposta({ campaignId: campaign.id, phone, waitUntil: null });
   const branchTaken = branchDecision.option ? branchDecision.option.label || branchDecision.option.id : null;
   if (branched) {
     logCampaignReplyFlow("info", "reply_branch_decision", {
@@ -2906,14 +2959,14 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     const closePatch = {
       ...progress,
       status: "finalizado",
-      leadStatus: "sem_interesse",
+      leadStatus: isTimeout ? "sem_resposta" : "sem_interesse",
       nextStepIndex: null,
       waitingStepId: null,
       conversandoDesde: null,
       branchTaken,
-      endReason: "sem_interesse",
+      endReason: isTimeout ? "encerrado" : "sem_interesse",
       updatedAt: repliedAt,
-      lastReplyAt: repliedAt,
+      lastReplyAt: userReplyAt,
       completedAt: repliedAt,
     };
     if (leadImportItem?.id) {
@@ -2923,12 +2976,13 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         campaignId: campaign.id,
         progressPatch: closePatch,
         statusConversa: "finalizado",
-        ultimaInteracaoUsuario: repliedAt,
+        ultimaInteracaoUsuario: userInteractionAt,
       });
     }
     await finalizeAllPhoneRowsForCampaign({ clientId, phone, campaignId: campaign.id, progressPatch: closePatch });
-    await updateLeadConversationState({ clientId, phone, statusConversa: "finalizado", ultimaInteracaoUsuario: repliedAt });
-    await gravarRamoNoEstado({ campaignId: campaign.id, phone, currentNode: branchDecision.asking?.step?.id || null, branchTaken, endReason: "sem_interesse" });
+    await updateLeadConversationState({ clientId, phone, statusConversa: "finalizado", ultimaInteracaoUsuario: userInteractionAt });
+    await gravarRamoNoEstado({ campaignId: campaign.id, phone, currentNode: branchDecision.asking?.step?.id || null, branchTaken, endReason: isTimeout ? "encerrado" : "sem_interesse" });
+    await gravarPrazoDaResposta({ campaignId: campaign.id, phone, waitUntil: null });
     const closeFinalization = await maybeFinalizeCampaignAfterReply({ campaignId: campaign.id, clientId });
     return {
       continued: false,
@@ -2956,17 +3010,17 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           status: "finalizado",
           nextStepIndex: null,
           updatedAt: repliedAt,
-          lastReplyAt: repliedAt,
+          lastReplyAt: userReplyAt,
         },
         statusConversa: "finalizado",
-        ultimaInteracaoUsuario: repliedAt,
+        ultimaInteracaoUsuario: userInteractionAt,
       });
     }
     await updateLeadConversationState({
       clientId,
       phone,
       statusConversa: "finalizado",
-      ultimaInteracaoUsuario: repliedAt,
+      ultimaInteracaoUsuario: userInteractionAt,
     });
     return { continued: false, reason: "campaign_already_complete", finalized: true, campaignId: campaign.id };
   }
@@ -3284,21 +3338,21 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           status: "finalizado",
           nextStepIndex: null,
           updatedAt: repliedAt,
-          lastReplyAt: repliedAt,
+          lastReplyAt: userReplyAt,
           completedAt: repliedAt,
           ...(branched
             ? { waitingStepId: null, conversandoDesde: null, branchTaken, ...(branchHandoffNow ? { endReason: "handoff" } : {}) }
             : {}),
         },
         statusConversa: "finalizado",
-        ultimaInteracaoUsuario: repliedAt,
+        ultimaInteracaoUsuario: userInteractionAt,
       });
     }
     await updateLeadConversationState({
       clientId,
       phone,
       statusConversa: "finalizado",
-      ultimaInteracaoUsuario: repliedAt,
+      ultimaInteracaoUsuario: userInteractionAt,
     });
     const handoff = await executeCampaignChipHandoff({
       clientId,
@@ -3357,7 +3411,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           clientId,
           phone,
           campaignId: campaign.id,
-          progressPatch: { updatedAt: repliedAt, lastReplyAt: repliedAt, completedAt: repliedAt },
+          progressPatch: { updatedAt: repliedAt, lastReplyAt: userReplyAt, completedAt: repliedAt },
         });
         return { continued: false, finalized: true, reason: "step_already_dispatched_for_lead" };
       }
@@ -3422,10 +3476,10 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         leadStatus: "enviando_proximas_etapas",
         nextStepIndex,
         updatedAt: repliedAt,
-        lastReplyAt: repliedAt,
+        lastReplyAt: userReplyAt,
       },
       statusConversa: "em_atendimento",
-      ultimaInteracaoUsuario: repliedAt,
+      ultimaInteracaoUsuario: userInteractionAt,
     });
   }
 
@@ -3546,11 +3600,11 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
             currentStepId: step.id || null,
             nextStepIndex: originalStepIndex < steps.length - 1 ? originalStepIndex + 1 : null,
             updatedAt: sentAt,
-            lastReplyAt: repliedAt,
+            lastReplyAt: userReplyAt,
           },
           statusConversa: "em_atendimento",
           ultimaInteracaoBot: sentAt,
-          ultimaInteracaoUsuario: repliedAt,
+          ultimaInteracaoUsuario: userInteractionAt,
         });
       }
     },
@@ -3574,9 +3628,9 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         clientId,
         leadImportItemId: leadImportItem.id,
         campaignId: campaign.id,
-        progressPatch: { ...progress, updatedAt: repliedAt, lastReplyAt: repliedAt },
+        progressPatch: { ...progress, updatedAt: repliedAt, lastReplyAt: userReplyAt },
         statusConversa: "em_atendimento",
-        ultimaInteracaoUsuario: repliedAt,
+        ultimaInteracaoUsuario: userInteractionAt,
       });
     }
     return {
@@ -3618,11 +3672,11 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
           nextStepIndex: null,
           failedStepIndex,
           updatedAt: new Date().toISOString(),
-          lastReplyAt: repliedAt,
+          lastReplyAt: userReplyAt,
           errorMessage: failureReason,
         },
         statusConversa: "em_atendimento",
-        ultimaInteracaoUsuario: repliedAt,
+        ultimaInteracaoUsuario: userInteractionAt,
       });
     }
 
@@ -3688,7 +3742,7 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
         dispatchedAt: lastDispatchedAt || new Date().toISOString(),
         nextStepIndex: pendingNextStepIndex,
         status: newProgressStatus,
-        userRepliedAt: repliedAt,
+        userRepliedAt: userInteractionAt,
         dispatchId: dispatchId || progress?.dispatchId || null,
       });
     } catch (error) {

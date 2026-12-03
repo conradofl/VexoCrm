@@ -1326,6 +1326,37 @@ export function useCampaignRecipients(
   });
 }
 
+/** Contagem ao vivo por ponto da Jornada (GET /api/campaigns/:id/jornada, R5). Atualiza a cada 30 s. */
+export interface JornadaContagem {
+  campaignId: string;
+  enviadosPorPasso: Record<string, number>;
+  esperando: number;
+  conversando: number;
+  comLembreteMarcado: number;
+  porRamo: Record<string, number>;
+  porFim: Record<string, number>;
+  total: number;
+  atualizadoEm: string;
+}
+
+export function useJornadaContagem(campaignId: string | null) {
+  const { getIdToken } = useAuth();
+  return useQuery<JornadaContagem>({
+    queryKey: ["campaign-jornada", campaignId],
+    enabled: !!campaignId,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const token = await getIdToken();
+      if (!token) throw new Error("Usuário não autenticado.");
+      const res = await fetchCampaignsApi(`/api/campaigns/${campaignId}/jornada`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(await readApiErrorMessage(res, "Erro ao contar a jornada da campanha"));
+      return res.json();
+    },
+  });
+}
+
 export function useRetryFailedDispatchLeads() {
   const { getIdToken } = useAuth();
   const qc = useQueryClient();

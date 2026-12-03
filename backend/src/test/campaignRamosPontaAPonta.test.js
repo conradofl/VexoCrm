@@ -23,6 +23,8 @@ import { applyEvolutionSchemaMigrations } from "./helpers/evolutionSchemaMigrati
 import { CHIP_USAGE_MIGRATION_SQL } from "./helpers/chipUsageMigration.js";
 import { registerChatbotRoutes } from "../domains/chatbot/routes.js";
 import { _resetLeadStateShadowForTesting } from "../campaign/leadStateShadow.js";
+import { runPrazoRespostaTick } from "../campaign/prazoResposta.js";
+import { contarJornada, resumirEstado } from "../campaign/jornadaContagem.js";
 
 const SLOW = 120_000;
 const T = "escritorio-exemplo-ramos";
@@ -43,6 +45,8 @@ const PASSOS = [
         { id: "o-depois", number: 3, label: "Mais tarde", goTo: "p4" },
         { id: "o-gente", number: 4, label: "Falar com a advogada", end: "handoff" },
       ],
+      // R4: quem não responder em 3 dias recebe o lembrete (o mesmo trecho do "Mais tarde", que encerra depois).
+      timeout: { days: 3, goTo: "p4" },
     },
   },
   { id: "p2", type: "text", text: "Segue o vídeo explicativo", order: 2, enabled: true, delayAfterSeconds: 0, triggerMode: "after_reply" },
@@ -428,5 +432,97 @@ describe("ramos por resposta: a resposta do lead escolhe o que sai", () => {
     const r = await continueCampaignLeadFromReply({ clientId: T, phone: TELEFONE, repliedAt: new Date().toISOString(), campaignMatch: match, replyPayload: { message: "quanto é?" } });
     expect(r).toMatchObject({ continued: false, reason: "reply_other" });
     await nadaMais([ABERTURA]);
+  }, SLOW);
+});
+
+describe("R4: sem resposta em 3 dias, sai o lembrete", () => {
+  const DIA = 86_400_000;
+  const prazo = async (w) => (await w.db.query("SELECT wait_until FROM campaign_lead_state WHERE campaign_id = $1", [w.camp.id])).rows[0]?.wait_until || null;
+  const ciclo = (w, emMs) =>
+    runPrazoRespostaTick({ pool: w.db, now: new Date(Date.now() + emMs), getSettings: async () => ({ send_window_enabled: false }) });
+
+  it("[OBRIGATÓRIO] a abertura arma o prazo; vencido, o lembrete sai sem marcar que o lead respondeu, e a campanha acaba (then: encerra)", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const armado = await prazo(w);
+    expect(armado).toBeTruthy();
+    const dias = (new Date(armado).getTime() - Date.now()) / DIA;
+    expect(dias).toBeGreaterThan(2.9);
+    expect(dias).toBeLessThan(3.1);
+
+    // Antes de vencer: nada
+    expect((await ciclo(w, 2 * DIA)).envios).toBe(0);
+    await nadaMais([ABERTURA]);
+
+    const r = await ciclo(w, 3 * DIA + 60_000);
+    expect(r.envios).toBe(1);
+    await esperarTextos([ABERTURA, "Tudo bem! Te procuro na semana que vem."]);
+    expect(await w.progresso()).toMatchObject({ status: "finalizado", endReason: "encerrado", branchTaken: "Sem resposta" });
+    const { rows: [item] } = await w.db.query("SELECT ultima_interacao_usuario FROM lead_import_items WHERE id = $1", [w.lead.id]);
+    expect(item.ultima_interacao_usuario).toBeNull();
+    expect(await prazo(w)).toBeNull();
+
+    // Não manda duas vezes
+    expect((await ciclo(w, 4 * DIA)).envios).toBe(0);
+    await nadaMais([ABERTURA, "Tudo bem! Te procuro na semana que vem."]);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] o lead respondeu (mesmo 'outra coisa'): o prazo some e o lembrete não sai", async () => {
+    const w = await mundo();
+    await w.abrir();
+    await w.responder("quanto custa?");
+    await vi.waitFor(async () => expect(await prazo(w)).toBeNull(), { timeout: 10_000 });
+    expect((await ciclo(w, 4 * DIA)).envios).toBe(0);
+    await nadaMais([ABERTURA]);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] campanha pausada segura o lembrete; ao retomar, ele sai", async () => {
+    const w = await mundo();
+    await w.abrir();
+    expect((await w.acao("pause")).status).toBe(200);
+    expect((await ciclo(w, 4 * DIA)).envios).toBe(0);
+    await nadaMais([ABERTURA]);
+    expect(await prazo(w)).toBeTruthy();
+
+    await w.db.query("UPDATE campaigns SET status = 'active' WHERE id = $1", [w.camp.id]);
+    expect((await ciclo(w, 4 * DIA)).envios).toBe(1);
+    await esperarTextos([ABERTURA, "Tudo bem! Te procuro na semana que vem."]);
+  }, SLOW);
+
+  it("campanha encerrada: o prazo é apagado sem envio", async () => {
+    const w = await mundo();
+    await w.abrir();
+    await w.db.query("UPDATE campaigns SET status = 'cancelled' WHERE id = $1", [w.camp.id]);
+    expect((await ciclo(w, 4 * DIA)).envios).toBe(0);
+    expect(await prazo(w)).toBeNull();
+    await nadaMais([ABERTURA]);
+  }, SLOW);
+});
+
+describe("R5: contagem ao vivo por ponto da Jornada", () => {
+  it("resumo puro: esperando, conversando, por ramo e por fim", () => {
+    expect(
+      resumirEstado([
+        { status: "aguardando_usuario", acabou: false, conversando: false, com_prazo: true, branch_taken: null, end_reason: null, pessoas: 38 },
+        { status: "aguardando_usuario", acabou: false, conversando: true, com_prazo: false, branch_taken: null, end_reason: null, pessoas: 2 },
+        { status: "aguardando_usuario", acabou: false, conversando: false, com_prazo: false, branch_taken: "Sim", end_reason: null, pessoas: 4 },
+        { status: "finalizado", acabou: true, conversando: false, com_prazo: false, branch_taken: "Não", end_reason: "sem_interesse", pessoas: 2 },
+      ])
+    ).toEqual({ esperando: 42, conversando: 2, comLembreteMarcado: 38, porRamo: { Sim: 4, "Não": 2 }, porFim: { sem_interesse: 2 }, total: 46 });
+  });
+
+  it("[OBRIGATÓRIO] conta quem recebeu cada mensagem e o ramo escolhido, com o banco de verdade", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const { rows: [camp] } = await w.db.query("SELECT id, client_id, created_at FROM campaigns WHERE id = $1", [w.camp.id]);
+    let c = await contarJornada({ pool: w.db, campaign: camp, semCache: true });
+    expect(c).toMatchObject({ enviadosPorPasso: { p1: 1 }, esperando: 1, conversando: 0, comLembreteMarcado: 1 });
+
+    await w.responder("Sim");
+    await esperarTextos([ABERTURA, "Segue o vídeo explicativo", "Assista até o fim, por favor"]);
+    await vi.waitFor(async () => {
+      c = await contarJornada({ pool: w.db, campaign: camp, semCache: true });
+      expect(c).toMatchObject({ enviadosPorPasso: { p1: 1, p2: 1, p2b: 1 }, porRamo: { Sim: 1 }, esperando: 1 });
+    }, { timeout: 10_000 });
   }, SLOW);
 });
