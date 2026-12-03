@@ -136,7 +136,7 @@ afterEach(async () => {
   while (abertos.length) await abertos.pop().close();
 });
 
-async function mundo({ continuar = continueCampaignLeadFromReply } = {}) {
+async function mundo({ continuar = continueCampaignLeadFromReply, opcaoEsperar = true } = {}) {
   const db = await createPgliteDb(SCHEMA);
   abertos.push(db);
   // F2: tabela campaign_lead_state espelhada por gatilho; cada cenário confere que ela acompanha o JSON.
@@ -199,7 +199,7 @@ async function mundo({ continuar = continueCampaignLeadFromReply } = {}) {
   );
 
   const IMP = "bbbbbbbb-0000-4000-8000-0000000000a1";
-  const meta = { sequence: PASSOS, dispatchOptions: { waitForReply: true, minWaitSeconds: 180, maxWaitSeconds: 480 } };
+  const meta = { sequence: PASSOS, dispatchOptions: { waitForReply: opcaoEsperar, minWaitSeconds: 180, maxWaitSeconds: 480 } };
   const { rows: [camp] } = await db.query(
     `INSERT INTO campaigns (client_id, name, import_id, analytics_meta, limit_per_run, chatbot_prompt_type)
      VALUES ($1, 'Terço de férias - Servidor Público - 3', $2, $3::jsonb, 29, 'disparo_only') RETURNING *`,
@@ -557,5 +557,30 @@ describe("leitura dupla do andamento: JSON x campaign_lead_state", () => {
     expect(s.porTipo.so_na_tabela).toBeGreaterThanOrEqual(1);
     expect(s.amostras[0].divergencias[0]).toMatchObject({ tipo: "so_na_tabela", campaignId: w.camp.id, tabela: { status: "aguardando_usuario", etapa: 1 } });
     expect(s.amostras[0].phone).not.toContain("99189"); // telefone mascarado no log
+  }, SLOW);
+});
+
+// F4 da reforma do disparo: quem decide se o envio espera a resposta é o PASSO ("Enviar após resposta do lead"), não a
+// opção salva dispatchOptions.waitForReply (a tela grava false por padrão; "Só enviar os passos" grava true).
+describe("o passo decide a espera pela resposta", () => {
+  it("[OBRIGATÓRIO] opção salva false (padrão da tela) com passo 'após resposta': abertura sozinha, o 'Sim' libera a etapa 2", async () => {
+    const w = await mundo({ opcaoEsperar: false });
+    await w.abrir();
+    expect(textos()).toEqual([PASSOS[0].text]); // não mandou as 3 de uma vez
+    expect(await w.progresso()).toMatchObject({ status: "aguardando_usuario", nextStepIndex: 1 });
+    expect(await w.responder("Sim.")).toMatchObject({ status: "campaign_step_dispatched" });
+    await esperarEtapa2(w);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] opção salva true sem nenhum passo 'após resposta': manda a sequência inteira, não fica esperando", async () => {
+    const w = await mundo();
+    await w.db.query("UPDATE campaigns SET analytics_meta = jsonb_set(analytics_meta, '{sequence}', $2::jsonb) WHERE id = $1", [
+      w.camp.id, JSON.stringify(PASSOS.map((p) => ({ ...p, triggerMode: "immediate" }))),
+    ]);
+    await w.db.query("UPDATE campaign_dispatches SET steps = $2::jsonb WHERE id = $1", [w.lote.id, JSON.stringify(PASSOS.map((p) => ({ ...p, triggerMode: "immediate" })))]);
+    w.camp.analytics_meta = { ...w.camp.analytics_meta, sequence: PASSOS.map((p) => ({ ...p, triggerMode: "immediate" })) };
+    w.lote.steps = PASSOS.map((p) => ({ ...p, triggerMode: "immediate" }));
+    await w.abrir();
+    expect(textos()).toEqual(PASSOS.map((p) => p.text));
   }, SLOW);
 });
