@@ -440,3 +440,26 @@ describe("agendador retoma a fila adiada — chip desconectado", () => {
     expect(await w.adiamento()).toBeNull();
   });
 });
+
+// F6a (03/12/2026): Terço 3, Advocacia Almeida — 53 pessoas receberam a abertura pelos lotes mas o andamento delas sumiu
+// do JSON (gravação concorrente). A fila, que só olhava o andamento, as via como "nunca contatadas" e mandaria a abertura
+// de novo. Agora quem tem envio registrado em qualquer lote da campanha não é candidato.
+describe("fila de leads — quem já recebeu em lote não recebe de novo", () => {
+  it("[OBRIGATÓRIO] lead 1 recebeu pelo lote (run 'sent', grafia sem o 9) e não tem andamento: a fila pula para o lead 2", async () => {
+    const w = await mundo();
+    await db.exec(`CREATE TABLE IF NOT EXISTS public.campaign_dispatches (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(), campaign_id UUID NOT NULL, client_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running', recurrence_occurrence_at TIMESTAMPTZ, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    try {
+      const { rows: [lote] } = await db.query("INSERT INTO public.campaign_dispatches (campaign_id, client_id, name, status) VALUES ($1, $2, 'Lote 1', 'running') RETURNING id", [CAMP, T]);
+      const semO9 = FONE(1).replace(/^(55\d\d)9/, "$1");
+      await db.query("INSERT INTO public.campaign_dispatch_runs (dispatch_id, campaign_id, client_id, phone, status, sent_at) VALUES ($1, $2, $3, $4, 'sent', now())", [lote.id, CAMP, T, semO9]);
+      expect(await w.progressoDe(1)).toBeNull(); // sem andamento: era candidato antes
+      const res = await w.startNext();
+      expect(res.started).toBe(true);
+      expect(enviados).toEqual([FONE(2)]);
+    } finally {
+      await db.exec("DROP TABLE public.campaign_dispatches CASCADE");
+    }
+  });
+});
