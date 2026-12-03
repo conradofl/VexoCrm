@@ -1001,7 +1001,36 @@ export async function startNextCampaignLeadInQueue({ campaign, clientId, replied
       .filter(([phone]) => Boolean(phone))
   );
 
+  // F6a (03/12/2026): quem já tem envio registrado em QUALQUER lote desta campanha (run sent/claimed) não é candidato, mesmo
+  // sem andamento no JSON. O andamento já sumiu de gente que recebeu (Terço 3, 26/11: gravação concorrente do JSON apagou a
+  // chave de 53 pessoas); a fila, que só olhava o andamento, via essas pessoas como "nunca contatadas" e mandava a abertura
+  // de novo. Leitura falhou: não inicia ninguém (nunca libera no escuro).
+  let jaRecebeu;
+  try {
+    jaRecebeu = await findLeadsAlreadyReachedInCycle(pgDatabasePool, {
+      campaignId: campaign.id,
+      dispatchId: "00000000-0000-0000-0000-000000000000",
+      occurrence: null,
+    });
+  } catch (err) {
+    if (isMissingSchemaError(err) || String(err?.code) === "42P01") {
+      // Banco sem o sistema de lotes (tabela ausente): não há envio de lote a respeitar, como antes.
+      jaRecebeu = { phones: new Set(), leadIds: new Set() };
+    } else {
+      console.error("[campaigns] proximo da fila recusado: envios da campanha ilegiveis", { campaignId: campaign.id, error: err?.message || err });
+      return { started: false, reason: "runs_unreadable" };
+    }
+  }
+  const recebeuEmLote = (lead) => {
+    const digits = String(lead?.telefone || "").replace(/\D/g, "");
+    return (
+      (lead?.id && jaRecebeu.leadIds.has(String(lead.id))) ||
+      (digits && (jaRecebeu.phones.has(digits) || phoneSpellingsOf(digits).some((g) => jaRecebeu.phones.has(String(g).replace(/\D/g, "")))))
+    );
+  };
+
   const candidates = allLeads.filter((lead) => {
+    if (recebeuEmLote(lead)) return false;
     const phone = sanitizePhone(lead.telefone);
     const item = itemByPhone.get(phone);
     const progress = extractCampaignProgress(item?.normalized_data || {}, campaign.id);
