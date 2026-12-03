@@ -52,6 +52,7 @@ import {
   todayTimeline,
   type PersonGroup,
   type Tone,
+  campaignPeopleNumbers,
 } from "@/lib/campaignPage";
 
 const TONE_BOX: Record<Tone, string> = {
@@ -214,7 +215,7 @@ export function CampaignHub(props: CampaignHubProps) {
                 </span>
                 <span className="min-w-0 text-xs text-muted-foreground md:line-clamp-2">{h.why}</span>
                 <span className="text-xs font-semibold tabular-nums text-muted-foreground md:text-right">
-                  {c.sentTotal.toLocaleString("pt-BR")} enviados · {c.repliedCount.toLocaleString("pt-BR")} responderam
+                  {campaignPeopleNumbers(c).enviados.toLocaleString("pt-BR")} receberam · {campaignPeopleNumbers(c).responderam.toLocaleString("pt-BR")} responderam
                 </span>
               </button>
             </li>

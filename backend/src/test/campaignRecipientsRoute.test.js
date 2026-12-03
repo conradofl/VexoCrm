@@ -37,7 +37,7 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
   const campaignId = "camp-uuid-1";
   const clientId = "tenant-alpha";
 
-  function makeTestSetup({ replyRows = [], buildLeads = null } = {}) {
+  function makeTestSetup({ replyRows = [], buildLeads = null, extraRuns = [] } = {}) {
     const defaultLeads = [
       {
         id: "lead-1",
@@ -110,6 +110,7 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
         // Motivo longo de verdade (02/12/2026): a planilha cortava em 80 caracteres ("pulado por de...").
         error_message: MOTIVO_LONGO,
       },
+      ...extraRuns,
     ];
 
     const supabase = {
@@ -226,6 +227,30 @@ describe("GET /api/campaigns/:campaignId/recipients", () => {
       expect.stringContaining("interval '14 days'"),
       [clientId, campaignId]
     );
+  });
+
+  it("[OBRIGATÓRIO] caso Rose 02/12: run 'sent' num lote e 'skipped' (já recebeu) no lote seguinte -> uma linha, Enviado e respondeu", async () => {
+    const pulado = { status: "skipped", sent_at: null, error_message: "Já recebeu em outro lote deste ciclo" };
+    const extraRuns = [
+      // lote recriado depois: a Rose (lead-1) ganha um run "skipped" mais novo
+      { id: "run-4", dispatch_id: "disp-2", campaign_id: campaignId, lead_id: "lead-1", phone: "553499990001", created_at: "2026-10-16T10:00:00Z", ...pulado },
+      // pessoa fora da audiência atual (planilha trocada na edição), com envio num lote e pulo no outro
+      { id: "run-5", dispatch_id: "disp-1", campaign_id: campaignId, lead_id: "lead-x", phone: "5534999990009", status: "sent", sent_at: "2026-10-15T11:00:00Z", created_at: "2026-10-15T11:00:00Z" },
+      { id: "run-6", dispatch_id: "disp-2", campaign_id: campaignId, lead_id: "lead-x", phone: "5534999990009", created_at: "2026-10-16T11:00:00Z", ...pulado },
+    ];
+    const replyRows = [{ run_id: "run-1", run_phone: "5534999990001", replied_at: "2026-10-15T10:30:00Z", last_inbound_text: "Sim." }];
+    const { deps } = makeTestSetup({ replyRows, extraRuns });
+    const handler = getRouteHandler(deps, "/api/campaigns/:campaignId/recipients");
+    const res = fakeRes();
+    await handler({ params: { campaignId }, query: {} }, res);
+
+    expect(res.body.counts).toEqual({ all: 4, sent: 3, replied: 1, failed: 1, pending: 0 });
+    const rose = res.body.recipients.filter((r) => r.leadId === "lead-1");
+    expect(rose).toHaveLength(1);
+    expect(rose[0]).toMatchObject({ status: "sent", statusLabel: "Enviado", replied: true, lastInboundText: "Sim." });
+    const fora = res.body.recipients.filter((r) => r.leadId === "lead-x");
+    expect(fora).toHaveLength(1);
+    expect(fora[0].status).toBe("sent");
   });
 
   it("filtra por status=replied retornando apenas quem respondeu", async () => {
