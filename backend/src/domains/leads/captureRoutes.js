@@ -14,6 +14,8 @@ import {
   TELEMETRY_RATE_LIMIT_MAX,
   TELEMETRY_RATE_LIMIT_WINDOW_MS,
 } from "../../services/leadCapture.js";
+import { inscreverNaBoasVindasComLog } from "../../services/boasVindasCaptura.js";
+import { INSTANCIA_ZAP_VENDAS_VEXO_ADM } from "../../services/defaultInstances.js";
 import { ingestTelemetryEvent } from "../../services/landingPageTelemetry.js";
 import { maskPhoneForLog } from "../../services/tenant.js";
 
@@ -115,10 +117,13 @@ export function registerLeadCaptureRoutes(app, deps) {
 
       console.log(`[leadCapture] Lead ${fullName} salvo com sucesso para tenant ${clientId} (${maskPhoneForLog(phone)})`);
 
-      // Formulário com regra própria (ex.: turno-zero-kit): ninguém manda mensagem
-      // para o lead e a equipe de vendas da Vexo não recebe o aviso de diagnóstico.
+      // Formulário de produto (turno-zero-kit, agenda-cheia...): sem texto de diagnóstico e sem aviso de
+      // diagnóstico à equipe. Quem fala com o lead é a boas-vindas do produto, e só se a campanha dela estiver ativa.
       if (form && !form.autoReply && !form.ownerAlert) {
         console.log(`[leadCapture] Formulário ${form.key}: lead salvo sem auto-resposta e sem aviso ao dono (${maskPhoneForLog(phone)})`);
+        if (form.boasVindas) {
+          await inscreverNaBoasVindasComLog(pool, { clientId, phone, fullName, email, form });
+        }
         return res.status(200).json({
           success: true,
           message: "Pronto! Recebemos seus dados.",
@@ -136,12 +141,14 @@ export function registerLeadCaptureRoutes(app, deps) {
         stalledLeadsPct,
       });
 
-      // 6. Dispara UMA mensagem de WhatsApp pelo chip do tenant (em background sem travar o lead)
+      // 6. Dispara UMA mensagem de WhatsApp pelo chip do tenant (em background sem travar o lead).
+      // Na Vexo (vexo-adm) é sempre o Zap Vendas: o corpo público não escolhe chip (nunca o pessoal do Conrado nem a Wandinha).
+      const chipDaResposta = clientId === "vexo-adm" ? INSTANCIA_ZAP_VENDAS_VEXO_ADM : instanceName;
       dispatchCaptureAutoReply(pool, {
         clientId,
         phone,
         messageText: visitorMessage,
-        instanceName,
+        instanceName: chipDaResposta,
       })
         .then((dispRes) => {
           if (dispRes.sent) {
@@ -168,7 +175,7 @@ export function registerLeadCaptureRoutes(app, deps) {
       notifyOwnerOnCapture(pool, {
         clientId,
         alertText: ownerAlertText,
-        chipInstance: instanceName,
+        chipInstance: chipDaResposta,
       }).catch((notifErr) => {
         console.warn("[leadCapture] Erro assíncrono ao notificar dono/SDR:", notifErr?.message || notifErr);
       });
