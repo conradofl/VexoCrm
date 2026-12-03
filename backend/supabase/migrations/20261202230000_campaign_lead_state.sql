@@ -45,11 +45,22 @@ CREATE TABLE IF NOT EXISTS public.campaign_lead_state (
   progress_updated_at timestamptz,
   last_reply_at       timestamptz,
   completed_at        timestamptz,
+  -- Ramos por resposta (jornada R1-R6, aprovado pelo Conrado em 03/12/2026; o motor preenche a partir da R3):
+  current_node        text,        -- id do passo/nó onde o lead está
+  wait_until          timestamptz, -- prazo do "sem resposta em N dias"
+  branch_taken        text,        -- opção escolhida pelo lead
+  end_reason          text CHECK (end_reason IS NULL OR end_reason IN ('sem_interesse', 'encerrado', 'handoff')),
   progress            jsonb       NOT NULL DEFAULT '{}'::jsonb,
   synced_at           timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (campaign_id, phone_canon)
 );
 CREATE INDEX IF NOT EXISTS idx_campaign_lead_state_client_phone ON public.campaign_lead_state (client_id, phone_canon);
+ALTER TABLE public.campaign_lead_state ADD COLUMN IF NOT EXISTS current_node text;
+ALTER TABLE public.campaign_lead_state ADD COLUMN IF NOT EXISTS wait_until timestamptz;
+ALTER TABLE public.campaign_lead_state ADD COLUMN IF NOT EXISTS branch_taken text;
+ALTER TABLE public.campaign_lead_state ADD COLUMN IF NOT EXISTS end_reason text;
+CREATE INDEX IF NOT EXISTS idx_campaign_lead_state_wait_until ON public.campaign_lead_state (wait_until) WHERE wait_until IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_campaign_lead_state_node ON public.campaign_lead_state (campaign_id, current_node, status);
 CREATE INDEX IF NOT EXISTS idx_campaign_lead_state_waiting
   ON public.campaign_lead_state (client_id, campaign_id) WHERE status IN ('aguardando_usuario', 'aguardando_resposta', 'pendente');
 

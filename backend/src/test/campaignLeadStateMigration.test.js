@@ -119,6 +119,15 @@ describe("gatilho: o espelho acompanha toda gravação do JSON", () => {
     expect(rows[0].n).toBe("2");
   });
 
+  it("colunas dos ramos por resposta existem e o gatilho não as apaga (o motor preenche a partir da R3)", async () => {
+    await migrar();
+    const id = await item("5534991892122", { [C1]: prog() });
+    await db.query("UPDATE campaign_lead_state SET current_node = 'p2', wait_until = now() + interval '3 days', branch_taken = 'sim'");
+    await expect(db.query("UPDATE campaign_lead_state SET end_reason = 'qualquer'")).rejects.toThrow();
+    await db.query(`UPDATE lead_import_items SET normalized_data = jsonb_set(normalized_data, ARRAY['campaign_progress', $2::text, 'nextStepIndex'], '2') WHERE id = $1`, [id, C1]);
+    expect((await estado())[0]).toMatchObject({ next_step_index: 2, current_node: "p2", branch_taken: "sim" });
+  });
+
   it("migration roda duas vezes sem erro (idempotente)", async () => {
     await item("5534991892122", { [C1]: prog() });
     await migrar();
