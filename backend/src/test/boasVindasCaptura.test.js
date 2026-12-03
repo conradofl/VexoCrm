@@ -251,14 +251,22 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
   const aqui = dirname(fileURLToPath(import.meta.url));
   const jornadas = JSON.parse(readFileSync(resolve(aqui, "../services/boasVindasJornadas.json"), "utf8"));
 
+  // O áudio no JSON é só a referência (dataUrl nulo): para validar com o motor, entra um Ogg mínimo no lugar.
+  const comArquivo = (meta) => ({
+    ...meta,
+    sequence: meta.sequence.map((p) =>
+      p.type === "audio" ? { ...p, audio: { ...p.audio, dataUrl: "data:audio/ogg;base64,T2dnUwACAAAAAAAAAAA=" } } : p
+    ),
+  });
+
   it("uma por produto, com o nome que a captura procura, válida para o motor, link só no passo de link", () => {
     for (const [produto, nome] of Object.entries(BOAS_VINDAS_CAMPANHAS)) {
       const j = jornadas[produto];
       expect(j.name).toBe(nome);
-      expect(validateCampaignAnalyticsMeta(j.analyticsMeta).valid).toBe(true);
+      expect(validateCampaignAnalyticsMeta(comArquivo(j.analyticsMeta)).valid).toBe(true);
       for (const p of j.analyticsMeta.sequence) {
-        expect(p.text).not.toMatch(/https?:\/\/|www\.|\.com/i);
-        expect(p.text.replace(/\{\{[^}]+\}\}/g, "")).not.toMatch(/[—–_]| - /);
+        expect(p.text || "").not.toMatch(/https?:\/\/|www\.|\.com/i);
+        expect((p.text || "").replace(/\{\{[^}]+\}\}/g, "")).not.toMatch(/[—–_]| - /);
         if (p.type === "link") expect(p.linkUrl).toMatch(/^https:\/\//);
       }
       expect(j.analyticsMeta.sequence[0].text.startsWith("Oi, {{primeiro_nome}}!")).toBe(true);
@@ -266,17 +274,23 @@ describe("jornadas da boas-vindas (services/boasVindasJornadas.json)", () => {
     }
   });
 
-  it("o que sai no chip frio: Kit = texto + link do kit + página; os outros = texto + página; vídeo desligado", () => {
+  it("o que sai no chip frio: texto + áudio (+ link do Kit) + página; vídeo desligado", () => {
     const saem = (produto) =>
-      jornadas[produto].analyticsMeta.sequence.filter((p) => p.enabled).map((p) => (p.type === "link" ? p.linkUrl : p.type));
-    expect(saem("turno-zero-kit")).toEqual(["text", "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
-    expect(saem("turno-zero")).toEqual(["text", "https://demo.vexoia.com/turno-zero"]);
-    expect(saem("agenda-cheia")).toEqual(["text", "https://demo.vexoia.com/agenda-cheia"]);
-    expect(saem("painel")).toEqual(["text", "https://demo.vexoia.com/painel"]);
-    const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[1];
+      jornadas[produto].analyticsMeta.sequence
+        .filter((p) => p.enabled)
+        .map((p) => (p.type === "link" ? p.linkUrl : p.type === "audio" ? `audio:${p.audio.arquivo}` : p.type));
+    const tz = "audio:solo-marketing/conversa/audios/boas-vindas-turno-zero.opus";
+    expect(saem("turno-zero-kit")).toEqual(["text", tz, "https://demo.vexoia.com/kit-madrugada", "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("turno-zero")).toEqual(["text", tz, "https://demo.vexoia.com/turno-zero"]);
+    expect(saem("agenda-cheia")).toEqual(["text", "audio:solo-marketing/conversa/audios/boas-vindas-agenda-cheia.opus", "https://demo.vexoia.com/agenda-cheia"]);
+    expect(saem("painel")).toEqual(["text", "audio:solo-marketing/conversa/audios/boas-vindas-painel.opus", "https://demo.vexoia.com/painel"]);
+    const kit = jornadas["turno-zero-kit"].analyticsMeta.sequence[2];
     expect(kit).toMatchObject({ text: "Seu Kit Madrugada, com as 10 respostas prontas:", triggerMode: "with_previous" });
     for (const produto of Object.keys(BOAS_VINDAS_CAMPANHAS)) {
       const seq = jornadas[produto].analyticsMeta.sequence;
+      expect(seq[0].text).toMatch(/áudio/);
+      expect(seq[0].delayAfterSeconds).toBe(5);
+      expect(seq[1]).toMatchObject({ type: "audio", audio: { type: "audio/ogg", dataUrl: null } });
       expect(seq[seq.length - 1].enabled).toBe(false);
       expect(seq.filter((p) => p.enabled).at(-1).delayAfterSeconds).toBe(600);
       expect(seq.filter((p) => p.enabled).at(-2).delayAfterSeconds).toBe(120);
