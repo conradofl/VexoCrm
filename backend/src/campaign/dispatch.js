@@ -1765,6 +1765,9 @@ export async function findCampaignReplyMatches({ clientId, phone }) {
 
       const stepPlan = getCampaignStepPlan(effectiveMeta || {});
       const hasAfterReplySteps = (stepPlan.replySteps || []).length > 0;
+      // "A campanha fica com a resposta deste lead" (entra em waitForReplyMatches; o agente não responde por cima). NÃO é
+      // "o envio espera": isso é do passo (stepPlan.shouldUseReplyFlow / sequenceWaitsForReply, F4). Continua ligado por
+      // dispatchOptions.waitForReply ("Só enviar os passos" e fila antiga) e por ter andamento; sai na F6.
       const isWaitForReply =
         effectiveMeta.dispatchOptions?.waitForReply === true ||
         hasAfterReplySteps ||
@@ -2633,22 +2636,18 @@ export async function continueCampaignLeadFromReply({ clientId, phone, repliedAt
     progress.status === "aguardando_resposta" ||
     progress.status === "enviando_proximas_etapas" ||
     !progress.status;
-  const isWaitForReply =
-    progress.waitForReply === true ||
-    progress.waitForReply === "true" ||
-    campaignMatch.waitForReply === true ||
-    hasStepsRemaining ||
-    (campaignMatch.analyticsMeta?.sequence && campaignMatch.analyticsMeta.sequence.some((s) => s.enabled && s.triggerMode === "after_reply"));
-
   const isTerminalProgress =
     progress.status === "finalizado" ||
     progress.status === "erro" ||
     Boolean(progress.completedAt);
 
+  // F4: o lead tem etapa a receber quando o andamento não acabou e aponta uma próxima etapa. Quem decide se ela espera
+  // a resposta é o passo (sequenceWaitsForReply / triggerMode "after_reply"), não progress.waitForReply: todo
+  // andamento é gravado com true (markCampaignLeadWaitingReply; 1.356 de 1.356 em produção em 03/12), então ele nunca
+  // decidiu nada aqui. Nem dispatchOptions.waitForReply, que hoje quer dizer "a campanha fica com a resposta".
   const hasPendingProgress =
     Boolean(progress) &&
     !isTerminalProgress &&
-    (isWaitForReply || hasStepsRemaining) &&
     (isStatusWaiting || hasStepsRemaining) &&
     nextIdxBase !== null;
 

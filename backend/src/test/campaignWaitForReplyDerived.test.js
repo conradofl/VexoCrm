@@ -98,3 +98,23 @@ describe("o progresso gravado fecha a condicao que o consumidor exige", () => {
     expect(marcador.slice(0, 1200)).toContain("waitForReply: true");
   });
 });
+
+// F4 (03/12/2026): uma função só decide a espera, e a opção salva não liga nem desliga o fluxo de resposta.
+import { sequenceWaitsForReply } from "../campaign-outbound.js";
+describe("sequenceWaitsForReply: o passo decide", () => {
+  const P = (triggerMode, enabled = true) => ({ type: "text", text: "x", enabled, triggerMode });
+  it("[OBRIGATÓRIO] o 1º passo sempre sai; um passo após resposta depois dele faz o envio parar e esperar", () => {
+    expect(sequenceWaitsForReply([P("immediate"), P("after_reply")])).toBe(true);
+    expect(sequenceWaitsForReply([P("immediate"), P("immediate"), P("after_reply")])).toBe(true);
+    expect(sequenceWaitsForReply([P("immediate"), P("immediate")])).toBe(false);
+    // continuação (etapas 2 e 3 restantes): a 2 sai, a 3 espera a próxima resposta
+    expect(sequenceWaitsForReply([P("after_reply"), P("after_reply")])).toBe(true);
+    expect(sequenceWaitsForReply([P("after_reply")])).toBe(false);
+    expect(sequenceWaitsForReply([P("immediate"), P("after_reply", false)])).toBe(false);
+    expect(sequenceWaitsForReply(null)).toBe(false);
+  });
+  it("[OBRIGATÓRIO] opção salva true sem passo após resposta não liga o fluxo; opção false com passo após resposta liga", () => {
+    expect(getCampaignStepPlan(metaComPasso2({ triggerMode: "immediate", waitForReply: true })).shouldUseReplyFlow).toBe(false);
+    expect(getCampaignStepPlan(metaComPasso2({ triggerMode: "after_reply", waitForReply: false })).shouldUseReplyFlow).toBe(true);
+  });
+});
