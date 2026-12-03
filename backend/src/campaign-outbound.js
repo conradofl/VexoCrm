@@ -387,6 +387,19 @@ function normalizeStepButtons(buttons) {
     .filter((btn) => btn.label || btn.displayText || btn.url);
 }
 
+/**
+ * O envio para e espera a resposta do lead? Decide SÓ a sequência: o 1º passo habilitado sempre sai (seja qual for o
+ * triggerMode dele) e o envio para no primeiro passo habilitado DEPOIS dele com triggerMode "after_reply". Na
+ * continuação, a sequência são os passos restantes: o primeiro deles (o que a resposta liberou) sai, e o envio para de
+ * novo no próximo "after_reply".
+ * Uma regra para o motor, a validação e a leitura (F4 da reforma do disparo).
+ */
+export function sequenceWaitsForReply(sequence = []) {
+  const passos = (Array.isArray(sequence) ? sequence : []).filter((step) => step?.enabled !== false);
+  const firstDoorIndex = passos.findIndex((step, index) => index > 0 && step?.triggerMode === "after_reply");
+  return firstDoorIndex > 0;
+}
+
 function normalizeDispatchOptions(rawOptions = {}, sequence = []) {
   // A tela NAO tem controle para dispatchOptions.waitForReply — o default do
   // frontend e `false` fixo (LeadImports.tsx). O usuario expressa a intencao no
@@ -406,12 +419,12 @@ function normalizeDispatchOptions(rawOptions = {}, sequence = []) {
   // de proposito). Derivar true ali reativava o fluxo de espera, e a validacao
   // rejeitava o envio com "precisam de pelo menos um passo imediato" — o passo 2
   // nunca chegava a ser tentado. Regressao introduzida em b935ea7.
-  const passos = (Array.isArray(sequence) ? sequence : []).filter((step) => step?.enabled !== false);
-  const firstDoorIndex = passos.findIndex((step, index) => index > 0 && step?.triggerMode === "after_reply");
-  const temPassoAposResposta = firstDoorIndex !== -1;
-  const temPassoImediato = firstDoorIndex === -1 ? passos.length > 0 : firstDoorIndex > 0;
-  const derivarDaSequencia = temPassoAposResposta && temPassoImediato;
-  const waitForReply = derivarDaSequencia || normalizeBoolean(rawOptions.waitForReply, false);
+  //
+  // F4 (03/12/2026): a ESPERA pela resposta é decidida só pelo passo (sequenceWaitsForReply, abaixo): é o que o motor
+  // usa em getCampaignStepPlan. dispatchOptions.waitForReply continua sendo gravado com o OU da opção salva porque a
+  // tela grava true em "Só enviar os passos" (silenciar o agente) e a fila antiga (startNextCampaignLeadInQueue) liga
+  // por ele: hoje ele quer dizer "a campanha fica com a resposta do lead", não "o envio espera". Sai na F6.
+  const waitForReply = sequenceWaitsForReply(sequence) || normalizeBoolean(rawOptions.waitForReply, false);
   const replyTimeoutSeconds = Math.min(
     normalizeNonNegativeInteger(rawOptions.replyTimeoutSeconds, DEFAULT_REPLY_TIMEOUT_SECONDS),
     MAX_REPLY_TIMEOUT_SECONDS
@@ -590,8 +603,8 @@ export function getCampaignStepPlan(rawMeta = {}) {
   const replySteps = enabledSteps
     .map((step, index) => ({ step, index }))
     .filter((entry, index) => index > 0 && entry.step.triggerMode === "after_reply");
-  const shouldUseReplyFlow =
-    analyticsMeta.dispatchOptions.waitForReply === true && replySteps.length > 0;
+  // F4: o passo decide (sequenceWaitsForReply). A opção salva dispatchOptions.waitForReply não liga nem desliga a espera.
+  const shouldUseReplyFlow = sequenceWaitsForReply(enabledSteps) && replySteps.length > 0;
 
   return {
     analyticsMeta,

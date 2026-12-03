@@ -144,6 +144,32 @@ describe("vigia da etapa", () => {
     expect(avisos).toHaveLength(0);
   });
 
+  // Container LED 03/12 (lead (11) 95481-7640): a equipe já conversava pelo aparelho (pausa manual), o webhook segurou a
+  // etapa de propósito ("skipped_human_pause") e o vigia mandou 4 avisos: um por mensagem de cortesia e um pela reação.
+  it("[OBRIGATÓRIO] conversa pausada por gente (atendimento humano): não avisa", async () => {
+    await cenario();
+    const r = await runVigiaEtapaTick({ pool: pool(), enviar, env: {}, pausada: async () => true });
+    expect(r.casos).toHaveLength(0);
+    expect(avisos).toHaveLength(0);
+  });
+
+  it("[OBRIGATÓRIO] um aviso por lead e etapa: mensagens seguintes do mesmo lead não repetem o aviso", async () => {
+    await cenario({ respostaHaMin: 60, texto: "Bom dia meu amigo" });
+    expect((await runVigiaEtapaTick({ pool: pool(), enviar, env: {} })).casos).toHaveLength(1);
+    // depois do aviso, o lead manda mais duas mensagens de cortesia
+    for (const [texto, min] of [["Ótimo dia, e bom trabalho", 40], ["show de bola, conte conosco sempre!", 20]]) {
+      await db.query("INSERT INTO lead_messages (client_id, phone, direction, sender_type, message_text, created_at) VALUES ($1, $2, 'inbound', 'lead', $3, $4)", [T, TEL, texto, minAtras(min)]);
+    }
+    expect((await runVigiaEtapaTick({ pool: pool(), enviar, env: {} })).casos).toHaveLength(0);
+    expect(avisos).toHaveLength(1);
+  });
+
+  it("[OBRIGATÓRIO] reação (emoji) não é resposta", async () => {
+    await cenario({ texto: "[reação]" });
+    await db.query("UPDATE lead_messages SET meta = '{\"rawType\": \"reactionMessage\"}'::jsonb WHERE direction = 'inbound'");
+    expect((await runVigiaEtapaTick({ pool: pool(), enviar, env: {} })).casos).toHaveLength(0);
+  });
+
   it("aviso com muitos casos corta em 10 e diz quantos faltam", () => {
     const casos = Array.from({ length: 12 }, (_, i) => ({ client_id: T, empresa: "Advocacia Almeida", campanha: "C", phone: TEL, lead_nome: `L${i}`, message_text: "Sim", minutosParado: 20, etapa: 2 }));
     const texto = montarAviso(casos);
