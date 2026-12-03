@@ -1689,6 +1689,13 @@ export default function LeadImports({
     await executeCreateAndDispatch();
   }
 
+  // F5: editar campanha com lotes em aberto não precisa cancelar e recriar. Salvar (sem disparo deliberado) só grava a
+  // campanha; o servidor passa intervalo, horário e chip aos lotes que não acabaram, e o texto novo já sai pelos passos.
+  async function handleSaveOnly() {
+    setDuplicateWarningState(null);
+    await executeCreateAndDispatch({ deliberateDispatch: false });
+  }
+
   // Prévia da recorrência com o MESMO critério do salvamento: origem, filtros, texto e limite por envio.
   const recurrencePreviewInput = useMemo(() => {
     if (!isRecurring || !activeClientId) return null;
@@ -3379,6 +3386,7 @@ export default function LeadImports({
           pendingRecipientsCount={duplicateWarningState.pendingRecipientsCount}
           onCancelPreviousAndCreate={handleCancelPreviousAndCreate}
           onCreateAnyway={handleCreateAnyway}
+          onSaveOnly={editingCampaignId ? handleSaveOnly : undefined}
           isProcessing={duplicateWarningState.isProcessing}
         />
       )}

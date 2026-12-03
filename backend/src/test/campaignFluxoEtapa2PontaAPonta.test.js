@@ -254,7 +254,7 @@ async function mundo({ continuar = continueCampaignLeadFromReply, opcaoEsperar =
   };
 
   const w = {
-    db, camp, lead, lote,
+    db, camp, lead, lote, chamar,
     // 1. o lote real envia a abertura e grava a espera do lead
     abrir: async () => {
       await routes.runCampaignDispatch({ dispatch: lote, campaign: camp, supabase });
@@ -582,5 +582,43 @@ describe("o passo decide a espera pela resposta", () => {
     w.lote.steps = PASSOS.map((p) => ({ ...p, triggerMode: "immediate" }));
     await w.abrir();
     expect(textos()).toEqual(PASSOS.map((p) => p.text));
+  }, SLOW);
+});
+
+// F5 da reforma do disparo: editar a campanha muda conteúdo e ritmo SEM cancelar nem recriar lotes. Caso de origem:
+// Advocacia Almeida, 02/12 — para mudar o intervalo, a equipe pausou, cancelou 279 lotes e criou 82 novos.
+describe("editar a campanha não cancela nem recria lotes", () => {
+  it("[OBRIGATÓRIO] mudar o intervalo entre envios chega nos lotes que existem; nenhum lote é cancelado ou criado", async () => {
+    const w = await mundo();
+    await w.abrir();
+    const pausado = await w.novoLote("paused", "Pausado pela equipe em 02/12 15:00.", "Lote 2");
+    await w.db.query("UPDATE campaign_dispatches SET dispatch_options = '{\"minWaitSeconds\": 180, \"maxWaitSeconds\": 480, \"evolutionInstanceId\": \"x\"}'::jsonb WHERE id = $1", [pausado.id]);
+    const antes = await w.lotes();
+
+    expect((await w.editar({ dispatchOptions: { minWaitSeconds: 60, maxWaitSeconds: 120 } })).status).toBe(200);
+
+    const depois = await w.lotes();
+    expect(depois.map((l) => [l.id, l.status])).toEqual(antes.map((l) => [l.id, l.status])); // mesmos lotes, mesmo estado
+    const { rows: [l2] } = await w.db.query("SELECT dispatch_options, error_message FROM campaign_dispatches WHERE id = $1", [pausado.id]);
+    expect(l2.dispatch_options).toMatchObject({ minWaitSeconds: 60, maxWaitSeconds: 120, evolutionInstanceId: "x" }); // o resto fica
+    expect(l2.error_message).toBe("Pausado pela equipe em 02/12 15:00.");
+
+    // e o fluxo segue: quem recebeu a abertura e responde recebe a etapa 2
+    expect(await w.responder("Sim.")).toMatchObject({ status: "campaign_step_dispatched" });
+    await esperarEtapa2(w);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] mudar a data: lotes pendentes ganham horário novo no espaço da campanha; o pausado continua pausado", async () => {
+    const w = await mundo();
+    await w.db.query("UPDATE campaign_dispatches SET status = 'done' WHERE id = $1", [w.lote.id]);
+    await w.db.query("UPDATE campaigns SET analytics_meta = jsonb_set(analytics_meta, '{dispatchOptions,batching}', '{\"enabled\": true, \"size\": 30, \"intervalHours\": 3}'::jsonb) WHERE id = $1", [w.camp.id]);
+    const a = await w.novoLote("scheduled", null, "Lote A");
+    const b = await w.novoLote("paused", "Pausado pela equipe em 02/12 15:00.", "Lote B");
+    const base = "2026-12-10T12:00:00.000Z";
+    const out = await w.chamar("PATCH", "/api/campaigns/:id", { params: { id: w.camp.id }, body: { scheduledFor: base } });
+    expect(out.status).toBe(200);
+    const { rows } = await w.db.query("SELECT id, status, scheduled_at FROM campaign_dispatches WHERE id = ANY($1::uuid[]) ORDER BY scheduled_at", [[a.id, b.id]]);
+    expect(rows.map((r) => r.status).sort()).toEqual(["paused", "scheduled"]);
+    expect(new Date(rows[1].scheduled_at) - new Date(rows[0].scheduled_at)).toBe(3 * 60 * 60 * 1000);
   }, SLOW);
 });

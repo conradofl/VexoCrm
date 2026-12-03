@@ -42,6 +42,36 @@ describe("Aviso de Duplicidade e Exclusão em Massa de Disparos", () => {
     expect(onCreateAnyway).toHaveBeenCalledTimes(1);
   });
 
+  it("[OBRIGATÓRIO] F5: editando campanha com lotes, a primeira opção é 'Só salvar as mudanças' (sem cancelar nem recriar)", () => {
+    const onSaveOnly = vi.fn();
+    const onCancelPreviousAndCreate = vi.fn();
+    render(
+      <DuplicateDispatchWarningDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        campaignName="Terço de férias - Servidor Público - 3"
+        pendingDispatchesCount={279}
+        pendingRecipientsCount={2538}
+        onCancelPreviousAndCreate={onCancelPreviousAndCreate}
+        onCreateAnyway={vi.fn()}
+        onSaveOnly={onSaveOnly}
+      />
+    );
+    const botoes = screen.getAllByRole("button").map((b) => b.textContent || "");
+    expect(botoes.findIndex((t) => /Só salvar as mudanças/.test(t))).toBeLessThan(botoes.findIndex((t) => /Cancelar os lotes anteriores/.test(t)));
+    fireEvent.click(screen.getByTestId("duplicate-save-only"));
+    expect(onSaveOnly).toHaveBeenCalledTimes(1);
+    expect(onCancelPreviousAndCreate).not.toHaveBeenCalled();
+  });
+
+  it("criando campanha nova (sem onSaveOnly) não mostra 'Só salvar'", () => {
+    render(
+      <DuplicateDispatchWarningDialog open={true} onOpenChange={vi.fn()} campaignName="X" pendingDispatchesCount={1} pendingRecipientsCount={1}
+        onCancelPreviousAndCreate={vi.fn()} onCreateAnyway={vi.fn()} />
+    );
+    expect(screen.queryByTestId("duplicate-save-only")).toBeNull();
+  });
+
   it("2. DispatchQueueTable impede exclusão de lote 'running' (TRAVA)", () => {
     const mockDispatches: CampaignDispatch[] = [
       {
