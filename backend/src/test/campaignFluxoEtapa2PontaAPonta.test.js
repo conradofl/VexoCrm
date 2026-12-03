@@ -622,3 +622,20 @@ describe("editar a campanha não cancela nem recria lotes", () => {
     expect(new Date(rows[1].scheduled_at) - new Date(rows[0].scheduled_at)).toBe(3 * 60 * 60 * 1000);
   }, SLOW);
 });
+
+// F6 da reforma do disparo, UM MOTOR SÓ: campanha com lotes manda aberturas só pelos lotes. Antes, a resposta de um lead
+// também fazia a fila antiga mandar uma abertura fria ao próximo lead da planilha, em paralelo com os lotes e sem recibo
+// (Container LED, 14 dias até 03/12: 23 aberturas assim).
+describe("um motor só: resposta de lead não dispara abertura pela fila antiga", () => {
+  it("[OBRIGATÓRIO] 'Sim' do lead 1 manda a etapa 2 dele e NADA para o lead 2 (que ainda não recebeu)", async () => {
+    const w = await mundo();
+    await w.abrir();
+    // lead 2 entra na planilha depois da abertura do lead 1 (o lote já rodou): é o "próximo da fila"
+    await w.db.query("INSERT INTO lead_import_items (client_id, import_id, telefone, normalized_data) VALUES ($1, $2, '5534999990002', '{\"nome\": \"Lead 2\"}'::jsonb)", [T, w.camp.import_id]);
+    await w.novoLote("scheduled", null, "Lote 2"); // lote vivo: com a regra antiga, a fila andaria
+    expect(await w.responder("Sim.")).toMatchObject({ status: "campaign_step_dispatched" });
+    await esperarEtapa2(w);
+    await new Promise((r) => timeoutOriginal(r, 300));
+    expect(enviados.filter((e) => e.numero.includes("999990002"))).toHaveLength(0);
+  }, SLOW);
+});

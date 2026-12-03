@@ -221,9 +221,20 @@ function aoEnviar(gancho) {
 describe("PR 2 — agendador retoma a fila adiada (ponta em routes.js)", () => {
   it("[OBRIGATÓRIO] o tick do agendador retoma um adiamento vencido: a fila envia ao próximo lead e o marcador é limpo", async () => {
     const w = await mundo({ nLeads: 3 });
+    // Fila só existe em campanha SEM lote (F6, um motor só): tira o lote do mundo.
+    await w.db.query("DELETE FROM campaign_dispatches WHERE campaign_id = $1", [w.camp.id]);
     await w.db.query("INSERT INTO campaign_queue_deferrals (campaign_id, client_id, reason, retry_after) VALUES ($1, $2, 'send_window', now() - interval '1 minute')", [w.camp.id, T]);
     await w.routes.runDueIndependentDispatches({ limit: 10 });
     expect(enviados).toEqual([w.leads[0].telefone]);
+    const { rows } = await w.db.query("SELECT 1 FROM campaign_queue_deferrals WHERE campaign_id = $1", [w.camp.id]);
+    expect(rows).toHaveLength(0);
+  }, SLOW);
+
+  it("[OBRIGATÓRIO] F6: campanha com lote e adiamento antigo da fila: o tick limpa o adiamento e não manda abertura pela fila", async () => {
+    const w = await mundo({ nLeads: 3 });
+    await w.db.query("INSERT INTO campaign_queue_deferrals (campaign_id, client_id, reason, retry_after) VALUES ($1, $2, 'send_window', now() - interval '1 minute')", [w.camp.id, T]);
+    await w.routes.runDueIndependentDispatches({ limit: 10 });
+    expect(enviados).toHaveLength(0);
     const { rows } = await w.db.query("SELECT 1 FROM campaign_queue_deferrals WHERE campaign_id = $1", [w.camp.id]);
     expect(rows).toHaveLength(0);
   }, SLOW);

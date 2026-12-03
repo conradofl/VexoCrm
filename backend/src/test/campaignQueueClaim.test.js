@@ -199,16 +199,17 @@ describe("fila de leads por resposta — campanha parada não inicia ninguém", 
     const { db, campaign, startNext } = await mundo();
     await db.query("INSERT INTO public.campaign_dispatches (campaign_id, client_id, status) VALUES ($1,$2,'paused'),($1,$2,'done')", [CAMP, T]);
     const res = await startNext({ campaign, clientId: T });
-    expect(res).toMatchObject({ started: false, reason: "no_live_lot" });
+    expect(res).toMatchObject({ started: false, reason: "campaign_uses_lots" });
     expect(enviados).toEqual([]);
   });
 
-  it("com um lote ainda agendado: envia como antes", async () => {
+  // F6 (03/12/2026), um motor só: com lote vivo a fila também NÃO manda (antes mandava abertura fria em paralelo aos lotes).
+  it("[OBRIGATÓRIO] com um lote ainda agendado: a fila não manda; as aberturas são só dos lotes", async () => {
     const { db, campaign, startNext } = await mundo({ leads: 1 });
     await db.query("INSERT INTO public.campaign_dispatches (campaign_id, client_id, status) VALUES ($1,$2,'paused'),($1,$2,'scheduled')", [CAMP, T]);
     const res = await startNext({ campaign, clientId: T });
-    expect(res.started).toBe(true);
-    expect(enviados).toEqual([FONE(1)]);
+    expect(res).toMatchObject({ started: false, reason: "campaign_uses_lots" });
+    expect(enviados).toEqual([]);
   });
 
   it("campanha pausada ou cancelada: não envia", async () => {
