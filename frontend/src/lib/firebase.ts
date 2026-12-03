@@ -1,8 +1,14 @@
 // VexoCrm/src/lib/firebase.ts
+import { GoogleLoginError, decideGoogleLogin } from "@/lib/googleLogin";
 import { FirebaseApp, getApp, getApps, initializeApp } from "firebase/app";
 import {
   Auth,
+  AuthCredential,
   EmailAuthProvider,
+  GoogleAuthProvider,
+  getAdditionalUserInfo,
+  linkWithCredential,
+  signInWithPopup,
   IdTokenResult,
   User,
   createUserWithEmailAndPassword,
@@ -75,8 +81,94 @@ export function getCurrentUser(): User | null {
   return auth.currentUser;
 }
 
+// Entrar com Google (03/12/2026). Enquanto a conferência "é usuário do Vexo?" roda, o app não vê o login: senão ele
+// navegaria para dentro antes de a conta desconhecida ser apagada.
+let googleCheckPending = false;
+const authListeners = new Set<(user: User | null) => void>();
+let authUnsubscribe: (() => void) | null = null;
+
+function emitAuth(user: User | null) {
+  for (const cb of authListeners) cb(user);
+}
+
 export function onAuthChange(callback: (user: User | null) => void): () => void {
-  return onAuthStateChanged(auth, callback);
+  authListeners.add(callback);
+  if (!authUnsubscribe) {
+    authUnsubscribe = onAuthStateChanged(auth, (user) => {
+      if (googleCheckPending) return;
+      emitAuth(user);
+    });
+  }
+  return () => {
+    authListeners.delete(callback);
+    if (authListeners.size === 0 && authUnsubscribe) {
+      authUnsubscribe();
+      authUnsubscribe = null;
+    }
+  };
+}
+
+/** Conta do Google que ainda precisa ser ligada a uma conta de senha (mesmo e-mail). */
+let pendingGoogleLink: { email: string; credential: AuthCredential } | null = null;
+
+export function getPendingGoogleLinkEmail(): string | null {
+  return pendingGoogleLink?.email ?? null;
+}
+
+/** Depois do login com senha: liga o Google guardado, se o e-mail bater. Falha aqui não derruba o login. */
+export async function linkPendingGoogleCredential(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!pendingGoogleLink || !user?.email) return false;
+  if (user.email.toLowerCase() !== pendingGoogleLink.email.toLowerCase()) return false;
+  try {
+    await linkWithCredential(user, pendingGoogleLink.credential);
+    pendingGoogleLink = null;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Entrar com Google. Só entra quem já é usuário do Vexo: conta nova criada pelo Google é apagada na hora e o login é
+ * recusado. Permissões continuam as do usuário (claims do Firebase). E-mail que já entra com senha (fora do Gmail)
+ * vira "ligar contas": o erro traz o e-mail e o Login pede a senha uma vez.
+ */
+export async function loginWithGoogle(): Promise<User> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  googleCheckPending = true;
+  try {
+    let cred;
+    try {
+      cred = await signInWithPopup(auth, provider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "auth/account-exists-with-different-credential") {
+        const credential = GoogleAuthProvider.credentialFromError(err as never);
+        const email = (err as { customData?: { email?: string } })?.customData?.email || "";
+        if (credential && email) pendingGoogleLink = { email, credential };
+        throw new GoogleLoginError("needs_link", email);
+      }
+      throw err;
+    }
+    const decision = decideGoogleLogin({
+      isNewUser: getAdditionalUserInfo(cred)?.isNewUser === true,
+      claims: (await cred.user.getIdTokenResult(true)).claims,
+    });
+    if (decision === "delete_and_refuse") {
+      await cred.user.delete().catch(() => signOut(auth));
+      throw new GoogleLoginError("not_registered", cred.user.email || "");
+    }
+    if (decision === "refuse") {
+      await signOut(auth);
+      throw new GoogleLoginError("not_registered", cred.user.email || "");
+    }
+    return cred.user;
+  } finally {
+    googleCheckPending = false;
+    emitAuth(auth.currentUser);
+  }
 }
 
 export async function resetPassword(email: string): Promise<void> {
