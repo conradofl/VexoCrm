@@ -9,6 +9,7 @@ import React from "react";
 
 // Mock de hooks
 vi.mock("@/hooks/useCampanhas", () => ({
+  useJornadaContagem: () => ({ data: undefined, isLoading: false }),
   useCampaignRecipients: vi.fn((campaignId, statusFilter) => ({
     data: {
       campaignName: "Campanha Bia do Spazio",
