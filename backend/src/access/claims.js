@@ -867,11 +867,17 @@ export function extractManagedAccessClaims(rawClaims = {}, identity = {}) {
 export function buildAccessProfile(decodedToken) {
   const claims = extractManagedAccessClaims(decodedToken, decodedToken);
   const email = normalizeString(decodedToken.email);
-  const isFounderMaster = email === "conradofinzi@gmail.com" || email?.endsWith("@vexoia.com") || claims.role === "superadmin";
+  // Atalho do fundador por e-mail só com e-mail VERIFICADO (03/12/2026). O Firebase deixa qualquer um criar conta com
+  // senha usando qualquer e-mail (sem verificar): "alguem@vexoia.com" ou "conradofinzi@gmail.com" (que não existia)
+  // virava superadmin. Hoje ninguém entra por este atalho; o Conrado entra pelas claims (isAdmin).
+  const emailVerified = decodedToken.email_verified === true;
+  const isFounderEmail = email === "conradofinzi@gmail.com" || Boolean(email?.endsWith("@vexoia.com"));
+  const isFounderMaster = (emailVerified && isFounderEmail) || claims.role === "superadmin";
 
   return {
     uid: decodedToken.uid,
     email,
+    emailVerified,
     role: isFounderMaster ? "superadmin" : claims.role,
     isAdmin: isFounderMaster ? true : claims.isAdmin,
     accessPreset: isFounderMaster ? "diretoria" : claims.accessPreset,
