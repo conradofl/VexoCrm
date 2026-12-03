@@ -6,6 +6,12 @@
 // Uso: npx playwright test --config playwright.harness.config.ts campanha-redesenho
 import { expect, test, type Page } from "@playwright/test";
 
+/** A gaveta do editor cobre a tela no celular: fecha antes de tocar em outra coisa (como a pessoa faria). */
+async function fecharGaveta(page: Page) {
+  const fechar = page.getByTestId("journey-panel").getByRole("button", { name: "Fechar" });
+  if (await fechar.isVisible().catch(() => false)) await fechar.click();
+}
+
 const CRIAR = "/e2e/harness/campanha-redesenho.html?tela=criar";
 const GERENCIAR = "/e2e/harness/campanha-redesenho.html?tela=gerenciar";
 
@@ -72,10 +78,14 @@ for (const vp of [
       await expect(page.getByTestId("journey-builder")).toBeVisible();
       await semRolagemLateral(page);
 
+      await fecharGaveta(page);
+
       await page.getByTestId("journey-node-resposta").click();
       await expect(page.getByTestId("journey-panel").getByRole("heading", { name: "Quando o lead responder" })).toBeInViewport();
       await page.waitForTimeout(500);
       await naJanela(page, "journey-panel");
+
+      await fecharGaveta(page);
 
       await page.getByTestId("journey-node-passo-2").click();
       await expect(page.getByTestId("journey-panel").getByRole("heading", { name: "Mensagem 2" })).toBeVisible();
@@ -86,10 +96,13 @@ for (const vp of [
       // O gatilho "após resposta" aparece no mapa como uma espera, em palavras.
       await expect(page.getByText("espera o lead responder")).toBeVisible();
 
+      await fecharGaveta(page);
       await page.getByRole("group", { name: "Adicionar mensagem" }).getByRole("button", { name: /Link/ }).click();
       await expect(page.getByTestId("journey-node-passo-3")).toBeVisible();
       await expect(page.getByTestId("journey-panel").getByRole("heading", { name: "Mensagem 3" })).toBeInViewport();
       await expect(page.getByTestId("journey-node-passo-3")).toContainText("Falta o endereço do link");
+
+      await fecharGaveta(page);
 
       await page.getByTestId("journey-node-inicio").click();
       await expect(page.getByTestId("journey-panel").getByRole("heading", { name: "Quando começar" })).toBeInViewport();

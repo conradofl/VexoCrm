@@ -13,6 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import type { Campaign } from "@/hooks/useCampanhas";
+import { abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -199,6 +200,7 @@ describe("BLOCO 2 — Editar recarrega o público", () => {
     expect(audienceRequests[0].tags).toEqual(["VIP", "Proposta"]);
 
     // Verifica que a tela mudou para o formulário e exibiu o banner de público ativo
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByText(/Público do Banco de Dados Ativo/i)).toBeInTheDocument();
       expect(screen.getByText(/2 leads/i)).toBeInTheDocument();
@@ -246,6 +248,7 @@ describe("BLOCO 2 — Editar recarrega o público", () => {
     fireEvent.click(editBtn);
 
     // Verifica que a mensagem de aviso de campanha legada aparece em uma linha
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(
         screen.getByText(/Esta campanha foi criada antes do registro de público e o público precisa ser remontado/i)
@@ -332,6 +335,7 @@ describe("BLOCO 2 — Editar recarrega o público", () => {
     });
 
     // O banner na tela também mostra a contagem real e a divergência
+    await abrirPontoQuandoAparecer("publico");
     expect(screen.getByText(/carregados 3 leads/i)).toBeInTheDocument();
     expect(screen.getByText(/eram 5/i)).toBeInTheDocument();
   });

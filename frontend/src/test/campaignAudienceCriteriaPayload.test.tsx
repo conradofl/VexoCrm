@@ -11,7 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import LeadImports from "@/pages/LeadImports";
 import { saveCampaignWithSelfHeal } from "@/hooks/useCampanhas";
-import { abrirPontoDaJornada } from "./helpers/jornada";
+import { abrirPontoDaJornada, abrirPontoQuandoAparecer } from "./helpers/jornada";
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -157,6 +157,7 @@ describe("BLOCO 1 — Gravação de audienceCriteria no frontend", () => {
     renderLeadImports();
 
     // Aguarda carregar o público
+    await abrirPontoQuandoAparecer("publico");
     await waitFor(() => {
       expect(screen.getByText(/Público do Banco de Dados Ativo/i)).toBeInTheDocument();
       expect(screen.getByText(/2 leads/i)).toBeInTheDocument();
