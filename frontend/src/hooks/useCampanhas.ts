@@ -290,6 +290,8 @@ export interface CampaignLead {
 export interface CreateCampaignPayload {
   name: string;
   clientId: string;
+  /** "draft": cria como rascunho (o servidor já aceita; usado pelo "Criar campanha com o Vex"). */
+  status?: "draft";
   importId?: string | null;
   /** Varias planilhas de uma vez. Quando vem preenchido, prevalece sobre importId. */
   importIds?: string[];

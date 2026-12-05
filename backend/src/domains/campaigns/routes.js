@@ -24,6 +24,7 @@
 // Corpo do interval em si e byte-a-byte identico ao original.
 
 import { dispatchAudienceArgs, dispatchAudienceSegmentation } from "../../campaign/audience.js";
+import { registerVexCampaignRoutes } from "./vexRoutes.js";
 import { contarJornada } from "../../campaign/jornadaContagem.js";
 import { REPEAT_DECISION, REPEAT_PAUSE_MARKER, findLeadsReachedByOtherCampaigns, repeatDecisionOf, summarizeReached } from "../../campaign/repeatContact.js";
 import { createDueDispatchRunner } from "../../campaign/dueDispatchScheduler.js";
@@ -850,6 +851,9 @@ export function registerCampaignsRoutes(app, deps) {
   // ─────────────────────────────────────────────────────────────
 
   // GET /api/campaigns — lista campanhas do usuário
+  // "Criar campanha com o Vex" (05/12/2026): só escreve os textos; o rascunho a tela cria pelas rotas de sempre.
+  registerVexCampaignRoutes(app, { requireFirebaseAuth, requireCampaignDispatchAccess, resolveAuthorizedClientId, sendError, normalizeTenantKey, getClientName });
+
   app.get("/api/campaigns/ai/status", requireFirebaseAuth, requireCampaignDispatchAccess, async (_req, res) => {
     res.json(getGroqCampaignAiStatus());
   });
