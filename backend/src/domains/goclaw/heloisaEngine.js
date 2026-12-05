@@ -10,6 +10,7 @@
  */
 
 import { pgDatabasePool } from "../../services/database.js";
+import { criarRascunhoVex } from "../../services/vexCampanha.js";
 import { phoneDigits } from "../../services/canonicalPhone.js";
 import {
   sendTextMessageViaEvolution,
@@ -3081,6 +3082,28 @@ export const HELOISA_TOOLS = [
   {
     type: "function",
     function: {
+      name: "vex_criar_rascunho_campanha",
+      description: "Chama o Vex, o agente que monta campanha de disparo de WhatsApp no Vexo para um cliente (da GD ou da Vexo). Use quando pedirem 'Vex', 'campanha de disparo', 'monta uma campanha', 'disparo para os clientes do X'. O Vex escreve a abertura (só texto, 12 variações), o conteúdo que sai depois da resposta e o passo de link, e salva SÓ COMO RASCUNHO na empresa do cliente no Vexo. Nunca dispara: quem revisa escolhe o chip e dispara. Precisa do cliente e do público (tag ou planilha); se faltar o público, pergunte antes de chamar.",
+      parameters: {
+        type: "object",
+        properties: {
+          cliente: { type: "string", description: "Nome do cliente/empresa (ex: UDI Capas, Nous Gestão, Tinge Brasil)" },
+          objetivo: { type: "string", description: "O que a campanha quer (ex: trazer cliente antigo de volta, vender a promoção de Natal)" },
+          oferta: { type: "string", description: "Oferta ou conteúdo que vai depois da resposta (preço, condição, prazo)" },
+          publico_tag: { type: "string", description: "Tag dos leads na empresa do cliente (ex: Clientes CL). Use esta OU publico_planilha" },
+          publico_planilha: { type: "string", description: "Nome da planilha já importada na empresa do cliente. Use esta OU publico_tag" },
+          quantidade: { type: "number", description: "Quantos leads tirar da tag (padrão 50, máximo 200)" },
+          link: { type: "string", description: "Link completo (https://...) que vai num passo de link depois da resposta. Opcional" },
+          nome_campanha: { type: "string", description: "Nome do rascunho. Opcional" },
+          observacoes: { type: "string", description: "Tom, detalhes e qualquer pedido extra da equipe" },
+        },
+        required: ["cliente"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "executar_onboarding_cliente",
       description: "Executa o onboarding operacional completo de um cliente da Geração Digital: cria as 4 pastas no Google Drive, cria o grupo interno no WhatsApp (PASTA: CLIENTE), cria o grupo com o cliente no WhatsApp (MÁQUINA DE VENDAS: CLIENTE), envia mensagem de boas-vindas e atualiza o estado para GRUPOS_CRIADOS.",
       parameters: {
@@ -3777,7 +3800,9 @@ export async function processarMensagemHeloisa({
     console.log(`[Heloísa] Executando tool "${fnName}":`, args);
 
     let resultado = null;
-    if (fnName === "executar_onboarding_cliente") {
+    if (fnName === "vex_criar_rascunho_campanha") {
+      resultado = await criarRascunhoVex(args, { pool, pedidoPor: diretor?.nome || null });
+    } else if (fnName === "executar_onboarding_cliente") {
       resultado = await executarOnboardingCliente(args, pool, instanceName, diretor);
     } else if (fnName === "cadastrar_cliente") {
       resultado = await executarCadastrarCliente(args, pool);
@@ -4192,7 +4217,9 @@ ${compromissosTexto}
     console.log(`[Heloísa Voz] Executando ferramenta "${fnName}":`, args);
     let resultado = null;
 
-    if (fnName === "executar_onboarding_cliente") {
+    if (fnName === "vex_criar_rascunho_campanha") {
+      resultado = await criarRascunhoVex(args, { pool, pedidoPor: diretorVoz?.nome || null });
+    } else if (fnName === "executar_onboarding_cliente") {
       resultado = await executarOnboardingCliente(args, pool, instanceName, diretorVoz);
     } else if (fnName === "cadastrar_cliente") {
       resultado = await executarCadastrarCliente(args, pool);
