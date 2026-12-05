@@ -85,8 +85,25 @@ export function conferirPasso1(sequencia, opcoes = {}) {
 }
 
 // ---------- sequência ----------
-export function montarSequencia({ abertura, variacoes = [], porta = [], link = null }) {
-  const seq = [{ id: "vex-abertura", order: 1, enabled: true, triggerMode: "immediate", delayAfterSeconds: 5, buttons: [], image: null, type: "text", text: abertura, textVariants: variacoes }];
+// Formatos (Vex dentro do Vexo, 05/12/2026): "conversa" (abertura + conteúdo depois da resposta), "pergunta"
+// (abertura com 1 Sim / 2 Não: Sim abre o conteúdo, Não encerra só esta campanha) e "convite" (abertura + uma frase e o
+// link da página). Em todos a abertura é só texto.
+export const VEX_FORMATOS = ["conversa", "pergunta", "convite"];
+export const OPCOES_PERGUNTA = "\n\n1. Sim\n2. Não";
+
+export function montarSequencia({ abertura, variacoes = [], porta = [], link = null, formato = "conversa" }) {
+  const pergunta = formato === "pergunta";
+  const comOpcoes = (t) => (pergunta ? `${String(t).trim()}${OPCOES_PERGUNTA}` : t);
+  const seq = [{ id: "vex-abertura", order: 1, enabled: true, triggerMode: "immediate", delayAfterSeconds: 5, buttons: [], image: null, type: "text", text: comOpcoes(abertura), textVariants: variacoes.map(comOpcoes) }];
+  if (pergunta) {
+    seq[0].reply = {
+      options: [
+        { id: "vex-sim", number: 1, label: "Sim", aliases: ["quero", "pode", "claro"], goTo: "vex-porta-1", end: null },
+        { id: "vex-nao", number: 2, label: "Não", aliases: ["nao", "agora não", "agora nao"], goTo: null, end: "close" },
+      ],
+      timeout: null,
+    };
+  }
   porta.forEach((texto, i) => {
     seq.push({ id: `vex-porta-${i + 1}`, order: seq.length + 1, enabled: true, triggerMode: i === 0 ? "after_reply" : "with_previous", delayAfterSeconds: 3, buttons: [], image: null, type: "text", text: texto, textVariants: [] });
   });
@@ -109,13 +126,25 @@ export function opcoesDeDisparo() {
 // ---------- textos ----------
 const PROIBIDO = /assistente|sou (uma|a) ia|intelig[eê]ncia artificial|rob[oô]|—/i;
 
-export async function escreverTextos({ cliente, objetivo, oferta, publico, observacoes, temLink }, llm = callLlmChatCompletion) {
-  const sistema = `Você é o Vex e escreve campanhas de WhatsApp para pequenas empresas brasileiras, clientes da agência Geração Digital.
+const REGRA_ABERTURA = {
+  conversa: `- "abertura": a primeira mensagem. Curta (até 160 caracteres), com um gancho que dê vontade de responder. SÓ TEXTO: sem link, sem citar foto, vídeo ou anexo. Não despeja a oferta: ela vem depois da resposta.`,
+  pergunta: `- "abertura": a primeira mensagem, uma PERGUNTA de sim ou não, curta (até 140 caracteres), que convide a pessoa a querer saber mais. SÓ TEXTO: sem link, sem citar foto, vídeo ou anexo. Não escreva as opções 1 e 2: o sistema coloca "1. Sim / 2. Não" embaixo.`,
+  convite: `- "abertura": a primeira mensagem, um convite curto (até 160 caracteres) com gancho, que dê vontade de responder. SÓ TEXTO: sem link, sem citar foto, vídeo ou anexo.`,
+};
+const REGRA_PORTA = {
+  conversa: (temLink) => `- "porta": de 1 a 3 mensagens curtas que saem logo depois que a pessoa responder, com o conteúdo e a oferta, fechando com uma pergunta simples.${temLink ? " O link vai sozinho logo depois da porta: a porta prepara o link e não o escreve." : ""}`,
+  pergunta: (temLink) => `- "porta": de 1 a 3 mensagens curtas que saem quando a pessoa responde SIM, com o conteúdo e a oferta, fechando com uma pergunta simples.${temLink ? " O link vai sozinho logo depois da porta: a porta prepara o link e não o escreve." : ""}`,
+  convite: () => `- "porta": UMA mensagem curta que sai depois que a pessoa responder e prepara o link da página, que vai sozinho logo em seguida (não escreva o link).`,
+};
+
+export async function escreverTextos({ cliente, objetivo, oferta, publico, observacoes, temLink, formato = "conversa" }, llm = callLlmChatCompletion) {
+  const fmt = VEX_FORMATOS.includes(formato) ? formato : "conversa";
+  const sistema = `Você é o Vex e escreve campanhas de WhatsApp para pequenas empresas brasileiras.
 Escreva como uma pessoa comum no celular: curto, natural, sem cara de propaganda e sem frase pronta. Português do Brasil. Sem travessão. No máximo 1 emoji por mensagem. Nunca diga que é assistente, robô ou IA.
 REGRAS FIXAS:
-- "abertura": a primeira mensagem. Curta (até 160 caracteres), com um gancho que dê vontade de responder. SÓ TEXTO: sem link, sem citar foto, vídeo ou anexo. Não despeja a oferta: ela vem depois da resposta.
+${REGRA_ABERTURA[fmt]}
 - "variacoes": ${VARIACOES - 1} outras aberturas, mesmo sentido, jeitos diferentes.
-- "porta": de 1 a 3 mensagens curtas que saem logo depois que a pessoa responder, com o conteúdo e a oferta, fechando com uma pergunta simples.${temLink ? " O link vai sozinho logo depois da porta: a porta prepara o link e não o escreve." : ""}
+${REGRA_PORTA[fmt](temLink)}
 - "resumo": uma frase dizendo o que a campanha manda e o que vem depois.
 Responda só JSON: {"abertura":"...","variacoes":["..."],"porta":["..."],"resumo":"..."}`;
   const pedido = [
@@ -137,7 +166,7 @@ Responda só JSON: {"abertura":"...","variacoes":["..."],"porta":["..."],"resumo
     }
     const limpa = (t) => String(t || "").trim();
     const aberturas = [...new Set([limpa(r?.abertura), ...(Array.isArray(r?.variacoes) ? r.variacoes.map(limpa) : [])].filter(Boolean))];
-    const porta = (Array.isArray(r?.porta) ? r.porta.map(limpa) : []).filter(Boolean).slice(0, 3);
+    const porta = (Array.isArray(r?.porta) ? r.porta.map(limpa) : []).filter(Boolean).slice(0, fmt === "convite" ? 1 : 3);
     const ruim = [...aberturas, ...porta].find((t) => PROIBIDO.test(t) || TEM_LINK.test(t) || t.length > 500)
       || aberturas.find((t) => t.length > 200);
     if (aberturas.length < 9 || !porta.length || ruim !== undefined) {
@@ -249,5 +278,48 @@ export async function criarRascunhoVex(args = {}, { pool, env = process.env, fet
     porta: textos.porta,
     link,
     aviso: "Ficou como RASCUNHO, sem chip e sem disparo. Revise na tela de Campanhas da empresa do cliente, escolha o chip e dispare.",
+  };
+}
+
+// ---------- Vex dentro do Vexo (tela "Criar campanha com o Vex", 05/12/2026) ----------
+/**
+ * Escreve a campanha para a tela. Só devolve textos e a sequência: quem cria o rascunho é a própria tela, pelas mesmas
+ * rotas de sempre (separar lote, criar campanha). Nunca grava nada e nunca dispara.
+ * Devolve { ok, analyticsMeta, abertura, variacoes, porta, resumo } ou { ok:false, erro }.
+ */
+export async function escreverCampanhaVex({ empresa, oferta, link, formato, publico, pedidoPor = null }, { llm = callLlmChatCompletion } = {}) {
+  const falha = (erro) => ({ ok: false, erro });
+  const textoOferta = String(oferta || "").trim();
+  if (textoOferta.length < 10) return falha("Conte em poucas palavras o que você vende (pelo menos uma frase).");
+  if (textoOferta.length > 2000) return falha("A descrição passou de 2000 caracteres. Resuma o essencial.");
+  const fmt = VEX_FORMATOS.includes(formato) ? formato : "conversa";
+  const url = String(link || "").trim() || null;
+  if (url && !/^https?:\/\/\S+\.\S+$/i.test(url)) return falha(`O link "${url}" não parece um endereço completo (precisa começar com https://).`);
+  if (fmt === "convite" && !url) return falha("O formato Convite para a página precisa do link da página.");
+
+  let textos;
+  try {
+    textos = await escreverTextos({ cliente: empresa || "a empresa", oferta: textoOferta, publico, temLink: !!url, formato: fmt }, llm);
+  } catch (e) {
+    return falha(e.message);
+  }
+  const sequence = montarSequencia({ ...textos, link: url, formato: fmt });
+  const dispatchOptions = opcoesDeDisparo();
+  const problema = conferirPasso1(sequence, dispatchOptions);
+  if (problema) return falha(`Recusei a campanha: ${problema}. A primeira mensagem tem que ser só texto.`);
+  return {
+    ok: true,
+    analyticsMeta: {
+      message: null,
+      sequence,
+      segmentation: { filters: [] },
+      dispatchOptions,
+      vex: { origem: "crm", formato: fmt, pedidoPor: pedidoPor || null, resumo: textos.resumo, em: new Date().toISOString() },
+    },
+    abertura: sequence[0].text,
+    variacoes: textos.variacoes.length,
+    porta: textos.porta,
+    link: url,
+    resumo: textos.resumo,
   };
 }

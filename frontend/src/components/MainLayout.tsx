@@ -3,6 +3,7 @@ import { CrmClientProvider } from "@/contexts/CrmClientContext";
 import { useSmartLinkAlerts } from "@/hooks/useSmartLinkAlerts";
 import { Outlet } from "react-router-dom";
 import { HeloisaVoiceOrb } from "@/components/HeloisaVoiceOrb";
+import { MOSTRAR_BOLHA_WANDINHA } from "@/lib/featureFlags";
 
 function SmartLinkAlertsListener() {
   useSmartLinkAlerts();
@@ -24,7 +25,7 @@ export function MainLayout() {
             <Outlet />
           </main>
         </div>
-        <HeloisaVoiceOrb />
+        {MOSTRAR_BOLHA_WANDINHA && <HeloisaVoiceOrb />}
       </CrmClientProvider>
     </div>
   );

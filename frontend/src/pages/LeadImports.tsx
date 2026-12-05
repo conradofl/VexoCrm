@@ -128,6 +128,9 @@ import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
 import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
 import { DispatchPromptDialog } from "./LeadImports/DispatchPromptDialog";
 import { MagicCreatorModal } from "@/components/campaigns/MagicCreatorModal";
+import { VexCampaignButton, VexCampaignWizard } from "@/components/campaigns/vex/VexCampaignWizard";
+import { lerTagsVex, montarRascunhoVex, registrarEventoVex } from "@/components/campaigns/vex/vexApi";
+import { MOSTRAR_CRIAR_COM_IA, VEX_COM_MATERIAIS } from "@/lib/featureFlags";
 import { LEAD_INTERVAL_DEFAULT_MAX_SECONDS, LEAD_INTERVAL_DEFAULT_MIN_SECONDS, validateLeadInterval, withLeadIntervalDefaults } from "@/lib/leadInterval";
 import { baixarCsvDoServidorComoXlsx, nomeArquivoSeguro } from "@/lib/planilha";
 
@@ -703,6 +706,10 @@ export default function LeadImports({
   } | null>(null);
 
   const [isMagicCreatorOpen, setIsMagicCreatorOpen] = useState(false);
+  // "Criar campanha com o Vex" (05/12/2026): o Vex escreve, a tela cria o rascunho, a pessoa dispara na Jornada.
+  const [isVexOpen, setIsVexOpen] = useState(false);
+  const [vexTags, setVexTags] = useState<{ nome: string; leads: number }[]>([]);
+  const vexCriadoRef = useRef<Campaign | null>(null);
 
   const handleApplyMagicCampaign = useCallback((result: MagicCampaignResult) => {
     if (result.campaignName) {
@@ -2333,6 +2340,14 @@ export default function LeadImports({
     }
   };
 
+  const abrirVex = () => {
+    if (!activeClientId) return;
+    vexCriadoRef.current = null;
+    setIsVexOpen(true);
+    registrarEventoVex(getIdToken, activeClientId, "aberto");
+    void lerTagsVex(getIdToken, activeClientId).then(setVexTags).catch(() => setVexTags([]));
+  };
+
   const handleEditCampaign = (c: Campaign) => {
     if (!c || !c.id) {
       toast({
@@ -2786,13 +2801,18 @@ export default function LeadImports({
       title={title}
       subtitle={subtitle}
       titleExtra={
-        <button
-          type="button"
-          onClick={() => setIsMagicCreatorOpen(true)}
-          className="bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-md shadow-indigo-500/20 font-medium px-3.5 py-1.5 rounded-lg flex items-center gap-2 text-xs transition-all active:scale-95"
-        >
-          ✨ Criar com IA
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeClientId && <VexCampaignButton onClick={abrirVex} />}
+          {MOSTRAR_CRIAR_COM_IA && (
+            <button
+              type="button"
+              onClick={() => setIsMagicCreatorOpen(true)}
+              className="bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 hover:from-violet-500 hover:to-indigo-500 text-white shadow-md shadow-indigo-500/20 font-medium px-3.5 py-1.5 rounded-lg flex items-center gap-2 text-xs transition-all active:scale-95"
+            >
+              ✨ Criar com IA
+            </button>
+          )}
+        </div>
       }
       headerRight={headerRight}
       spacing="space-y-6"
@@ -3429,6 +3449,38 @@ export default function LeadImports({
           void refetchDispatches();
         }}
       />
+
+      {isVexOpen && activeClientId && (
+        <VexCampaignWizard
+          open={isVexOpen}
+          onOpenChange={(aberto) => {
+            if (!aberto && !vexCriadoRef.current) registrarEventoVex(getIdToken, activeClientId, "desistiu");
+            setIsVexOpen(aberto);
+          }}
+          comMateriais={VEX_COM_MATERIAIS}
+          tags={vexTags}
+          planilhas={imports.map((imp) => ({ id: imp.id, nome: imp.source_name, leads: Number(imp.imported_rows) || 0 }))}
+          onMontar={async (pedido) => {
+            const { campaign, rascunho } = await montarRascunhoVex({
+              getIdToken,
+              clientId: activeClientId,
+              pedido,
+              planilhas: imports.map((imp) => ({ id: imp.id, nome: imp.source_name, leads: Number(imp.imported_rows) || 0 })),
+              createCampaign: createCampaign.mutateAsync,
+            });
+            vexCriadoRef.current = campaign;
+            registrarEventoVex(getIdToken, activeClientId, "rascunho_criado", campaign.id);
+            void refetchImports();
+            void refetchCampaigns();
+            return rascunho;
+          }}
+          onAbrirNaJornada={() => {
+            const criada = vexCriadoRef.current;
+            setIsVexOpen(false);
+            if (criada) handleEditCampaign(criada);
+          }}
+        />
+      )}
 
       {isMagicCreatorOpen && (
         <MagicCreatorModal
