@@ -99,6 +99,8 @@ vi.mock("../campaign-outbound.js", async (importOriginal) => {
 });
 
 let mockSimulateOldSchema = false;
+// Bastões já dados na campanha, por chip fechador (a vez exata conta em campaign_lead_state).
+let mockBastoesPorChip = {};
 
 vi.mock("../services/database.js", () => {
   const createChain = (table) => {
@@ -163,6 +165,9 @@ vi.mock("../services/database.js", () => {
     },
     pgDatabasePool: {
       query: vi.fn(async (sql, params) => {
+        if (sql.includes("FROM public.campaign_lead_state") && sql.includes("handoffTargetChipId")) {
+          return { rows: Object.entries(mockBastoesPorChip).map(([chip_id, bastoes]) => ({ chip_id, bastoes })) };
+        }
         if (sql.includes("FROM public.campaign_dispatch_runs")) {
           return { rows: [{ evolution_instance_id: "chip-a-batedor-uuid" }] };
         }
@@ -191,6 +196,7 @@ describe("Passagem de Bastão entre Chips na Campanha (Transbordo / Handoff Ativ
     mockUpdatedProgressPatches = [];
     mockHealthStatus = { state: "open" };
     mockSimulateOldSchema = false;
+    mockBastoesPorChip = {};
 
     mockCampaignData = {
       id: "camp-handoff-1",
@@ -373,7 +379,7 @@ describe("Passagem de Bastão entre Chips na Campanha (Transbordo / Handoff Ativ
   });
 
   describe("Teste 4: Rodízio de Múltiplos Chips no Transbordo (Round-Robin)", () => {
-    it("distribui os leads circularmente entre os chips fechadores selecionados", async () => {
+    it("alterna exato: cada bastão vai para o chip fechador com menos bastões na campanha, não pela posição do lead", async () => {
       const multiChipCampaign = {
         ...mockCampaignData,
         analytics_meta: {
@@ -385,7 +391,7 @@ describe("Passagem de Bastão entre Chips na Campanha (Transbordo / Handoff Ativ
         },
       };
 
-      // Lead 0 -> índice 0 % 2 = 0 -> Chip B
+      // Nenhum bastão ainda -> empate -> primeiro da tela (Chip B)
       const handoffResult0 = await executeCampaignChipHandoff({
         clientId: "tenant-vexo",
         campaign: multiChipCampaign,
@@ -400,7 +406,8 @@ describe("Passagem de Bastão entre Chips na Campanha (Transbordo / Handoff Ativ
       expect(handoffResult0.transferredTo).toBe("CHIP FECHADOR");
       expect(handoffResult0.targetChipIndex).toBe(0);
 
-      // Lead 1 -> índice 1 % 2 = 1 -> Chip C
+      // Chip B já tem 1 -> Chip C
+      mockBastoesPorChip = { "chip-b-fechador-uuid": 1 };
       const handoffResult1 = await executeCampaignChipHandoff({
         clientId: "tenant-vexo",
         campaign: multiChipCampaign,
@@ -415,7 +422,8 @@ describe("Passagem de Bastão entre Chips na Campanha (Transbordo / Handoff Ativ
       expect(handoffResult1.transferredTo).toBe("CHIP CONSULTOR 2");
       expect(handoffResult1.targetChipIndex).toBe(1);
 
-      // Lead 2 -> índice 2 % 2 = 0 -> Chip B novamente
+      // 1 a 1 -> empate -> Chip B de novo
+      mockBastoesPorChip = { "chip-b-fechador-uuid": 1, "chip-c-consultor2-uuid": 1 };
       const handoffResult2 = await executeCampaignChipHandoff({
         clientId: "tenant-vexo",
         campaign: multiChipCampaign,

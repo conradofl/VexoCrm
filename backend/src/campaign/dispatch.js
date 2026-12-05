@@ -66,6 +66,7 @@ import { splitProgressPatch, sqlPatchCampaignProgress } from "./progressSql.js";
 import { compararAndamentoComTabela } from "./leadStateShadow.js";
 import { evaluateReplyContinuation, isCampaignEnded, isCampaignStopped, queueAllowedByLots, readInboundShape } from "./replyGuard.js";
 import { afterSegment, decideBranchReply, pendingReplyTimeoutDays, segmentEndIndex, sequenceHasBranches } from "./replyBranch.js";
+import { darLeadAoDonoDoBastao, escolherChipDoBastao } from "./handoffOwner.js";
 
 const { appendLeadMessage } = createLeadMessaging({
   supabase,
@@ -2381,7 +2382,13 @@ export async function executeCampaignChipHandoff({
     const digits = String(phone || "").replace(/\D/g, "");
     rawLeadIndex = digits ? Number(digits.slice(-4)) : 0;
   }
-  const targetChipIndex = Math.abs(Number(rawLeadIndex) || 0) % targetChipIds.length;
+  // Vez exata (05/12/2026): o chip fechador com menos bastões nesta campanha; a posição do lead fica só de reserva.
+  const targetChipIndex = await escolherChipDoBastao({
+    pool: pgDatabasePool,
+    campaignId: campaign.id,
+    chipIds: targetChipIds,
+    fallbackIndex: Math.abs(Number(rawLeadIndex) || 0) % targetChipIds.length,
+  });
   const targetHandoffChipId = targetChipIds[targetChipIndex];
 
   if (!targetHandoffChipId) {
@@ -2599,6 +2606,21 @@ export async function executeCampaignChipHandoff({
     });
   }
 
+  // Distribuição de leads ligada: o lead passa a ser do dono do chip que recebeu o bastão (handoffOwner.js).
+  const chipAInstance = (instances || []).find((i) => {
+    const nome = String(chipAName || "").toLowerCase();
+    if (!nome) return false;
+    const slug = extractEvolutionInstanceSlug(i.dispatch_webhook_url);
+    return String(i.name || "").toLowerCase() === nome || (slug && slug.toLowerCase() === nome);
+  });
+  const newOwner = await darLeadAoDonoDoBastao({
+    pool: pgDatabasePool,
+    clientId,
+    chipBId: chipB.id,
+    chipAId: chipAInstance?.id || null,
+    phoneVariants: [phone, ...Array.from(buildPhoneLookupVariants(phone) || [])],
+  });
+
   // Atualizar na tabela leads o campo assigned_chip: chipB.name e lead_temperature: 'quente'
   try {
     const phoneVariants = Array.from(buildPhoneLookupVariants(phone) || [phone]);
@@ -2635,6 +2657,7 @@ export async function executeCampaignChipHandoff({
     targetChipId: chipB.id,
     targetChipIndex,
     totalHandoffChips: targetChipIds.length,
+    newOwner,
     bridgingSent,
     openerSent: true,
   };
