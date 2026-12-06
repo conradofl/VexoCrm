@@ -936,7 +936,8 @@ export function buildImagePayload(phone, step, context = {}) {
     filename: step.image?.name || "imagem.jpg",
     mimeType: parsedImage?.mimeType || step.image?.type || "image/jpeg",
     mimetype: parsedImage?.mimeType || step.image?.type || "image/jpeg",
-    mediatype: "image",
+    // Vídeo vai pelo mesmo passo de mídia (06/12/2026, criador do Vex): a Evolution decide pelo mediatype.
+    mediatype: String(parsedImage?.mimeType || step.image?.type || "").toLowerCase().startsWith("video/") ? "video" : "image",
     base64: rawMedia,
     mediaBase64: rawMedia,
     media: rawMedia,

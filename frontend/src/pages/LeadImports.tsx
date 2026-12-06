@@ -128,9 +128,9 @@ import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
 import { ImportViewerDialog } from "./LeadImports/ImportViewerDialog";
 import { DispatchPromptDialog } from "./LeadImports/DispatchPromptDialog";
 import { MagicCreatorModal } from "@/components/campaigns/MagicCreatorModal";
-import { VexCampaignButton, VexCampaignWizard } from "@/components/campaigns/vex/VexCampaignWizard";
-import { lerTagsVex, montarRascunhoVex, registrarEventoVex } from "@/components/campaigns/vex/vexApi";
-import { MOSTRAR_CRIAR_COM_IA, VEX_COM_MATERIAIS } from "@/lib/featureFlags";
+import { VexCampaignButton, VexCriador } from "@/components/campaigns/vex/VexCriador";
+import { conversar as conversarComVex, criarRascunhosVex, lerTagsVex, registrarEventoVex } from "@/components/campaigns/vex/vexApi";
+import { MOSTRAR_CRIAR_COM_IA } from "@/lib/featureFlags";
 import { LEAD_INTERVAL_DEFAULT_MAX_SECONDS, LEAD_INTERVAL_DEFAULT_MIN_SECONDS, validateLeadInterval, withLeadIntervalDefaults } from "@/lib/leadInterval";
 import { baixarCsvDoServidorComoXlsx, nomeArquivoSeguro } from "@/lib/planilha";
 
@@ -706,10 +706,10 @@ export default function LeadImports({
   } | null>(null);
 
   const [isMagicCreatorOpen, setIsMagicCreatorOpen] = useState(false);
-  // "Criar campanha com o Vex" (05/12/2026): o Vex escreve, a tela cria o rascunho, a pessoa dispara na Jornada.
+  // "Criar campanha com o Vex" (06/12/2026): conversa livre; o Vex propõe, a tela cria os rascunhos, a pessoa dispara.
   const [isVexOpen, setIsVexOpen] = useState(false);
   const [vexTags, setVexTags] = useState<{ nome: string; leads: number }[]>([]);
-  const vexCriadoRef = useRef<Campaign | null>(null);
+  const vexCriadasRef = useRef<Map<string, Campaign>>(new Map());
 
   const handleApplyMagicCampaign = useCallback((result: MagicCampaignResult) => {
     if (result.campaignName) {
@@ -2342,7 +2342,7 @@ export default function LeadImports({
 
   const abrirVex = () => {
     if (!activeClientId) return;
-    vexCriadoRef.current = null;
+    vexCriadasRef.current = new Map();
     setIsVexOpen(true);
     registrarEventoVex(getIdToken, activeClientId, "aberto");
     void lerTagsVex(getIdToken, activeClientId).then(setVexTags).catch(() => setVexTags([]));
@@ -3451,31 +3451,37 @@ export default function LeadImports({
       />
 
       {isVexOpen && activeClientId && (
-        <VexCampaignWizard
+        <VexCriador
           open={isVexOpen}
           onOpenChange={(aberto) => {
-            if (!aberto && !vexCriadoRef.current) registrarEventoVex(getIdToken, activeClientId, "desistiu");
+            if (!aberto && vexCriadasRef.current.size === 0) registrarEventoVex(getIdToken, activeClientId, "desistiu");
             setIsVexOpen(aberto);
           }}
-          comMateriais={VEX_COM_MATERIAIS}
           tags={vexTags}
+          chips={evolutionInstanceOptions.map((c) => ({ id: c.id, name: c.name }))}
           planilhas={imports.map((imp) => ({ id: imp.id, nome: imp.source_name, leads: Number(imp.imported_rows) || 0 }))}
-          onMontar={async (pedido) => {
-            const { campaign, rascunho } = await montarRascunhoVex({
+          onConversar={(mensagens, anexos) => conversarComVex({ getIdToken, clientId: activeClientId, mensagens, anexos })}
+          onCriar={async ({ campanhas, anexos, publico, porCampanha }) => {
+            const criadas = await criarRascunhosVex({
               getIdToken,
               clientId: activeClientId,
-              pedido,
+              campanhas,
+              anexos,
+              publico,
+              porCampanha,
               planilhas: imports.map((imp) => ({ id: imp.id, nome: imp.source_name, leads: Number(imp.imported_rows) || 0 })),
               createCampaign: createCampaign.mutateAsync,
             });
-            vexCriadoRef.current = campaign;
-            registrarEventoVex(getIdToken, activeClientId, "rascunho_criado", campaign.id);
+            for (const c of criadas) {
+              vexCriadasRef.current.set(c.campaign.id, c.campaign);
+              registrarEventoVex(getIdToken, activeClientId, "rascunho_criado", c.campaign.id);
+            }
             void refetchImports();
             void refetchCampaigns();
-            return rascunho;
+            return criadas.map((c) => ({ id: c.campaign.id, nome: c.nome, pessoas: c.pessoas }));
           }}
-          onAbrirNaJornada={() => {
-            const criada = vexCriadoRef.current;
+          onAbrirNaJornada={(id) => {
+            const criada = vexCriadasRef.current.get(id);
             setIsVexOpen(false);
             if (criada) handleEditCampaign(criada);
           }}

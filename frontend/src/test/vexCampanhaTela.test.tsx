@@ -6,9 +6,10 @@ import LeadImports from "@/pages/LeadImports";
 import type { Campaign, CampaignDispatch } from "@/hooks/useCampanhas";
 
 
-// "Criar campanha com o Vex" na página de Campanhas REAL (05/12/2026): o botão novo aparece, o "Criar com IA" some,
-// o assistente cria o rascunho pelas rotas de sempre (status "draft", sem disparo) e "Abrir na Jornada" abre o
-// rascunho para editar. Servidor de mentira só no HTTP. Empresa, planilha e textos fictícios.
+// "Criar campanha com o Vex" na página de Campanhas REAL (06/12/2026): o botão novo aparece, o "Criar com IA" some, a
+// pessoa conversa com o Vex e joga uma foto; o Vex propõe um teste A/B; "Criar 2 rascunhos" separa um grupo por
+// campanha, põe a foto de verdade no passo e cria cada uma como RASCUNHO pelas rotas de sempre (sem disparo); "Abrir na
+// Jornada" abre o rascunho. Servidor de mentira só no HTTP. Empresa, planilha, foto e textos fictícios.
 
 const mockFetchApi = vi.fn();
 vi.mock("@/lib/api", () => ({
@@ -136,18 +137,28 @@ vi.mock("@/hooks/useCampaignPrompts", () => ({
 }));
 
 
-const META_VEX = {
-  message: null,
-  sequence: [
-    { id: "vex-abertura", order: 1, enabled: true, triggerMode: "immediate", delayAfterSeconds: 5, buttons: [], image: null, type: "text", text: "Oi! Chegou novidade aqui na loja", textVariants: ["v1", "v2"] },
-    { id: "vex-porta-1", order: 2, enabled: true, triggerMode: "after_reply", delayAfterSeconds: 3, buttons: [], image: null, type: "text", text: "Esta semana tem 15% nas fitas de LED.", textVariants: [] },
-  ],
-  segmentation: { filters: [] },
-  dispatchOptions: { waitForReply: true, replyAgent: "passos" },
-  vex: { origem: "crm", formato: "conversa" },
-};
 
-describe("Criar campanha com o Vex na página de Campanhas", () => {
+const onze = (b: string) => Array.from({ length: 11 }, (_, i) => `${b} ${i + 1}`);
+const campanha = (rotulo: string, abertura: string) => ({
+  nome: `LED ${rotulo}`,
+  rotulo,
+  ideia: `ângulo ${rotulo}`,
+  anexosPorPasso: { foto: "a1" },
+  avisos: [],
+  analyticsMeta: {
+    message: null,
+    segmentation: { filters: [] },
+    dispatchOptions: { waitForReply: true, replyAgent: "passos" },
+    vex: { origem: "crm", criador: "conversa", rotulo },
+    sequence: [
+      { id: "abre", order: 1, enabled: true, triggerMode: "immediate", type: "text", text: abertura, textVariants: onze(abertura), buttons: [], image: null },
+      { id: "oferta", order: 2, enabled: true, triggerMode: "after_reply", type: "text", text: "15% nas fitas de LED esta semana.", textVariants: [], buttons: [], image: null },
+      { id: "foto", order: 3, enabled: true, triggerMode: "with_previous", type: "image", text: "Olha a vitrine", textVariants: [], buttons: [], image: { name: "vitrine.png", type: "image/png", size: 1, dataUrl: "" } },
+    ],
+  },
+});
+
+describe("Criar campanha com o Vex: a conversa na página de Campanhas", () => {
   let chamadas: { caminho: string; corpo: any }[] = [];
 
   beforeEach(() => {
@@ -159,18 +170,26 @@ describe("Criar campanha com o Vex na página de Campanhas", () => {
     mockFetchApi.mockImplementation(async (caminho: string, init?: any) => {
       const corpo = init?.body ? JSON.parse(init.body) : null;
       chamadas.push({ caminho, corpo });
-      if (caminho.startsWith("/api/campaigns/vex/textos")) {
-        return { ok: true, status: 200, json: async () => ({ item: { analyticsMeta: META_VEX, abertura: "Oi! Chegou novidade aqui na loja", variacoes: 11, porta: ["Esta semana tem 15% nas fitas de LED."], link: null } }) };
+      if (caminho === "/api/campaigns/vex/conversa") {
+        return { ok: true, status: 200, json: async () => ({ item: { resposta: "Montei um teste A/B com a sua foto.", campanhas: [campanha("A", "Oi! Novidade na loja"), campanha("B", "Você usa LED na loja?")] } }) };
+      }
+      if (caminho === "/api/leads/lotes") {
+        return { ok: true, status: 201, json: async () => ({ planilhas: [{ id: "lote-a", nome: "Vex 1", leads: 20 }, { id: "lote-b", nome: "Vex 2", leads: 20 }] }) };
       }
       if (caminho.startsWith("/api/leads/facets")) return { ok: true, status: 200, json: async () => ({ tags: [] }) };
       return { ok: true, status: 200, json: async () => ({ items: [], total: 0 }) };
     });
     globalThis.fetch = vi.fn().mockImplementation(async () => ({ ok: true, json: async () => ({ success: true }) })) as any;
+    let n = 0;
+    mockCreateCampaign.mockImplementation(async (p: any) => ({
+      id: `camp-vex-${++n}`, name: p.name, client_id: p.clientId, import_id: p.importId, limit_per_run: 5, status: "draft",
+      mode: "disparo", created_at: "2026-12-06T12:00:00.000Z", analytics_meta: p.analyticsMeta,
+    }));
   });
 
-  it("[OBRIGATÓRIO] botão do Vex no lugar do Criar com IA; rascunho criado como draft com a planilha escolhida e aberto na Jornada", async () => {
+  it("[OBRIGATÓRIO] conversa com foto vira teste A/B; cada rascunho vai para um grupo, leva a foto de verdade e abre na Jornada", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
+    const { container } = render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={["/crm/disparador?tab=enviadas"]}>
           <LeadImports fixedClientId="cliente-teste" />
@@ -178,43 +197,43 @@ describe("Criar campanha com o Vex na página de Campanhas", () => {
       </QueryClientProvider>
     );
 
-    // O servidor de verdade devolve a campanha em snake_case (analytics_meta), que é o que a Jornada lê ao editar.
-    mockCreateCampaign.mockImplementationOnce(async (p: any) => ({
-      id: "camp-vex-1", name: p.name, client_id: p.clientId, import_id: p.importId, limit_per_run: 5, status: "draft",
-      mode: "disparo", created_at: "2026-12-05T12:00:00.000Z", analytics_meta: p.analyticsMeta,
-    }));
     const botao = await screen.findByRole("button", { name: /Criar campanha com o Vex/ });
     expect(screen.queryByRole("button", { name: /Criar com IA/ })).toBeNull();
     fireEvent.click(botao);
 
-    // F1: três passos (sem materiais)
-    await screen.findByText("O que você quer vender nesta campanha?");
-    expect(screen.queryByText(/Materiais/)).toBeNull();
-    fireEvent.change(screen.getByLabelText("Produto e oferta"), { target: { value: "Fitas de LED com 15% de desconto esta semana." } });
-    fireEvent.click(screen.getByRole("button", { name: /Continuar/ }));
+    await screen.findByText(/Me conta a ideia da campanha/);
+    const foto = new File([new Uint8Array([137, 80, 78, 71])], "vitrine.png", { type: "image/png" });
+    const input = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [foto] } });
+    await screen.findByRole("button", { name: /Tirar vitrine.png/ });
+    fireEvent.change(screen.getByLabelText("Mensagem para o Vex"), { target: { value: "Testa 2 jeitos de vender LED com essa foto" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
 
-    await screen.findByText("Para quem vai a campanha?");
-    expect(screen.getByRole("button", { name: /Uma tag do Banco/ })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: /Uma planilha que já subi/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Continuar/ }));
+    await screen.findByText("Montei um teste A/B com a sua foto.");
+    const conversa = chamadas.find((c) => c.caminho === "/api/campaigns/vex/conversa")!;
+    expect(conversa.corpo.anexos).toEqual([{ id: "a1", tipo: "imagem", nome: "vitrine.png" }]);
+    expect(JSON.stringify(conversa.corpo)).not.toContain("base64"); // o arquivo não vai para a IA
+    expect(conversa.corpo.mensagens.at(-1)).toMatchObject({ autor: "pessoa", texto: "Testa 2 jeitos de vender LED com essa foto" });
+    expect(screen.getByText("LED A")).toBeTruthy();
+    expect(screen.getByText("LED B")).toBeTruthy();
 
-    await screen.findByText("Como a conversa deve andar?");
-    fireEvent.click(screen.getByRole("button", { name: /Montar rascunho/ }));
+    fireEvent.change(screen.getByLabelText("Pessoas por campanha"), { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: /Criar 2 rascunhos/ }));
+    await screen.findByText(/2 rascunhos criados/);
 
-    await screen.findByText(/Rascunho pronto/);
-    expect(mockCreateCampaign).toHaveBeenCalledTimes(1);
-    const payload = mockCreateCampaign.mock.calls[0][0];
-    expect(payload).toMatchObject({ clientId: "cliente-teste", importId: "imp-feira", status: "draft", mode: "disparo" });
-    expect(payload.analyticsMeta.vex).toMatchObject({ origem: "crm" });
-    const textos = chamadas.find((c) => c.caminho === "/api/campaigns/vex/textos");
-    expect(textos?.corpo).toMatchObject({ clientId: "cliente-teste", formato: "conversa", publico: 'planilha "Feira Exemplo"' });
-    // Nada de lote de envio nem disparo
+    const lote = chamadas.find((c) => c.caminho === "/api/leads/lotes")!;
+    expect(lote.corpo).toMatchObject({ clientId: "cliente-teste", origem: { tipo: "planilha", importId: "imp-feira" }, tamanho: 20, quantidade: 2 });
+    expect(mockCreateCampaign).toHaveBeenCalledTimes(2);
+    const [a, b] = mockCreateCampaign.mock.calls.map((c: any[]) => c[0]);
+    expect([a.importId, b.importId]).toEqual(["lote-a", "lote-b"]);
+    expect(a).toMatchObject({ status: "draft", mode: "disparo", clientId: "cliente-teste" });
+    expect(a.analyticsMeta.sequence[2].image.dataUrl).toMatch(/^data:image\/png;base64,/);
     expect(chamadas.some((c) => /\/dispatches|\/trigger/.test(c.caminho))).toBe(false);
-    expect(chamadas.filter((c) => c.caminho === "/api/campaigns/vex/evento").map((c) => c.corpo.evento)).toEqual(["aberto", "rascunho_criado"]);
+    expect(chamadas.filter((c) => c.caminho === "/api/campaigns/vex/evento").map((c) => c.corpo.evento)).toEqual(["aberto", "rascunho_criado", "rascunho_criado"]);
 
-    fireEvent.click(screen.getByRole("button", { name: /Abrir na Jornada/ }));
-    await waitFor(() => expect(screen.queryByText(/Rascunho pronto/)).toBeNull());
-    // A Jornada abre o rascunho criado, com a abertura escrita pelo Vex.
-    expect(await screen.findAllByText(/Chegou novidade aqui na loja/)).not.toHaveLength(0);
+    fireEvent.click(screen.getAllByRole("button", { name: /Abrir na Jornada/ })[1]);
+    await waitFor(() => expect(screen.queryByText(/2 rascunhos criados/)).toBeNull());
+    expect(await screen.findAllByText(/Você usa LED na loja\?/)).not.toHaveLength(0);
+    void container;
   });
 });
