@@ -3,5 +3,3 @@
 // Wandinha, para o Vex ser o único caminho de criar campanha com IA na tela.
 export const MOSTRAR_CRIAR_COM_IA = false;
 export const MOSTRAR_BOLHA_WANDINHA = false;
-// Fase 2 do Vex: passo de materiais (imagem, vídeo, áudio). Desligado na fase 1 (só texto e link).
-export const VEX_COM_MATERIAIS = false;

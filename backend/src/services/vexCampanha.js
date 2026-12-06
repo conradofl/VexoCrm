@@ -118,7 +118,9 @@ export function opcoesDeDisparo() {
     batching: { size: 5, enabled: true, maxPerDay: 30, intervalHours: 1 },
     batchSize: 5, aiAssisted: false, replyAgent: "passos", waitForReply: true,
     handoffEnabled: false, handoffChipId: null, handoffChipIds: [], dispatchChipIds: [], evolutionInstanceId: null,
-    minWaitSeconds: 15, maxWaitSeconds: 45, leadDelaySeconds: 120, templateStrategy: "ai_variations", templateVariantCount: VARIACOES,
+    // Sem minWaitSeconds/maxWaitSeconds: o motor usa o padrão de 3 a 8 minutos entre contatos. Os antigos 15/45 s
+    // eram recusados pela regra de 1 minuto (erro 400 "intervalo mínimo entre envios", 06/12/2026).
+    leadDelaySeconds: 120, templateStrategy: "ai_variations", templateVariantCount: VARIACOES,
     stopOnStepFailure: true, batchIntervalHours: 1, maxRepetitionsPerTemplate: 5,
   };
 }
@@ -278,48 +280,5 @@ export async function criarRascunhoVex(args = {}, { pool, env = process.env, fet
     porta: textos.porta,
     link,
     aviso: "Ficou como RASCUNHO, sem chip e sem disparo. Revise na tela de Campanhas da empresa do cliente, escolha o chip e dispare.",
-  };
-}
-
-// ---------- Vex dentro do Vexo (tela "Criar campanha com o Vex", 05/12/2026) ----------
-/**
- * Escreve a campanha para a tela. Só devolve textos e a sequência: quem cria o rascunho é a própria tela, pelas mesmas
- * rotas de sempre (separar lote, criar campanha). Nunca grava nada e nunca dispara.
- * Devolve { ok, analyticsMeta, abertura, variacoes, porta, resumo } ou { ok:false, erro }.
- */
-export async function escreverCampanhaVex({ empresa, oferta, link, formato, publico, pedidoPor = null }, { llm = callLlmChatCompletion } = {}) {
-  const falha = (erro) => ({ ok: false, erro });
-  const textoOferta = String(oferta || "").trim();
-  if (textoOferta.length < 10) return falha("Conte em poucas palavras o que você vende (pelo menos uma frase).");
-  if (textoOferta.length > 2000) return falha("A descrição passou de 2000 caracteres. Resuma o essencial.");
-  const fmt = VEX_FORMATOS.includes(formato) ? formato : "conversa";
-  const url = String(link || "").trim() || null;
-  if (url && !/^https?:\/\/\S+\.\S+$/i.test(url)) return falha(`O link "${url}" não parece um endereço completo (precisa começar com https://).`);
-  if (fmt === "convite" && !url) return falha("O formato Convite para a página precisa do link da página.");
-
-  let textos;
-  try {
-    textos = await escreverTextos({ cliente: empresa || "a empresa", oferta: textoOferta, publico, temLink: !!url, formato: fmt }, llm);
-  } catch (e) {
-    return falha(e.message);
-  }
-  const sequence = montarSequencia({ ...textos, link: url, formato: fmt });
-  const dispatchOptions = opcoesDeDisparo();
-  const problema = conferirPasso1(sequence, dispatchOptions);
-  if (problema) return falha(`Recusei a campanha: ${problema}. A primeira mensagem tem que ser só texto.`);
-  return {
-    ok: true,
-    analyticsMeta: {
-      message: null,
-      sequence,
-      segmentation: { filters: [] },
-      dispatchOptions,
-      vex: { origem: "crm", formato: fmt, pedidoPor: pedidoPor || null, resumo: textos.resumo, em: new Date().toISOString() },
-    },
-    abertura: sequence[0].text,
-    variacoes: textos.variacoes.length,
-    porta: textos.porta,
-    link: url,
-    resumo: textos.resumo,
   };
 }
