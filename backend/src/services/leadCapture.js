@@ -207,6 +207,15 @@ export const CAPTURE_FORMS = Object.freeze({
     notificationTitle: "Cadastro Painel",
     boasVindas: Object.freeze({ produto: "painel", chip: BOAS_VINDAS_CHIP }),
   }),
+  // Conversa que chegou no WhatsApp (Zap Vendas) por anúncio ou pelo botão da página. Quem já responde
+  // é o atendente do Zap: aqui o lead só é gravado com a origem, sem mensagem, sem boas-vindas e sem aviso.
+  "whatsapp-anuncio": Object.freeze({
+    tag: "whatsapp-anuncio",
+    origin: "whatsapp-anuncio",
+    autoReply: false,
+    ownerAlert: false,
+    notificationTitle: "Conversa de anúncio no WhatsApp",
+  }),
 });
 
 /**

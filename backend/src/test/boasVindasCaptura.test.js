@@ -71,7 +71,8 @@ describe("CAPTURE_FORMS: formulários de produto", () => {
       "agenda-cheia": ["agenda-cheia", "agenda-cheia"],
       painel: ["painel", "painel"],
     };
-    expect(Object.keys(CAPTURE_FORMS).sort()).toEqual(Object.keys(esperado).sort());
+    // whatsapp-anuncio só grava o lead (sem boas-vindas): fica fora desta lista.
+    expect(Object.keys(CAPTURE_FORMS).filter((k) => CAPTURE_FORMS[k].boasVindas).sort()).toEqual(Object.keys(esperado).sort());
     for (const [chave, [tag, produto]] of Object.entries(esperado)) {
       expect(resolveCaptureForm(chave)).toMatchObject({
         key: chave,
