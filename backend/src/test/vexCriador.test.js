@@ -2,7 +2,7 @@
 // quiser; o que importa é o que o Vexo faz com isso: converte para o formato da campanha, confere com as MESMAS regras
 // do POST /api/campaigns, devolve o erro para a IA corrigir e nunca inventa arquivo nem chip. Empresa e textos fictícios.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { conversarComVex, converterCampanha } from "../services/vexCriador.js";
+import { conversarComVex, converterCampanha, marcasDeIa, sistemaDoVex } from "../services/vexCriador.js";
 import { buildImagePayload, validateCampaignAnalyticsMeta } from "../campaign-outbound.js";
 import { registerVexCampaignRoutes } from "../domains/campaigns/vexRoutes.js";
 
@@ -141,6 +141,36 @@ describe("Vex criador: a IA propõe, o Vexo confere", () => {
     expect(p).toMatchObject({ mediatype: "video", mimetype: "video/mp4" });
     const foto = buildImagePayload("5534999990000", { id: "f", type: "image", text: "", image: { name: "x.jpg", type: "image/jpeg", dataUrl: "data:image/jpeg;base64,AAAA" } });
     expect(foto.mediatype).toBe("image");
+  });
+});
+
+describe("regras de escrita (08/12/2026: storytelling, ganchos, simplificar, anti-IA; sem a voz do Conrado)", () => {
+  it("[OBRIGATÓRIO] o prompt leva as regras na voz da empresa cliente, sem a voz do Conrado", () => {
+    const p = sistemaDoVex({ empresa: "Loja Exemplo" });
+    expect(p).toContain('VOZ: a da empresa "Loja Exemplo"');
+    expect(p).toMatch(/gancho, tensão|tensão \(a dor numa cena concreta/);
+    expect(p).toMatch(/pergunta de dinheiro ou de tempo/);
+    expect(p).toMatch(/uma ideia por frase, até 15 palavras/);
+    expect(p).toMatch(/proibido "não é X, é Y"/);
+    expect(p).not.toMatch(/Conrado|ex-vendedor|"olha só"/);
+  });
+
+  it("revisor: travessão ou 2 marcas de IA recusam; 1 marca isolada passa", () => {
+    expect(marcasDeIa(["Não é só uma loja, é uma experiência. O resultado? Vendas."])).toHaveLength(2);
+    expect(marcasDeIa(["Chegou a fita — corre"])).toContain("travessão ou underline");
+    expect(marcasDeIa(["Manda no e-mail ou no pós-venda", "Oi! Chegou a fita de LED que você pediu"])).toEqual([]);
+    const umaMarca = converterCampanha({ ...campanhaC, passos: [{ ...campanhaC.passos[0], texto: "Posso te contar uma novidade crucial?" }, campanhaC.passos[1]] }, { anexos: ANEXOS });
+    expect(umaMarca.ok).toBe(true);
+    const duas = converterCampanha({ ...campanhaC, passos: [{ ...campanhaC.passos[0], texto: "Imagine só: uma jornada nova na loja" }, campanhaC.passos[1]] }, { anexos: ANEXOS });
+    expect(duas).toMatchObject({ ok: false, erro: expect.stringMatching(/cara de IA/) });
+  });
+
+  it("[OBRIGATÓRIO] campanha com cara de IA volta para a IA reescrever; a versão limpa é a que sai", async () => {
+    const comIa = { ...campanhaA, passos: [{ ...campanhaA.passos[0], texto: "Não é só LED, é uma jornada de luz — confira" }, ...campanhaA.passos.slice(1)] };
+    const { llm, chamadas } = iaQueResponde({ resposta: "ok", campanhas: [comIa] }, { resposta: "Reescrevi.", campanhas: [campanhaA] });
+    const r = await conversarComVex({ empresa: "Loja Exemplo", mensagens: pedido("Campanha de LED"), anexos: ANEXOS, chips: CHIPS }, { llm });
+    expect(r).toMatchObject({ ok: true, resposta: "Reescrevi." });
+    expect(chamadas[1].messages.at(-1).content).toMatch(/cara de IA .*travessão/);
   });
 });
 
