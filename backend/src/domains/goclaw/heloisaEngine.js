@@ -2126,15 +2126,28 @@ export async function executarAbrirCardTrello(
     const dueDateUtc = new Date(prazoIso).toISOString();
     const dataHoraFormatada = formatarPrazoAmigavel(prazoIso);
 
+    // Demanda pedida pelo cliente (tem nome de cliente/empresa): regra do Caio (08/12/2026). O card vai para a coluna
+    // "Wandinha" do quadro do cliente (sem ela, a primeira coluna) e o aviso vai ao Caio, que aprova a data e encaminha
+    // para quem faz. Demanda interna (sem cliente) segue como antes: card para o responsável e aviso direto a ele.
+    const ehLinkTrello = (v) => /trello\.com\/(?:b|boards)\//.test(String(v || ""));
+    const nomeCliente = [cliente, empresa].find((v) => v && !ehLinkTrello(v)) || null;
+    const demandaDeCliente = Boolean(nomeCliente);
+    const aprovador = demandaDeCliente ? await buscarColaboradorGd("Caio", pool) : null;
+    // Quem recebe o aviso e as cobranças: o Caio na demanda de cliente (se achado), senão o responsável.
+    const avisado = aprovador || colab;
+
     // 1. Cria card no Trello com suporte a multiquadros e coluna Heloísa
     const cardRes = await createTrelloCard({
       name: String(titulo).trim(),
       desc: descricao ? String(descricao).trim() : `Demanda criada via Wandinha para ${colab.nome}.\nPrazo: ${dataHoraFormatada}`,
-      listName: lista_destino || "Em Produção / Design",
+      listName: demandaDeCliente ? "Wandinha" : lista_destino || "Em Produção / Design",
+      criarColunaWandinha: !demandaDeCliente,
       dueDate: dueDateUtc,
-      memberUsername: colab.trello_username,
-      boardIdOrUrl: empresa || cliente || board_id,
-      clientName: cliente || empresa,
+      // Demanda de cliente: ninguém atribuído ainda; o Caio encaminha.
+      memberUsername: demandaDeCliente ? undefined : colab.trello_username,
+      // Link de quadro vai como identificador; nome de empresa vai para a busca por nome (nunca como id).
+      boardIdOrUrl: board_id || [empresa, cliente].find(ehLinkTrello) || null,
+      clientName: nomeCliente,
       empresa,
       tipoDemanda: tipo_demanda,
       // Sem card simulado: se o Trello falhar, ninguém é avisado com link que não existe.
@@ -2169,8 +2182,8 @@ export async function executarAbrirCardTrello(
             cardUrl,
             String(titulo).trim(),
             descricao || null,
-            colab.nome,
-            colab.telefone,
+            avisado.nome,
+            avisado.telefone,
             dueDateUtc,
           ]
         );
@@ -2182,12 +2195,14 @@ export async function executarAbrirCardTrello(
 
     // 3. Disparo imediato de WhatsApp para o colaborador
     let notificacaoWhatsappEnviada = false;
-    const msgNotif = `Olá ${colab.nome}! 🎯 Uma nova demanda foi criada para você no Trello:\n📌 *${String(titulo).trim()}*\n📅 *Prazo de Entrega:* ${dataHoraFormatada}\n🔗 *Link:* ${cardUrl}\n\nFique atento ao prazo. Bom trabalho!`;
+    const msgNotif = aprovador
+      ? `Oi ${aprovador.nome}, o cliente ${nomeCliente} pediu uma demanda e o card está na coluna ${cardRes.listName || "Wandinha"} do quadro dele:\n📌 *${String(titulo).trim()}*\n📅 *Prazo sugerido:* ${dataHoraFormatada}\n🔗 ${cardUrl}\n\nAprova a data e encaminha para quem vai fazer.`
+      : `Olá ${colab.nome}! 🎯 Uma nova demanda foi criada para você no Trello:\n📌 *${String(titulo).trim()}*\n📅 *Prazo de Entrega:* ${dataHoraFormatada}\n🔗 *Link:* ${cardUrl}\n\nFique atento ao prazo. Bom trabalho!`;
 
-    if (colab.telefone) {
+    if (avisado.telefone) {
       try {
         await enviarMensagemWhatsAppComFallback({
-          numero: colab.telefone,
+          numero: avisado.telefone,
           texto: msgNotif,
           instanceName,
           tenantId: "geracao-digital",
@@ -2195,7 +2210,7 @@ export async function executarAbrirCardTrello(
         });
         notificacaoWhatsappEnviada = true;
       } catch (errZap) {
-        console.warn(`[Heloísa] Falha ao enviar WhatsApp imediato para ${colab.telefone}:`, errZap.message);
+        console.warn(`[Heloísa] Falha ao enviar WhatsApp imediato para ${avisado.nome}:`, errZap.message);
       }
     }
 
@@ -2214,8 +2229,8 @@ export async function executarAbrirCardTrello(
                   cardId: cardRes.id,
                   marco: m.marco,
                   monitorId: monitorRow?.id || null,
-                  colaboradorTelefone: colab.telefone,
-                  colaboradorNome: colab.nome,
+                  colaboradorTelefone: avisado.telefone,
+                  colaboradorNome: avisado.nome,
                   titulo: String(titulo).trim(),
                   dueDateStr: prazoIso,
                 },
@@ -2269,7 +2284,9 @@ export async function executarAbrirCardTrello(
       telefone: colab.telefone,
       prazo: dataHoraFormatada,
       notificacaoWhatsappEnviada,
-      mensagem: `Demanda criada no Trello com sucesso para ${colab.nome} com prazo em ${dataHoraFormatada}. Notificação enviada no WhatsApp!`,
+      mensagem: aprovador
+        ? `Demanda do cliente ${nomeCliente} aberta na coluna ${cardRes.listName || "Wandinha"} do quadro dele, com prazo sugerido ${dataHoraFormatada}. Avisei o ${aprovador.nome} para aprovar a data e encaminhar.`
+        : `Demanda criada no Trello com sucesso para ${colab.nome} com prazo em ${dataHoraFormatada}. Notificação enviada no WhatsApp!`,
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao abrir card no Trello:", err);
