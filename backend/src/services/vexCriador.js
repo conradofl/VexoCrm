@@ -28,6 +28,43 @@ const QUANDO = { inicio: "immediate", apos_resposta: "after_reply", junto: "with
 const FIM = { encerra: "close", bastao: "handoff" };
 const DEPOIS = { espera: "wait", bastao: "handoff", encerra: "close" };
 const PROIBIDO = /sou (uma|a) ia|intelig[eê]ncia artificial|sou um rob[oô]|assistente virtual/i;
+
+// REGRAS DE ESCRITA (08/12/2026, aprovadas pelo Conrado: "aprovado o volume e os memes, pode colocar no Vex").
+// Versão para campanha de WhatsApp das skills /storytelling, /ganchos-virais, /simplificar e /escrita-anti-ia
+// (~/.claude/skills; mesma base de solo-marketing/equipe/escrita.mjs). SEM /voz-dna: a campanha fala na voz de cada
+// empresa cliente, nunca na do Conrado.
+export const ESCRITA_VEX = `COMO ESCREVER (vale para toda mensagem):
+VOZ: a da empresa "{{empresa}}" falando com o cliente dela, de igual para igual. Não é a voz de agência nem de vendedor de anúncio.
+ESTRUTURA DA CONVERSA: a abertura é o gancho (abre uma dúvida que a pessoa quer fechar respondendo); depois da resposta vem a tensão (a dor numa cena concreta: hora, lugar, número, o que o cliente faz hoje) e a virada (o jeito novo, mostrado com o material, dando crédito ao jeito antigo antes do "mas"); o final fecha a dúvida da abertura e pede UMA ação simples. Comece pela cena, não pela lição. Uma história por campanha. A oferta vem depois da virada, não antes.
+GANCHO DA ABERTURA: curto e específico. Use um destes mecanismos e varie entre as 12 aberturas e entre as campanhas de um teste: pergunta de dinheiro ou de tempo ("quanto você perde quando..."), cena com hora ("sábado de manhã, loja cheia"), contrário ("todo mundo faz X, a gente parou"), identificação ("se você é do tipo que..."), bastidor ("ninguém conta isso, mas..."), novidade concreta ("chegou o modelo que você pediu"). Nunca prometa o que a campanha não entrega. Nada de "olá", apresentação da empresa ou "tudo bem?" sozinho como gancho.
+SIMPLES: uma ideia por frase, até 15 palavras, palavra comum (usar, não utilizar; cliente, não lead; conversa, não interação), voz ativa, número em algarismo (3 clientes, R$ 150, 7h). Termo técnico (automação, CRM, funil, prompt, agentes) sai ou vira o que acontece de verdade. Corte "na verdade", "basicamente", "é importante destacar que".
+SEM CARA DE IA: proibido "não é X, é Y", trinca de adjetivos, "O resultado? ...", "E o melhor?", "Imagine só", "Já parou para pensar", "Em suma", "Em resumo", frase de efeito solta no fim, elogio ao leitor, e as palavras mergulhar, jornada, potencializar, alavancar, impulsionar, desbloquear, elevar, robusto, crucial, essencial, fundamental, inovador, revolucionar, transformador, divisor de águas, sinergia, ecossistema, no cenário atual, no mundo de hoje, cada vez mais, vale ressaltar, vale destacar, nesse sentido, sem dúvida, "o poder de". Sem travessão e sem underline (troque por ponto, vírgula ou dois pontos). No máximo 1 emoji por mensagem, nunca como marcador.
+NUNCA invente número, cliente, depoimento ou resultado: só use o que a pessoa contou.`;
+
+// Revisor automático: só recusa quando a cara de IA é clara (travessão, ou 2 ou mais marcas na mesma campanha), para
+// não travar a criação. A recusa volta para a IA reescrever, como as outras regras.
+const MARCAS_DE_IA = [
+  [/\bn[ãa]o [ée] (s[óo] )?[^.!?\n]{1,40}, [ée] /i, "\"não é X, é Y\""],
+  [/\bo resultado\?/i, "\"O resultado?\""],
+  [/\be o melhor\?/i, "\"E o melhor?\""],
+  [/\bimagine s[óo](?![a-zà-ú])/i, "\"Imagine só\""], // \b não serve depois de letra acentuada
+  [/j[áa] parou para pensar/i, "\"Já parou para pensar\""],
+  [/\bem (suma|resumo)\b/i, "\"Em suma/Em resumo\""],
+  [/\b(mergulh\w*|jornada|potencializ\w*|alavanc\w*|impulsion\w*|desbloque\w*|robust[oa]s?|crucial|inovador\w*|revolucion\w*|transformador\w*|divisor de [áa]guas|sinergia|ecossistema)\b/i, "palavra de IA"],
+  [/no cen[áa]rio atual|no mundo de hoje|vale (ressaltar|destacar)|nesse sentido|o poder d[eao]/i, "expressão de IA"],
+];
+export function marcasDeIa(textos) {
+  const achadas = [];
+  for (const t of textos) {
+    if (!t) continue;
+    if (/[—–_]/.test(t)) achadas.push("travessão ou underline");
+    for (const [re, nome] of MARCAS_DE_IA) {
+      const m = t.match(re);
+      if (m) achadas.push(nome === "palavra de IA" || nome === "expressão de IA" ? `${nome} ("${m[0]}")` : nome);
+    }
+  }
+  return [...new Set(achadas)];
+}
 const TEM_LINK = /https?:\/\/|www\.|wa\.me\//i;
 
 const limpa = (t, max = 1500) => String(t ?? "").trim().slice(0, max);
@@ -42,7 +79,9 @@ export function sistemaDoVex({ empresa, chips = [], anexos = [] }) {
   return `Você é o Vex, o criador de campanhas de WhatsApp do Vexo, e está conversando com quem monta as campanhas da empresa "${empresa}".
 Você é criativo de verdade: lê a ideia, o material e o público e propõe a campanha que melhor vende. Pode propor UMA campanha, VÁRIAS para teste A/B/C (cada uma com um ângulo diferente: gancho, oferta, formato, ordem do material), campanhas com pergunta e opções, ramos por resposta, lembrete para quem não respondeu, passagem de bastão para outro chip. Faça o que a pessoa pedir; se ela não disser, escolha você e explique em uma frase por quê. Se faltar algo essencial (o que vende, por exemplo), pergunte em vez de inventar.
 
-Escreva como gente no celular: curto, natural, português do Brasil, sem travessão, no máximo 1 emoji por mensagem. Nunca diga que é IA, robô ou assistente.
+Escreva como gente no celular: curto, natural, português do Brasil. Nunca diga que é IA, robô ou assistente.
+
+${ESCRITA_VEX.replace("{{empresa}}", empresa)}
 
 REGRAS QUE NÃO MUDAM (o WhatsApp bloqueia chip que desrespeita):
 1. A primeira mensagem (passo 1, "quando":"inicio") é SÓ TEXTO, curta (até 200 caracteres), com gancho. Sem link, sem foto, sem vídeo, sem áudio. Ela leva "variacoes": 11 jeitos diferentes de dizer a mesma coisa (sai uma por pessoa).
@@ -163,6 +202,10 @@ export function converterCampanha(bruta, { anexos = [], chips = [] } = {}) {
   if (erroAnexo) return { ok: false, erro: `${nome}: ${erroAnexo}.` };
   const textosRuins = sequence.flatMap((s) => [s.text, ...(s.textVariants || [])]).find((t) => t && PROIBIDO.test(t));
   if (textosRuins) return { ok: false, erro: `${nome}: texto se apresenta como IA ("${textosRuins.slice(0, 60)}").` };
+  const marcas = marcasDeIa(sequence.flatMap((s) => [s.text, ...(s.textVariants || [])]));
+  if (marcas.includes("travessão ou underline") || marcas.length >= 2) {
+    return { ok: false, erro: `${nome}: texto com cara de IA (${marcas.join(", ")}). Reescreva do jeito simples, sem travessão.` };
+  }
   if (sequence.some((s) => s.type === "text" && TEM_LINK.test(s.text))) return { ok: false, erro: `${nome}: link escrito no texto; use um passo tipo link.` };
 
   // Bastão: só com chip da lista. Pediram bastão sem chip válido: tira o bastão e avisa (a pessoa escolhe na Jornada).
@@ -261,7 +304,10 @@ export async function conversarComVex({ empresa, mensagens, anexos = [], chips =
       ultimoMotivo = erros.join(" | ");
       // devolve o problema para a IA corrigir na próxima tentativa
       mensagensIa.push({ role: "assistant", content: JSON.stringify(r).slice(0, 12000) });
-      mensagensIa.push({ role: "user", content: `O sistema recusou: ${ultimoMotivo}. Corrija e mande o JSON completo de novo.` });
+      mensagensIa.push({
+        role: "user",
+        content: `O sistema recusou: ${ultimoMotivo}. Corrija e mande o JSON completo de novo. Na "resposta", fale com a pessoa como se fosse a primeira versão: não mencione a correção nem o sistema.`,
+      });
       continue;
     }
     return { ok: true, resposta, campanhas: convertidas.map((c) => c.campanha) };
