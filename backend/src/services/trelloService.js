@@ -227,6 +227,36 @@ export function formatarPrazoAmigavel(dateIso) {
  * Roteamento Multiquadro do Trello:
  * Localiza o quadro por URL/shortLink, por nome da empresa na workspace socialmediagdigital ou fallback
  */
+export const TRELLO_QUADRO_NAO_ACHADO = "TRELLO_QUADRO_NAO_ACHADO";
+
+// Nome comparável: sem acento, sem espaço nem pontuação, minúsculo ("UDI Capas" = "UdiCapas").
+const nomeCompacto = (s) =>
+  String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+
+// Quadro com "Gestão" no nome (GESTÃO - GD, GESTÃO HOSTERY) é só demanda interna da equipe; demanda de cliente nunca vai para ele.
+// Só quando o nome COMEÇA com Gestão: "Nous Gestão" é quadro de cliente.
+export const ehQuadroDeGestao = (nome) =>
+  /^gestao\b/.test(String(nome || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim());
+
+// Identificador de quadro aceito: link do Trello, shortLink de 8 caracteres ou id de 24 (hexadecimal).
+// Nome de empresa de uma palavra (ex.: "Iluminus") NÃO é identificador: vai para a busca por nome.
+function idDeQuadro(valor) {
+  const s = String(valor || "").trim();
+  const link = s.match(/trello\.com\/(?:b|boards)\/([a-zA-Z0-9]+)/);
+  if (link) return link[1];
+  if (/^[a-f0-9]{24}$/i.test(s)) return s;
+  if (/^[a-zA-Z0-9]{8}$/.test(s)) return s;
+  return null;
+}
+
+/**
+ * Roteamento Multiquadro do Trello:
+ * 1. link, shortLink (8) ou id (24) explícito;
+ * 2. demanda de cliente (clientName): só quadros ABERTOS e sem "Gestão" no nome da workspace socialmediagdigital,
+ *    nome inteiro igual (sem acento e sem espaço); se não houver, um único quadro que contenha o nome do cliente.
+ *    Sem quadro do cliente: erro TRELLO_QUADRO_NAO_ACHADO (a Wandinha pergunta qual é o quadro), nunca o quadro padrão;
+ * 3. demanda interna (sem cliente): quadro padrão TRELLO_BOARD_ID (o de gestão).
+ */
 export async function resolveTrelloBoard({
   clientName,
   boardIdOrUrl,
@@ -235,53 +265,37 @@ export async function resolveTrelloBoard({
   workspaceId = "socialmediagdigital",
   allowMock = true,
 } = {}) {
-  // 1. Se for passado URL completa ou shortLink (ex: https://trello.com/b/oLurW041/geracao-digital ou oLurW041)
-  if (boardIdOrUrl) {
-    const s = String(boardIdOrUrl).trim();
-    const urlMatch = s.match(/(?:boards|b)\/([a-zA-Z0-9]+)/);
-    if (urlMatch) {
-      return urlMatch[1];
-    }
-    // Se for um shortLink ou ID alfanumérico direto
-    if (/^[a-zA-Z0-9_-]+$/.test(s)) {
-      return s;
-    }
-  }
+  const explicito = idDeQuadro(boardIdOrUrl);
+  if (explicito) return explicito;
 
-  // 2. Se for informado o nome do cliente, busca quadros da workspace socialmediagdigital
-  if (clientName && apiKey && token) {
-    const cNorm = String(clientName)
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .trim();
-
-    try {
-      const url = `https://api.trello.com/1/organizations/${workspaceId}/boards?key=${apiKey}&token=${token}&fields=name,id,shortLink,url`;
-      const res = await fetch(url);
-      if (res && res.ok) {
-        const boards = await res.json();
-        if (Array.isArray(boards)) {
-          // Busca por correspondência no nome do quadro
-          const found = boards.find((b) => {
-            const bNorm = String(b.name || "")
-              .toLowerCase()
-              .normalize("NFD")
-              .replace(/[\u0300-\u036f]/g, "")
-              .trim();
-            return bNorm.includes(cNorm) || cNorm.includes(bNorm);
-          });
-          if (found) {
-            return found.id || found.shortLink;
-          }
+  const cliente = nomeCompacto(clientName);
+  if (cliente) {
+    let boards = [];
+    if (apiKey && token) {
+      try {
+        const url = `https://api.trello.com/1/organizations/${workspaceId}/boards?filter=open&key=${apiKey}&token=${token}&fields=name,id,shortLink,url,closed`;
+        const res = await fetch(url);
+        if (res && res.ok) {
+          const lista = await res.json();
+          if (Array.isArray(lista)) boards = lista.filter((b) => !b.closed && !ehQuadroDeGestao(b.name));
         }
+      } catch (err) {
+        console.warn(`[trelloService] Falha ao buscar quadros da workspace ${workspaceId}:`, err.message);
       }
-    } catch (err) {
-      console.warn(`[trelloService] Falha ao buscar quadros da workspace ${workspaceId}:`, err.message);
     }
+    const igual = boards.find((b) => nomeCompacto(b.name) === cliente);
+    const contem = boards.filter((b) => nomeCompacto(b.name).includes(cliente));
+    const found = igual || (contem.length === 1 ? contem[0] : null);
+    if (found) return found.id || found.shortLink;
+    const erro = new Error(
+      `Não achei o quadro do cliente "${clientName}" no Trello (quadros abertos, sem os de Gestão). ` +
+        "Pergunte qual é o quadro do cliente (nome exato ou link) antes de abrir o card. Demanda de cliente não vai para o quadro de Gestão."
+    );
+    erro.code = TRELLO_QUADRO_NAO_ACHADO;
+    throw erro;
   }
 
-  // 3. Fallback: board padrão configurado ou padrão de teste
+  // Demanda interna: quadro padrão configurado ou padrão de teste
   return process.env.TRELLO_BOARD_ID || (process.env.NODE_ENV === "test" ? "oLurW041" : undefined);
 }
 
@@ -321,7 +335,7 @@ export async function ensureHeloisaList({
         .normalize("NFD")
         .replace(/[\u0300-\u300f\u0300-\u036f]/g, "")
         .trim();
-      return ln === "wandinha" || ln === "heloisa";
+      return /^(agente\s+)?(wandinha|heloisa)$/.test(ln); // "Wandinha", "Agente Heloisa" (nome antigo nos quadros)
     });
     if (found) {
       return { id: found.id, name: found.name, created: false };
@@ -446,6 +460,8 @@ export async function createTrelloCard({
   token = process.env.TRELLO_TOKEN || (process.env.NODE_ENV === "test" ? "test_trello_token" : undefined),
   boardId = process.env.TRELLO_BOARD_ID || (process.env.NODE_ENV === "test" ? "test_trello_board" : undefined),
   allowMock = true,
+  // false: sem a coluna pedida, usa a primeira coluna do quadro (não cria a coluna Wandinha). Demanda de cliente usa false.
+  criarColunaWandinha = true,
 }) {
   if (!name) {
     throw new Error("Título da demanda é obrigatório para criação de card no Trello.");
@@ -454,7 +470,8 @@ export async function createTrelloCard({
   // 1. Resolve o quadro do Trello (por URL, shortLink, nome do cliente na workspace ou fallback)
   const targetBoardId = await resolveTrelloBoard({
     clientName: clientName || empresa,
-    boardIdOrUrl: boardIdOrUrl || boardId,
+    // Sem cliente, o quadro padrão (boardId) vale; com cliente, só um quadro explícito ou o achado pelo nome.
+    boardIdOrUrl: boardIdOrUrl || (clientName || empresa ? null : boardId),
     apiKey,
     token,
     allowMock,
@@ -523,6 +540,9 @@ export async function createTrelloCard({
   }
 
   // Se a lista não foi encontrada ou não foi informada, utiliza a coluna "Heloísa"
+  if (!targetList && !criarColunaWandinha && Array.isArray(lists) && lists.length > 0) {
+    targetList = lists[0];
+  }
   if (!targetList) {
     try {
       const heloisaCol = await ensureHeloisaList({ boardId: targetBoardId, apiKey, token, allowMock });
