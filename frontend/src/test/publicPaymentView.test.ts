@@ -142,3 +142,24 @@ describe("1º vencimento no editor e no contrato", () => {
     expect(dados.data_primeiro_venc).toBe("2027-01-15");
   });
 });
+
+import { destaqueMensalidade, baseCobrancaMensal } from "@/lib/geracaoDigital/publicPaymentView";
+
+describe("mensalidade com permuta (Luderia: R$ 3.000 = R$ 1.500 reais + R$ 1.500 permuta)", () => {
+  const comVp = { temVp: true, mensalidadeFinal: 3000, dinheiroMensal: 1500, dinheiroPeriodo: 18000, compromissoFinal: 36000 };
+  const semVp = { temVp: false, mensalidadeFinal: 3000, dinheiroMensal: 3000, dinheiroPeriodo: 36000, compromissoFinal: 36000 };
+
+  it("destaque é o que ela paga em reais; o total do plano vira contexto", () => {
+    expect(destaqueMensalidade(comVp)).toEqual({ valor: 1500, rotulo: "Você paga em reais", totalPlano: 3000 });
+  });
+
+  it("sem permuta, nada muda", () => {
+    expect(destaqueMensalidade(semVp)).toEqual({ valor: 3000, rotulo: null, totalPlano: null });
+  });
+
+  it("condição de pagamento incide sobre o valor em reais, nunca sobre o total com permuta", () => {
+    expect(baseCobrancaMensal(comVp, "pix_recorrente")).toBe(1500);
+    expect(baseCobrancaMensal(comVp, "cartao_parcelado_periodo")).toBe(18000);
+    expect(baseCobrancaMensal(semVp, "cartao_parcelado_periodo")).toBe(36000);
+  });
+});
