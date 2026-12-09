@@ -5,6 +5,7 @@
 // vendedor redigitar. Este módulo só TRADUZ dados já calculados; não recalcula
 // nada nem altera a proposta.
 import { calculateProposalValues } from "./proposalCalculator";
+import { primeiroVencimento } from "./publicPaymentView";
 
 // yyyy-mm-dd para <input type="date">.
 function toDateInput(d: Date): string {
@@ -43,10 +44,8 @@ export function buildContractInitialData(proposal: any, availablePackages: any[]
   let forma_pagamento = "dinheiro";
   if (vp > 0) forma_pagamento = vp >= mensalidade ? "permuta" : "misto";
 
-  // 1º vencimento respeita a carência acordada na mesa.
-  const carencia = Number(proposal?.carencia_dias || 0);
-  const primeiroVenc = new Date();
-  if (carencia > 0) primeiroVenc.setDate(primeiroVenc.getDate() + carencia);
+  // 1º vencimento: data informada na proposta; sem ela, a carência acordada na mesa.
+  const primeiroVenc = primeiroVencimento(proposal)?.data ?? new Date();
 
   const meses = Number(calc.mesesPeriodo || 1);
 
