@@ -108,7 +108,9 @@ const PERIODO_LABELS: Record<string, string> = {
 
 import { resolveTermNomeExibicao } from "@/lib/geracaoDigital/formasPagamento";
 import {
+  baseCobrancaMensal,
   condicoesVisiveis,
+  destaqueMensalidade,
   meiosDaTrilha,
   primeiroVencimento,
   textoPrimeiroVencimento,
@@ -543,10 +545,7 @@ export default function GeracaoDigitalPublicProposal() {
         !condSetupEscolhida ? "à vista" : null,
         meioSetupPub ? `no ${meioSetupPub}` : null,
       ].filter(Boolean).join(" · ");
-  const baseMensalEscolhida =
-    condMensalEscolhida && (condMensalEscolhida.id === "cartao_parcelado_periodo" || condMensalEscolhida.id === "cartao_total_parcelado")
-      ? calc.compromissoFinal
-      : mensalFinalVal;
+  const baseMensalEscolhida = baseCobrancaMensal(calc, condMensalEscolhida?.id);
   const pagamentoMensalidade = proposal.esconder_valores
     ? [condMensalEscolhida ? condMensalEscolhida.nome : "faturamento mensal recorrente", meioMensalPub ? `no ${meioMensalPub}` : null].filter(Boolean).join(" · ")
     : [
@@ -896,12 +895,11 @@ export default function GeracaoDigitalPublicProposal() {
                   // "Parcelar o total do período" incide sobre o compromisso
                   // inteiro, não sobre a mensalidade — senão 12x sairia de uma
                   // parcela só.
+                  // Com permuta, só a parte em reais é cobrada: é ela a base do parcelamento.
                   const base =
-                    term.id === "cartao_total_parcelado" || term.id === "cartao_parcelado_periodo"
-                      ? calc.compromissoFinal
-                      : aplicaA === "mensalidade"
-                        ? calc.mensalidadeFinal
-                        : setupFinalVal;
+                    term.id === "cartao_total_parcelado" || term.id === "cartao_parcelado_periodo" || aplicaA === "mensalidade"
+                      ? baseCobrancaMensal(calc, term.id)
+                      : setupFinalVal;
                   const breakdown = computePaymentBreakdown(term, base);
                   const isChosen = proposal.status === "aceita"
                     ? chosenTerm?.id === term.id
@@ -1099,10 +1097,12 @@ export default function GeracaoDigitalPublicProposal() {
                       const temPrecoCheio = temTabelaExplicita || temDescontoPercentual;
                       const valorRiscado = temTabelaExplicita ? rawTabelaMensal : calc.mensalidadeOriginal;
                       const badgeTexto = temTabelaExplicita ? "Condição Especial" : `-${calc.descontoMensalPorcentagem}%`;
+                      // Com permuta, o destaque é o que o cliente paga em reais; o total do plano vira contexto.
+                      const destaque = destaqueMensalidade(calc);
 
                       return (
                         <>
-                          {temPrecoCheio && (
+                          {temPrecoCheio && destaque.totalPlano === null && (
                             <div className="flex items-center gap-2 pt-0.5 pb-1">
                               <span className="text-slate-400 line-through font-bold text-lg">
                                 R$ {valorRiscado.toLocaleString("pt-BR")}/mês
@@ -1113,9 +1113,26 @@ export default function GeracaoDigitalPublicProposal() {
                             </div>
                           )}
 
+                          {destaque.rotulo && (
+                            <span className="text-[11px] text-pink-300 font-bold block">{destaque.rotulo}</span>
+                          )}
                           <span className="text-pink-400 font-black text-3xl block transition-all duration-500 ease-in-out">
-                            R$ {mensalFinalVal.toLocaleString("pt-BR")}<span className="text-base font-bold text-slate-400 transition-colors duration-500">/mês</span>
+                            R$ {destaque.valor.toLocaleString("pt-BR")}<span className="text-base font-bold text-slate-400 transition-colors duration-500">/mês</span>
                           </span>
+                          {destaque.totalPlano !== null && (
+                            <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-400">
+                              <span>Valor total do plano:</span>
+                              {temPrecoCheio && (
+                                <span className="line-through">R$ {valorRiscado.toLocaleString("pt-BR")}/mês</span>
+                              )}
+                              <span className="font-bold text-slate-200">R$ {destaque.totalPlano.toLocaleString("pt-BR")}/mês</span>
+                              {temPrecoCheio && (
+                                <span className="text-emerald-400 text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                                  {badgeTexto}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {calc.temVp && (
                             <div className="mt-2 space-y-1">
                               <span className="text-[10px] text-slate-400 block">Composição da mensalidade</span>

@@ -67,3 +67,38 @@ export function condicoesVisiveis<T extends { id: string; aplica_a?: Trilha }>(
     (t) => !(opts.setupIsento && termAplicaA(t) === "setup" && t.id !== opts.escolhidaId)
   );
 }
+
+// ---------------------------------------------------------------------------
+// Mensalidade com permuta: o cliente paga em dinheiro só a parte em reais.
+// O total do plano (reais + permuta) é contexto, nunca o valor em destaque e
+// nunca a base de uma condição de pagamento (senão "1x de R$ 3.000" no cartão
+// para quem paga R$ 1.500 em reais).
+// ---------------------------------------------------------------------------
+
+type CalcMensal = {
+  temVp: boolean;
+  mensalidadeFinal: number;
+  dinheiroMensal: number;
+  dinheiroPeriodo: number;
+  compromissoFinal: number;
+};
+
+export interface DestaqueMensalidade {
+  /** Valor em destaque: o que o cliente paga por mês em dinheiro. */
+  valor: number;
+  /** Rótulo do destaque quando há permuta. */
+  rotulo: string | null;
+  /** Total do plano (reais + permuta), mostrado como contexto. Null sem permuta. */
+  totalPlano: number | null;
+}
+
+export function destaqueMensalidade(calc: CalcMensal): DestaqueMensalidade {
+  if (!calc.temVp) return { valor: calc.mensalidadeFinal, rotulo: null, totalPlano: null };
+  return { valor: calc.dinheiroMensal, rotulo: "Você paga em reais", totalPlano: calc.mensalidadeFinal };
+}
+
+/** Base em dinheiro sobre a qual uma condição de pagamento da mensalidade incide. */
+export function baseCobrancaMensal(calc: CalcMensal, termId?: string | null): number {
+  const sobrePeriodo = termId === "cartao_total_parcelado" || termId === "cartao_parcelado_periodo";
+  return sobrePeriodo ? calc.dinheiroPeriodo : calc.dinheiroMensal;
+}
