@@ -181,6 +181,19 @@ export function ProposalEditor({
           <span className="block text-[9px] text-slate-450">Não altera valores — só a data.</span>
         </div>
         <div className="space-y-1">
+          <Label htmlFor="proposal-primeiro-vencimento" className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+            1º vencimento (data)
+          </Label>
+          <Input
+            id="proposal-primeiro-vencimento"
+            type="date"
+            value={values.primeiroVencimento}
+            onChange={(e) => onChange({ primeiroVencimento: e.target.value })}
+            className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 text-xs h-8 w-40"
+          />
+          <span className="block text-[9px] text-slate-450">Preenchida, vale no lugar da carência.</span>
+        </div>
+        <div className="space-y-1">
           <Label htmlFor="proposal-validade" className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
             Validade da proposta
           </Label>

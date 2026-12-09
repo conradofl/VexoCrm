@@ -107,6 +107,12 @@ const PERIODO_LABELS: Record<string, string> = {
 };
 
 import { resolveTermNomeExibicao } from "@/lib/geracaoDigital/formasPagamento";
+import {
+  condicoesVisiveis,
+  meiosDaTrilha,
+  primeiroVencimento,
+  textoPrimeiroVencimento,
+} from "@/lib/geracaoDigital/publicPaymentView";
 export { resolveTermNomeExibicao };
 
 export default function GeracaoDigitalPublicProposal() {
@@ -483,7 +489,7 @@ export default function GeracaoDigitalPublicProposal() {
   const packages = Array.isArray(proposal.packages) ? proposal.packages : [];
   const setupVexoValue = proposal.cobrar_setup ? Number(proposal.valor_setup_vexo || 0) : 0;
   const grandTotal = Number(proposal.valor_setup || 0) + Number(proposal.valor_recorrente || 0) + setupVexoValue;
-  const offeredTerms = Array.isArray(proposal.condicoes_pagamento?.ofertadas)
+  const offeredTermsAll = Array.isArray(proposal.condicoes_pagamento?.ofertadas)
     ? proposal.condicoes_pagamento!.ofertadas
     : [];
   const chosenTerm = proposal.condicoes_pagamento?.escolhida || null;
@@ -503,6 +509,11 @@ export default function GeracaoDigitalPublicProposal() {
   // contrário do que a permuta exibia.
   const setupIsentadoVal = !proposal.cobrar_setup ? Number(proposal.valor_setup_vexo || 0) : 0;
   const setupIsento = calc.setupFinal === 0;
+  // Entrada isenta: forma de entrada some da lista (senão aparecia "10x de R$ 0,00").
+  const offeredTerms = condicoesVisiveis(offeredTermsAll, {
+    setupIsento,
+    escolhidaId: proposal.status === "aceita" ? chosenTerm?.id : chosenTermId,
+  });
 
   const mensalBaseVal = calc.mensalidadeOriginal;
   const mensalFinalVal = calc.mensalidadeFinal;
@@ -515,10 +526,12 @@ export default function GeracaoDigitalPublicProposal() {
     const arr = meiosAsArray(v).map((m) => MEIO_LABELS_PUB[m] || m);
     return arr.length > 0 ? arr.join(" · ") : null;
   };
-  const meioSetupArr = meiosAsArray(proposal.meio_pagamento?.setup);
-  const meioMensalArr = meiosAsArray(proposal.meio_pagamento?.mensalidade);
-  const meioSetupPub = meiosPubLabel(proposal.meio_pagamento?.setup);
-  const meioMensalPub = meiosPubLabel(proposal.meio_pagamento?.mensalidade);
+  // Meio de cada trilha vem das formas marcadas no editor; a coluna antiga
+  // meio_pagamento só vale para proposta velha sem forma (ver publicPaymentView).
+  const meioSetupArr = meiosDaTrilha(proposal, "setup", { setupIsento });
+  const meioMensalArr = meiosDaTrilha(proposal, "mensalidade");
+  const meioSetupPub = meiosPubLabel(meioSetupArr);
+  const meioMensalPub = meiosPubLabel(meioMensalArr);
 
   // Resumo "Como você vai pagar" por trilha (meio + parcelamento + condição)
   const condSetupEscolhida = chosenTerm && termAplicaA(chosenTerm) === "setup" ? chosenTerm : null;
@@ -542,11 +555,11 @@ export default function GeracaoDigitalPublicProposal() {
       ].filter(Boolean).join(" · ");
   const temResumoPagamento = !!(meioSetupPub || meioMensalPub || chosenTerm);
 
-  // Carência do 1º vencimento: informativo, não altera valores.
-  const carenciaDias = Number(proposal.carencia_dias || 0);
-  const primeiraMensalidadeDate = carenciaDias > 0
-    ? new Date(Date.now() + carenciaDias * 24 * 60 * 60 * 1000)
-    : null;
+  // 1º vencimento: a data informada no editor vence a carência (que é "hoje + N"
+  // e por isso andava a cada dia que o cliente abria a proposta).
+  const vencimento = primeiroVencimento(proposal);
+  const primeiraMensalidadeDate = vencimento?.data ?? null;
+  const textoVencimento = vencimento ? textoPrimeiroVencimento(vencimento) : "";
 
   const isVexo = isVexoProposal(proposal);
 
@@ -673,9 +686,13 @@ export default function GeracaoDigitalPublicProposal() {
               <Clock className="h-5 w-5 text-emerald-400 shrink-0" />
               <div>
                 <span className="text-sm font-black text-emerald-300 block">
-                  Primeira mensalidade em {primeiraMensalidadeDate.toLocaleDateString("pt-BR")} (carência de {carenciaDias} dias)
+                  Primeira mensalidade em {textoVencimento}
                 </span>
-                <span className="text-[11px] text-slate-400">A entrada é paga na contratação; a mensalidade só começa após a carência.</span>
+                <span className="text-[11px] text-slate-400">
+                  {vencimento?.fixa
+                    ? "A entrada é paga na contratação; a mensalidade começa nessa data."
+                    : "A entrada é paga na contratação; a mensalidade só começa após a carência."}
+                </span>
               </div>
             </div>
           )}
@@ -1117,7 +1134,7 @@ export default function GeracaoDigitalPublicProposal() {
                     })()}
                     {primeiraMensalidadeDate && (
                       <span className="text-xs font-bold text-amber-300 block pt-1 transition-colors duration-500">
-                        Primeira mensalidade em {primeiraMensalidadeDate.toLocaleDateString("pt-BR")} (carência de {carenciaDias} dias)
+                        Primeira mensalidade em {textoVencimento}
                       </span>
                     )}
                   </div>
@@ -1197,7 +1214,7 @@ export default function GeracaoDigitalPublicProposal() {
                       <span className="text-[13px] font-bold text-white block">{pagamentoMensalidade}</span>
                       {primeiraMensalidadeDate && (
                         <span className="text-[11px] font-bold text-amber-300 block">
-                          1º vencimento em {primeiraMensalidadeDate.toLocaleDateString("pt-BR")} (carência de {carenciaDias} dias)
+                          1º vencimento em {textoVencimento}
                         </span>
                       )}
                     </div>

@@ -49,6 +49,8 @@ export interface ProposalEditorValues {
   /** VP manual antigo (fallback quando o plano não tem vpPercent) */
   valorVp: number;
   carencia: string;
+  /** AAAA-MM-DD; data fixa do 1º vencimento. Preenchida, vence a carência. */
+  primeiroVencimento: string;
   cobrarSetup: boolean;
   valorSetupVexo: number;
   /** mensalidade negociada (R$); 0 = usa o preço do pacote */
@@ -92,6 +94,7 @@ export function emptyProposalEditorValues(over: Partial<ProposalEditorValues> = 
     plano: planoVazio(),
     valorVp: 0,
     carencia: "",
+    primeiroVencimento: "",
     cobrarSetup: false,
     valorSetupVexo: 0,
     mensalidadeNegociada: 0,
@@ -153,6 +156,9 @@ export function proposalEditorValuesFromProposal(
     plano,
     valorVp: Number(prop.valor_vp || 0),
     carencia: prop.carencia_dias !== null && prop.carencia_dias !== undefined ? String(prop.carencia_dias) : "",
+    primeiroVencimento: /^\d{4}-\d{2}-\d{2}/.test(String(prop.condicoes_pagamento?.primeiro_vencimento || ""))
+      ? String(prop.condicoes_pagamento.primeiro_vencimento).slice(0, 10)
+      : "",
     cobrarSetup: prop.cobrar_setup === true,
     valorSetupVexo: Number(prop.valor_setup_vexo || 0),
     mensalidadeNegociada: pkgItem ? Number(pkgItem.valor || 0) : 0,
@@ -491,6 +497,9 @@ export function buildProposalBody(opts: {
       // Formas fixas primeiro; condições legadas seguem gravadas enquanto estiverem marcadas.
       ofertadas: [...formasParaTerms(values.formas, finalPeriodoPlano), ...values.legadosPgto],
       escolhida: base.condicoes_pagamento?.escolhida ?? null,
+      // Mora no jsonb para não exigir migration; a página pública e o contrato leem daqui.
+      // Só vai quando preenchida: o jsonb é regravado inteiro, então apagar a data a remove.
+      ...(values.primeiroVencimento ? { primeiro_vencimento: values.primeiroVencimento } : {}),
     },
     periodo_plano: finalPeriodoPlano,
     validade_ate: values.validadeAte ? new Date(`${values.validadeAte}T23:59:59`).toISOString() : null,
