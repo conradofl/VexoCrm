@@ -712,6 +712,9 @@ export default function LeadImports({
   // Tags do Banco para o passo "Base de Leads" (público por tag sem exportar e reimportar; Tinge Brasil, 10/12/2026).
   const [audienceTags, setAudienceTags] = useState<{ tag: string; count: number }[]>([]);
   const [isLoadingAudienceTags, setIsLoadingAudienceTags] = useState(false);
+  // getIdToken por ref: em alguns contextos (e nos testes) ele muda a cada render, e como dependência o efeito virava laço.
+  const getIdTokenRef = useRef(getIdToken);
+  getIdTokenRef.current = getIdToken;
   useEffect(() => {
     if (!activeClientId) {
       setAudienceTags([]);
@@ -719,7 +722,7 @@ export default function LeadImports({
     }
     let vivo = true;
     setIsLoadingAudienceTags(true);
-    lerTagsVex(getIdToken, activeClientId)
+    lerTagsVex(() => getIdTokenRef.current(), activeClientId)
       .then((lista) => {
         if (vivo) setAudienceTags(lista.map((t) => ({ tag: t.nome, count: t.leads })));
       })
@@ -732,7 +735,7 @@ export default function LeadImports({
     return () => {
       vivo = false;
     };
-  }, [activeClientId, getIdToken]);
+  }, [activeClientId]);
   const vexCriadasRef = useRef<Map<string, Campaign>>(new Map());
 
   const handleApplyMagicCampaign = useCallback((result: MagicCampaignResult) => {
