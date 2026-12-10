@@ -16,6 +16,7 @@ import { ALL_IMPORTS_VALUE, CRM_BASE_VALUE, type LeadImportItem } from "@/hooks/
 import { getLeadField, type FilterRule, type ColumnMappingItem, type CustomFieldType, type CustomFieldDefinition } from "@/lib/leadImports/spreadsheet";
 import { darkSelectContentClass, darkSelectItemClass } from "./styles";
 import { OptOutSkipNotice } from "@/components/leads/OptOutSkipNotice";
+import { TagAudiencePicker, type TagAudienceOption } from "./TagAudiencePicker";
 
 export interface PhoneAuditStats {
   total: number;
@@ -92,6 +93,11 @@ interface LeadSourceStepProps {
   excludedCustomFields?: Array<{ key: string; label: string; missingInBaseNames: string[]; count: number }>;
   isMultiBaseCustomFields?: boolean;
   getMissingCountForField?: (fieldKey: string) => number;
+
+  /** Tags do Banco de Dados para montar o público por tag aqui mesmo (sem exportar e reimportar). */
+  audienceTags?: ReadonlyArray<TagAudienceOption>;
+  isLoadingAudienceTags?: boolean;
+  onUseTagAudience?: (tags: string[]) => Promise<void> | void;
 }
 
 export function handleSelectSavedBaseAudience(
@@ -156,6 +162,9 @@ export function LeadSourceStep({
   excludedCustomFields = [],
   isMultiBaseCustomFields = false,
   getMissingCountForField,
+  audienceTags,
+  isLoadingAudienceTags = false,
+  onUseTagAudience,
 }: LeadSourceStepProps) {
   const [showPhoneAuditModal, setShowPhoneAuditModal] = useState(false);
 
@@ -359,6 +368,19 @@ export function LeadSourceStep({
             </Popover>
           </div>
         </div>
+
+        {onUseTagAudience && (
+          <TagAudiencePicker
+            tags={audienceTags ?? []}
+            isLoading={isLoadingAudienceTags}
+            onUse={async (tags) => {
+              clearUpload();
+              setSelectedImportIds([]);
+              setSelectedImportId("");
+              await onUseTagAudience(tags);
+            }}
+          />
+        )}
 
 
         {/* Loading state for imported spreadsheets */}

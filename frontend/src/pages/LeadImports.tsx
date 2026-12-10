@@ -709,6 +709,33 @@ export default function LeadImports({
   // "Criar campanha com o Vex" (06/12/2026): conversa livre; o Vex propõe, a tela cria os rascunhos, a pessoa dispara.
   const [isVexOpen, setIsVexOpen] = useState(false);
   const [vexTags, setVexTags] = useState<{ nome: string; leads: number }[]>([]);
+  // Tags do Banco para o passo "Base de Leads" (público por tag sem exportar e reimportar; Tinge Brasil, 10/12/2026).
+  const [audienceTags, setAudienceTags] = useState<{ tag: string; count: number }[]>([]);
+  const [isLoadingAudienceTags, setIsLoadingAudienceTags] = useState(false);
+  // getIdToken por ref: em alguns contextos (e nos testes) ele muda a cada render, e como dependência o efeito virava laço.
+  const getIdTokenRef = useRef(getIdToken);
+  getIdTokenRef.current = getIdToken;
+  useEffect(() => {
+    if (!activeClientId) {
+      setAudienceTags([]);
+      return;
+    }
+    let vivo = true;
+    setIsLoadingAudienceTags(true);
+    lerTagsVex(() => getIdTokenRef.current(), activeClientId)
+      .then((lista) => {
+        if (vivo) setAudienceTags(lista.map((t) => ({ tag: t.nome, count: t.leads })));
+      })
+      .catch(() => {
+        if (vivo) setAudienceTags([]);
+      })
+      .finally(() => {
+        if (vivo) setIsLoadingAudienceTags(false);
+      });
+    return () => {
+      vivo = false;
+    };
+  }, [activeClientId]);
   const vexCriadasRef = useRef<Map<string, Campaign>>(new Map());
 
   const handleApplyMagicCampaign = useCallback((result: MagicCampaignResult) => {
@@ -2340,6 +2367,45 @@ export default function LeadImports({
     }
   };
 
+  // Público por tag escolhido no passo "Base de Leads": mesmo formato do público que vem do Banco de Dados.
+  const usarPublicoPorTag = async (tags: string[]) => {
+    if (!activeClientId || tags.length === 0) return;
+    try {
+      const res = await fetchCampaignAudience(leadRequest, { clientId: activeClientId, stages: [], tags, rules: [] });
+      if (res.truncated) {
+        toast({
+          title: "Público limitado ao teto",
+          description: `O público foi cortado no teto máximo de ${res.total.toLocaleString("pt-BR")} leads.`,
+        });
+      }
+      const contacts = (res.items || []).map((c) => ({ id: c.id, telefone: c.phone || c.telefone || "", nome: c.nome || "" }));
+      const desc = `Tag ${tags.map((t) => `"${t}"`).join(" ou ")} (${contacts.length.toLocaleString("pt-BR")} leads)`;
+      setLegacyAudienceWarning(null);
+      setFilterRules([]);
+      setParsedRows(contacts);
+      setBancoAudience({ description: desc, count: contacts.length, optedOut: res.optedOut ?? null });
+      setBancoAudienceCriteria({
+        clientId: activeClientId,
+        stages: [],
+        tags,
+        rules: [],
+        importId: null,
+        importScope: "all",
+        description: desc,
+        totalCount: contacts.length,
+        savedAt: new Date().toISOString(),
+      });
+      toast({ title: "Público-Alvo Carregado! 🎯", description: desc });
+    } catch (err: any) {
+      console.error("[LeadImports] Erro ao carregar público por tag:", err);
+      toast({
+        variant: "destructive",
+        title: "Erro ao carregar público da tag",
+        description: err?.message || "Falha ao conectar com o banco de dados.",
+      });
+    }
+  };
+
   const abrirVex = () => {
     if (!activeClientId) return;
     vexCriadasRef.current = new Map();
@@ -2952,6 +3018,9 @@ export default function LeadImports({
                       excludedCustomFields={basesCustomFields.excludedFields}
                       isMultiBaseCustomFields={basesCustomFields.isMultiBase}
                       getMissingCountForField={getMissingCountForField}
+                      audienceTags={audienceTags}
+                      isLoadingAudienceTags={isLoadingAudienceTags}
+                      onUseTagAudience={usarPublicoPorTag}
                     />
                   </div>
                 );

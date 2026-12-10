@@ -614,7 +614,9 @@ describe("editar a campanha não cancela nem recria lotes", () => {
     await w.db.query("UPDATE campaigns SET analytics_meta = jsonb_set(analytics_meta, '{dispatchOptions,batching}', '{\"enabled\": true, \"size\": 30, \"intervalHours\": 3}'::jsonb) WHERE id = $1", [w.camp.id]);
     const a = await w.novoLote("scheduled", null, "Lote A");
     const b = await w.novoLote("paused", "Pausado pela equipe em 02/12 15:00.", "Lote B");
-    const base = "2026-12-10T12:00:00.000Z";
+    // data SEMPRE no futuro: a fixa 2026-12-10T12:00Z virou passado em 10/12/2026 e o PATCH passou a responder 400
+    const amanha = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    const base = new Date(Date.UTC(amanha.getUTCFullYear(), amanha.getUTCMonth(), amanha.getUTCDate(), 12)).toISOString();
     const out = await w.chamar("PATCH", "/api/campaigns/:id", { params: { id: w.camp.id }, body: { scheduledFor: base } });
     expect(out.status).toBe(200);
     const { rows } = await w.db.query("SELECT id, status, scheduled_at FROM campaign_dispatches WHERE id = ANY($1::uuid[]) ORDER BY scheduled_at", [[a.id, b.id]]);
