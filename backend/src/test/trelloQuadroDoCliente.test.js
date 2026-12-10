@@ -170,3 +170,46 @@ describe("Demanda pedida pelo cliente (regra do Caio)", () => {
     } finally { delete process.env.TRELLO_BOARD_ID; }
   });
 });
+
+describe("Regra do Caio (10/12): GESTÃO organiza; criação de arte/vídeo vai ao quadro do cliente", () => {
+  it("ehCriacaoDeArteOuVideo: pelo tipo; sem tipo, pelo título", async () => {
+    const { ehCriacaoDeArteOuVideo } = await import("../domains/goclaw/heloisaEngine.js");
+    expect(ehCriacaoDeArteOuVideo("arte")).toBe(true);
+    expect(ehCriacaoDeArteOuVideo("video")).toBe(true);
+    expect(ehCriacaoDeArteOuVideo("Vídeo")).toBe(true);
+    expect(ehCriacaoDeArteOuVideo("interna", "Arte de Natal")).toBe(false);
+    expect(ehCriacaoDeArteOuVideo("organizacao")).toBe(false);
+    expect(ehCriacaoDeArteOuVideo(null, "Carrossel institucional")).toBe(true);
+    expect(ehCriacaoDeArteOuVideo(null, "Felipe restaurar talheres das fotos do Cafeeiro")).toBe(false);
+    expect(ehCriacaoDeArteOuVideo(null, "Organizar a parte de postagens")).toBe(false); // "parte" não é "arte"
+  });
+
+  it("tarefa interna que cita o cliente fica no GESTÃO, para o responsável", async () => {
+    const { executarAbrirCardTrello } = await import("../domains/goclaw/heloisaEngine.js");
+    const santana = { id: "c1", nome: "Santana", telefone: "5516900000001", trello_username: "felipesantanamoraes", ativo: true };
+    const pool = { query: vi.fn().mockImplementation(async (sql) => {
+      if (sql.includes("gd_colaboradores")) return { rows: [santana] };
+      if (sql.includes("gd_trello_card_monitors")) return { rows: [{ id: "m" }] };
+      return { rows: [] };
+    }) };
+    const urls = []; let card = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, opts) => {
+      const u = String(url); urls.push(u);
+      if (u.includes("/organizations/")) return { ok: true, json: async () => QUADROS };
+      if (u.includes("/lists") && !opts?.method) return { ok: true, json: async () => [{ id: "felipe", name: "Felipe Santana" }] };
+      if (u.includes("/members")) return { ok: true, json: async () => [{ id: "m1", username: "felipesantanamoraes" }] };
+      if (u.includes("api.trello.com/1/cards") && opts?.method === "POST") { card = JSON.parse(opts.body); return { ok: true, json: async () => ({ id: "k", ...card, shortUrl: "https://trello.com/c/k" }) }; }
+      return { ok: true, json: async () => ({}) };
+    });
+    process.env.TRELLO_BOARD_ID = "a".repeat(24);
+    try {
+      const res = await executarAbrirCardTrello({ titulo: "Felipe restaurar talheres das fotos do Cafeeiro", responsavel: "Santana", prazo: "20/12 às 18h", cliente: "Cafeeiro", tipo_demanda: "interna", lista_destino: "Felipe Santana" }, pool, "vexo-adm-wandinha-gd", { nome: "Caio" });
+      expect(res.sucesso).toBe(true);
+      expect(urls.some((u) => u.includes(`/boards/${"a".repeat(24)}/lists`))).toBe(true); // quadro padrão (GESTÃO)
+      expect(urls.some((u) => u.includes("/organizations/"))).toBe(false); // nem procurou o quadro do cliente
+      expect(card.idList).toBe("felipe");
+      const monitor = pool.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO public.gd_trello_card_monitors"));
+      expect(monitor[1]).toContain("5516900000001");
+    } finally { delete process.env.TRELLO_BOARD_ID; }
+  });
+});
