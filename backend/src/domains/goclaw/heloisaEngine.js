@@ -2090,6 +2090,12 @@ export async function buscarColaboradorGd(termo, pool = pgDatabasePool) {
  * Cria card no Trello, cadastra na tabela de monitoramento, dispara WhatsApp imediato
  * e agenda checagens para a régua de cobrança condicional (D-2, D-1, D-0)
  */
+// Criação individual de arte ou vídeo (peça para o cliente). Pelo tipo da demanda; sem tipo, pelo título.
+export function ehCriacaoDeArteOuVideo(tipoDemanda, titulo = "") {
+  const t = String(tipoDemanda || titulo || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return /\b(arte|artes|video|videos|reels?|posts?|carross\w*|stor(y|ies)|criativos?|design|banner|capa|capas|edicao|editar|motion|animacao)\b/.test(t);
+}
+
 export async function executarAbrirCardTrello(
   {
     titulo,
@@ -2126,12 +2132,15 @@ export async function executarAbrirCardTrello(
     const dueDateUtc = new Date(prazoIso).toISOString();
     const dataHoraFormatada = formatarPrazoAmigavel(prazoIso);
 
-    // Demanda pedida pelo cliente (tem nome de cliente/empresa): regra do Caio (08/12/2026). O card vai para a coluna
-    // "Wandinha" do quadro do cliente (sem ela, a primeira coluna) e o aviso vai ao Caio, que aprova a data e encaminha
-    // para quem faz. Demanda interna (sem cliente) segue como antes: card para o responsável e aviso direto a ele.
+    // Regras do Caio (08 e 10/12/2026):
+    // - Criação individual de arte ou vídeo de um cliente vai SEMPRE para o quadro do cliente, na coluna "Wandinha"
+    //   (sem ela, a primeira coluna), e o aviso vai ao Caio, que aprova a data e encaminha para quem faz.
+    // - O quadro GESTÃO é para tarefa interna e para organizar as demandas e necessidades de cada cliente de forma geral,
+    //   apontando o caminho ao colaborador (ex.: "Felipe restaurar talheres das fotos do Cafeeiro"): mesmo citando o
+    //   cliente, vai para o quadro padrão (GESTÃO), para o responsável, como antes.
     const ehLinkTrello = (v) => /trello\.com\/(?:b|boards)\//.test(String(v || ""));
     const nomeCliente = [cliente, empresa].find((v) => v && !ehLinkTrello(v)) || null;
-    const demandaDeCliente = Boolean(nomeCliente);
+    const demandaDeCliente = Boolean(nomeCliente) && ehCriacaoDeArteOuVideo(tipo_demanda, titulo);
     const aprovador = demandaDeCliente ? await buscarColaboradorGd("Caio", pool) : null;
     // Quem recebe o aviso e as cobranças: o Caio na demanda de cliente (se achado), senão o responsável.
     const avisado = aprovador || colab;
@@ -2147,7 +2156,8 @@ export async function executarAbrirCardTrello(
       memberUsername: demandaDeCliente ? undefined : colab.trello_username,
       // Link de quadro vai como identificador; nome de empresa vai para a busca por nome (nunca como id).
       boardIdOrUrl: board_id || [empresa, cliente].find(ehLinkTrello) || null,
-      clientName: nomeCliente,
+      // Só a criação de arte/vídeo procura o quadro do cliente; tarefa interna ou de organização fica no quadro padrão.
+      clientName: demandaDeCliente ? nomeCliente : null,
       empresa,
       tipoDemanda: tipo_demanda,
       // Sem card simulado: se o Trello falhar, ninguém é avisado com link que não existe.
@@ -3325,7 +3335,7 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "abrir_card_trello",
-      description: "Cria um card/tarefa no Trello oficial da Geração Digital, atrela ao colaborador responsável, define prazo e ativa a régua de acompanhamento e cobrança condicional (D-2, D-1, D-0).",
+      description: "Cria um card/tarefa no Trello da Geração Digital, define prazo e ativa a régua de cobrança (D-2, D-1, D-0). Regra do Caio: criação individual de arte ou vídeo para um cliente (tipo_demanda 'arte' ou 'video' + cliente) vai para o quadro do cliente, coluna Wandinha, e o Caio é avisado para aprovar a data e encaminhar. Tarefa interna ou de organização das demandas de um cliente (mesmo citando o cliente) vai para o quadro GESTÃO, para o colaborador responsável. Se não achar o quadro do cliente, pergunte qual é antes de abrir.",
       parameters: {
         type: "object",
         properties: {
@@ -3363,7 +3373,7 @@ export const HELOISA_TOOLS = [
           },
           tipo_demanda: {
             type: "string",
-            description: "Tipo da demanda (ex: 'arte', 'copy', 'video', 'planejamento')",
+            description: "Tipo da demanda: 'arte' ou 'video' para criação individual de peça do cliente (vai ao quadro do cliente); 'interna', 'organizacao', 'copy' ou 'planejamento' para o resto (vai ao GESTÃO)",
           },
         },
         required: ["titulo", "responsavel", "prazo"],
