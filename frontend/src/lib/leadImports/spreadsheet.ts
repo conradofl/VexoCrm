@@ -26,7 +26,10 @@ export interface FilterRule {
 export function findHeaderRowIndex(rangeRows: unknown[][]): number {
   const aliases = [
     "telefone", "telefones", "fone", "fones", "celular", "celulares", "whatsapp", "whatsapps", "phone", "phones", "numero", "numeros", "numero_telefone", "numero_telefones", "telefone_whatsapp", "telefones_whatsapp",
-    "nome", "name", "cliente", "contato", "lead", "responsavel", "email", "e_mail", "mail", "city", "cidade", "estado", "uf", "tipo", "tipo_cliente", "perfil", "produto", "status", "dados", "informacoes", "info"
+    "nome", "name", "cliente", "contato", "lead", "responsavel", "email", "e_mail", "mail", "city", "cidade", "estado", "uf", "tipo", "tipo_cliente", "perfil", "produto", "status", "dados", "informacoes", "info",
+    // colunas da exportação do próprio Banco de Dados (handleExportXLSX): sem elas o cabeçalho do Vexo só somava "Nome",
+    // e uma linha de dado com "Lead" e "Contato" ganhava como cabeçalho (a planilha voltava vazia)
+    "id", "telefone_e_164", "estagio", "temperatura", "tags", "resumo_ia", "ultima_interacao", "data_de_cadastro"
   ];
 
   let bestIdx = 0;
@@ -69,6 +72,27 @@ export function findHeaderRowIndex(rangeRows: unknown[][]): number {
   return bestIdx;
 }
 
+const normalizarCelula = (cell: unknown) =>
+  String(cell ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+
+/** A linha repete o cabeçalho: toda célula preenchida (ao menos duas) é igual ao nome da coluna dela. */
+export function isRepeatedHeaderRow(row: unknown[], headers: string[]): boolean {
+  let preenchidas = 0;
+  for (let i = 0; i < row.length; i++) {
+    const v = normalizarCelula(row[i]);
+    if (!v) continue;
+    preenchidas++;
+    if (v !== normalizarCelula(headers[i])) return false;
+  }
+  return preenchidas >= 2;
+}
+
 export function parseSpreadsheetFile(file: File): Promise<Record<string, unknown>[]> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -99,21 +123,10 @@ export function parseSpreadsheetFile(file: File): Promise<Record<string, unknown
           if (!Array.isArray(row)) continue;
           if (row.every(cell => String(cell ?? "").trim() === "")) continue;
 
-          // Skip if this row is a duplicate/leaked header row
-          const isHeaderRow = row.some(cell => {
-            const val = String(cell ?? "").trim().toLowerCase()
-              .normalize("NFD")
-              .replace(/[\u0300-\u036f]/g, "")
-              .replace(/[^a-z0-9]+/g, "_");
-            return val.includes("telefone") || val.includes("whatsapp") || val.includes("celular") || val.includes("phone") || val.includes("fone") || val === "contato" || val === "leads" || val === "lead";
-          }) && row.some(cell => {
-            const val = String(cell ?? "").trim().toLowerCase()
-              .normalize("NFD")
-              .replace(/[\u0300-\u036f]/g, "")
-              .replace(/[^a-z0-9]+/g, "_");
-            return val.includes("nome") || val.includes("name") || val.includes("cliente") || val.includes("contato") || val.includes("lead") || val.includes("responsavel");
-          });
-          if (isHeaderRow) continue;
+          // Cabeçalho repetido no meio da planilha (planilha colada duas vezes): só pula a linha que REPETE o cabeçalho.
+          // Antes pulava qualquer linha com texto parecido com cabeçalho ("whatsapp" + "cliente" em qualquer célula), e a
+          // planilha exportada pelo próprio Vexo vinha inteira vazia: a coluna Tags traz "agenda-whatsapp, Clientes CL".
+          if (isRepeatedHeaderRow(row, headers)) continue;
 
           const obj: Record<string, unknown> = {};
           headers.forEach((header, colIdx) => {
