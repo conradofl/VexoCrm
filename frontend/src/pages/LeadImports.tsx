@@ -712,6 +712,12 @@ export default function LeadImports({
   // Tags do Banco para o passo "Base de Leads" (público por tag sem exportar e reimportar; Tinge Brasil, 10/12/2026).
   const [audienceTags, setAudienceTags] = useState<{ tag: string; count: number }[]>([]);
   const [isLoadingAudienceTags, setIsLoadingAudienceTags] = useState(false);
+  // O público do Banco foi escolhido AGORA (tag na Base de Leads) com os leads já carregados: ao salvar ele vira planilha.
+  // Público gravado numa campanha antiga sem planilha continua "sem origem" (regra CAMPAIGN_WITHOUT_SOURCE).
+  const [publicoEscolhidoAgora, setPublicoEscolhidoAgora] = useState(false);
+  useEffect(() => {
+    if (!bancoAudience) setPublicoEscolhidoAgora(false);
+  }, [bancoAudience]);
   // getIdToken por ref: em alguns contextos (e nos testes) ele muda a cada render, e como dependência o efeito virava laço.
   const getIdTokenRef = useRef(getIdToken);
   getIdTokenRef.current = getIdToken;
@@ -1531,6 +1537,10 @@ export default function LeadImports({
   const isWithoutSource = useMemo(() => {
     if (selectedFile) return false;
     if (bancoAudience) {
+      // Público do Banco escolhido agora (tag na Base de Leads ou vindo do Banco de Dados) com os leads carregados: ao salvar
+      // ele vira planilha (createLeadImport) e a campanha passa a apontar para ela. Não é "sem origem". Antes a edição de uma
+      // campanha salva ficava "Ninguém selecionado" e com Salvar travado depois de usar a tag (Tinge, 11/12/2026).
+      if (publicoEscolhidoAgora && bancoAudienceCriteria && filteredRows.length > 0) return false;
       // Regra CAMPAIGN_WITHOUT_SOURCE: público do Banco sem planilha/importação associada
       const hasImportId = Boolean(selectedImportId && selectedImportId !== ALL_IMPORTS_VALUE && selectedImportId !== "all" && selectedImportId !== "");
       const hasImportIds = selectedImportIds.length > 0;
@@ -1541,7 +1551,7 @@ export default function LeadImports({
     if (selectedImportId && selectedImportId !== ALL_IMPORTS_VALUE && selectedImportId !== "all" && selectedImportId !== "") return false;
     if (selectedImportId === ALL_IMPORTS_VALUE) return false;
     return true;
-  }, [selectedFile, bancoAudience, bancoAudienceCriteria, selectedImportIds, selectedImportId]);
+  }, [selectedFile, bancoAudience, bancoAudienceCriteria, selectedImportIds, selectedImportId, filteredRows.length, publicoEscolhidoAgora]);
 
   const { data: campaignRecipientsData } = useCampaignRecipients(editingCampaignId);
   // Editando campanha que já existe: quantas pessoas em cada ponto da Jornada, ao vivo (R5).
@@ -2384,6 +2394,7 @@ export default function LeadImports({
       setFilterRules([]);
       setParsedRows(contacts);
       setBancoAudience({ description: desc, count: contacts.length, optedOut: res.optedOut ?? null });
+      setPublicoEscolhidoAgora(true);
       setBancoAudienceCriteria({
         clientId: activeClientId,
         stages: [],
@@ -2415,6 +2426,7 @@ export default function LeadImports({
   };
 
   const handleEditCampaign = (c: Campaign) => {
+    setPublicoEscolhidoAgora(false);
     if (!c || !c.id) {
       toast({
         title: "Erro ao carregar",
