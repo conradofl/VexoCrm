@@ -141,8 +141,33 @@ export function remapBranchTargets<T extends SequenceStep>(steps: T[], idMap: Ma
   );
 }
 
+/**
+ * O lead lê as opções deste passo? Elas aparecem como botões de resposta (que saem escritos "1. Sim") ou já vêm
+ * escritas no próprio texto, como a campanha montada pelo Vex ("Pergunta\n\n1. Sim\n2. Não", sem botões).
+ * Passo sem opções conta como visível.
+ */
+export function replyVisibleToLead(step?: SequenceStep): boolean {
+  const options = step?.reply?.options || [];
+  if (options.length === 0) return true;
+  if (replyOptionsOf(step as SequenceStep).length > 0) return true;
+  const text = step?.text || "";
+  return options.every((o) => new RegExp(`(^|\\n)\\s*${Number(o.number)}\\s*[.)\\-:]`).test(text));
+}
+
+/**
+ * Tira as opções que o lead não lê. Acontece quando o texto que as escrevia é apagado (ex.: a legenda da imagem do
+ * Vex virou "sem legenda"): as opções ficavam guardadas no passo, sem aparecer no editor, e o motor e a Jornada
+ * tratavam aquele passo como a pergunta. Resultado: a pergunta de verdade ia para "Fora do caminho".
+ */
+export function dropHiddenReply<T extends SequenceStep>(step: T): T {
+  if (replyVisibleToLead(step)) return step;
+  const next = { ...step };
+  delete (next as SequenceStep).reply;
+  return next;
+}
+
 function hasOptions(step?: SequenceStep) {
-  return Boolean(step?.reply?.options?.length);
+  return Boolean(step?.reply?.options?.length) && replyVisibleToLead(step);
 }
 
 export function sequenceHasBranches(steps: SequenceStep[]) {
@@ -202,7 +227,7 @@ export type JourneyLayout =
  * começo de outro ramo) e o fim dele. Mensagens que nenhum caminho alcança ficam em `outside`.
  */
 export function buildJourneyLayout(steps: SequenceStep[], opts: { handoffEnabled: boolean }): JourneyLayout {
-  const enabled = steps.filter((s) => s.enabled !== false);
+  const enabled = steps.filter((s) => s.enabled !== false).map(dropHiddenReply);
   if (!sequenceHasBranches(enabled)) return { branched: false };
   const targets = new Set<string>();
   enabled.forEach((s) => {
