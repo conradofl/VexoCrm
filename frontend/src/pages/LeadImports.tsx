@@ -121,7 +121,7 @@ import { SchedulingStep } from "./LeadImports/SchedulingStep";
 import { DispatchVolumeNotice } from "./LeadImports/DispatchVolumeNotice";
 import { parseDispatchCap } from "@/lib/leadImports/dispatchVolume";
 import { JourneyBuilder, type JourneyNode } from "./LeadImports/JourneyBuilder";
-import { makeOptionId, remapBranchTargets, setOptionRoute, setReplyTimeout, syncStepReply, type BranchRoute } from "@/lib/journey";
+import { dropHiddenReply, makeOptionId, remapBranchTargets, setOptionRoute, setReplyTimeout, syncStepReply, type BranchRoute } from "@/lib/journey";
 import { CampaignHub } from "./LeadImports/CampaignHub";
 import { DispatchCampaignTracker } from "./LeadImports/DispatchCampaignTracker";
 import { LeadImportAuditReport } from "./LeadImports/LeadImportAuditReport";
@@ -1751,7 +1751,7 @@ export default function LeadImports({
       pendingRows: pendingSpreadsheet ? filteredRows.length : null,
       // recorrente não tem limite por envio: o público é inteiro
       limitPerRun: null,
-      analyticsMeta: { segmentation: buildSegmentationFromRules(filterRules), sequence: campaignSequence },
+      analyticsMeta: { segmentation: buildSegmentationFromRules(filterRules), sequence: campaignSequence.map(dropHiddenReply) },
     };
   }, [
     isRecurring, activeClientId, selectedFile, bancoAudience,
@@ -1942,7 +1942,7 @@ export default function LeadImports({
           segmentation: buildSegmentationFromRules(filterRules),
           message: campaignSequence.find(s => s.type === "text")?.text || "",
           image: campaignSequence.find(s => s.type === "image")?.image,
-          sequence: campaignSequence,
+          sequence: campaignSequence.map(dropHiddenReply),
           dispatchOptions: {
             ...withResolvedDispatchChips(dispatchOptions, evolutionInstanceOptions),
             handoffChipIds: (Array.isArray(dispatchOptions.handoffChipIds) ? dispatchOptions.handoffChipIds : (dispatchOptions.handoffChipId ? [dispatchOptions.handoffChipId] : []))

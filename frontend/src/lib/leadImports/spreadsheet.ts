@@ -2,6 +2,7 @@ import { resolveRowPhones } from "./multiPhone";
 import { isFirstNameVariable, isNameVariable } from "./messageVariables";
 import * as XLSX from "xlsx";
 import type { Campaign, CampaignSequenceStep } from "@/hooks/useCampanhas";
+import { dropHiddenReply } from "@/lib/journey";
 
 const CAMPAIGN_TIME_ZONE = "America/Sao_Paulo";
 
@@ -705,7 +706,8 @@ export function normalizeCampaignSequence(meta?: Campaign["analytics_meta"]): Ar
         delayAfterSeconds: step.delayAfterSeconds || 5,
         triggerMode: step.triggerMode === "after_reply" ? "after_reply" : step.triggerMode === "with_previous" ? "with_previous" : "immediate",
         buttons: step.buttons || [],
-      }));
+      }))
+      .map((step) => dropHiddenReply(step as CampaignSequenceStep & { buttons?: StepActionButton[] }));
   }
   return [];
 }
