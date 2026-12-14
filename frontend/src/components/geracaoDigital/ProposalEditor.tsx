@@ -7,6 +7,7 @@ import FormasPagamentoEditor from "@/components/geracaoDigital/FormasPagamentoEd
 import {
   type EditorMode,
   type ProposalEditorValues,
+  normalizarPrazoDias,
   totaisAoVivoDoPlano,
 } from "@/lib/geracaoDigital/proposalEditorModel";
 
@@ -167,18 +168,36 @@ export function ProposalEditor({
           <Label htmlFor="proposal-carencia" className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
             Carência do 1º vencimento
           </Label>
-          <select
-            id="proposal-carencia"
-            value={values.carencia}
-            onChange={(e) => onChange({ carencia: e.target.value })}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 rounded px-2 text-xs text-slate-850 dark:text-white h-8"
-          >
-            <option value="">Imediato (na contratação)</option>
-            <option value="15">15 dias</option>
-            <option value="20">20 dias</option>
-            <option value="30">30 dias</option>
-          </select>
-          <span className="block text-[9px] text-slate-450">Não altera valores — só a data.</span>
+          <div className="flex items-center gap-1.5">
+            <Input
+              id="proposal-carencia"
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              placeholder="Imediato"
+              value={values.carencia}
+              onChange={(e) => onChange({ carencia: normalizarPrazoDias(e.target.value) })}
+              className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 text-xs h-8 w-24 font-mono"
+            />
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">dias</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onChange({ carencia: "", primeiroVencimento: "" })}
+              className={
+                values.carencia === "" && !values.primeiroVencimento
+                  ? "h-8 px-2 text-[10px] border-violet-500 text-violet-600 dark:text-violet-300"
+                  : "h-8 px-2 text-[10px]"
+              }
+            >
+              Imediato
+            </Button>
+          </div>
+          <span className="block text-[9px] text-slate-450">
+            Vazio = pagamento imediato. Qualquer prazo, ex.: 32 ou 45 dias. Não altera valores.
+          </span>
         </div>
         <div className="space-y-1">
           <Label htmlFor="proposal-primeiro-vencimento" className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
@@ -191,7 +210,7 @@ export function ProposalEditor({
             onChange={(e) => onChange({ primeiroVencimento: e.target.value })}
             className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 text-xs h-8 w-40"
           />
-          <span className="block text-[9px] text-slate-450">Preenchida, vale no lugar da carência.</span>
+          <span className="block text-[9px] text-slate-450">Ou a data exata. Preenchida, vale no lugar dos dias.</span>
         </div>
         <div className="space-y-1">
           <Label htmlFor="proposal-validade" className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">

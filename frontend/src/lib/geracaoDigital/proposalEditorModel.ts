@@ -83,6 +83,17 @@ export function dataLocalDoInstante(iso: unknown): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/**
+ * Prazo do 1º pagamento digitado livre, em dias. Vazio ou 0 = pagamento imediato.
+ * Aceita qualquer prazo (32, 45, 60...): a coluna é INTEGER e o servidor não tem teto.
+ */
+export function normalizarPrazoDias(v: unknown): string {
+  const digitos = String(v ?? "").replace(/\D/g, "");
+  if (!digitos) return "";
+  const n = Math.trunc(Number(digitos));
+  return n > 0 ? String(n) : "";
+}
+
 export function emptyProposalEditorValues(over: Partial<ProposalEditorValues> = {}): ProposalEditorValues {
   return {
     prospectName: "",

@@ -237,6 +237,23 @@ describe("Primeiro salvamento: tudo que foi escolhido na criação já nasce gra
     expect(gravada).toMatchObject({ desconto_mensal_pct: 20, desconto_setup_pct: 100, valor_setup_vexo: 4000, cobrar_setup: true });
   });
 
+  it("prazo do 1º pagamento é livre: 32 dias grava 32; o botão Imediato limpa dias e data", async () => {
+    await openPage();
+    await clickNova();
+    await preencherBasico();
+    typeInto(screen.getByLabelText("Carência do 1º vencimento"), "32");
+    expect((screen.getByLabelText("Carência do 1º vencimento") as HTMLInputElement).value).toBe("32");
+    typeInto(screen.getByLabelText("1º vencimento (data)"), "2027-01-15");
+    fireEvent.click(screen.getByRole("button", { name: "Imediato" }));
+    expect((screen.getByLabelText("Carência do 1º vencimento") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("1º vencimento (data)") as HTMLInputElement).value).toBe("");
+    typeInto(screen.getByLabelText("Carência do 1º vencimento"), "32");
+
+    await criar();
+
+    expect(propostaGravada().carencia_dias).toBe(32);
+  });
+
   it("[TESTE OBRIGATÓRIO] carência, validade e link de pagamento escolhidos na criação também persistem", async () => {
     await openPage();
     await clickNova();
