@@ -122,6 +122,9 @@ export default function GeracaoDigitalPublicProposal() {
   // ?embed=1: a proposta está dentro do preview da tela interna. Esconde as
   // ações do vendedor para o preview mostrar exatamente o que o cliente vê.
   const embed = new URLSearchParams(window.location.search).get("embed") === "1";
+  // ?previa=1: link para a equipe conferir a proposta como o cliente vê, sem poder
+  // trocar o plano nem registrar o aceite (que gera contrato e avisa a diretoria).
+  const previa = new URLSearchParams(window.location.search).get("previa") === "1";
   const navigate = useNavigate();
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -254,6 +257,10 @@ export default function GeracaoDigitalPublicProposal() {
 
   const handleSelectPackage = async (packageId: string) => {
     if (!id || !proposal || proposal.status === "aceita") return;
+    if (previa) {
+      toast({ title: "Pré-visualização", description: "Aqui a troca de plano fica desligada." });
+      return;
+    }
     try {
       const res = await fetchApi(`/api/gd/public/proposals/${id}/select-package`, {
         method: "POST",
@@ -327,6 +334,10 @@ export default function GeracaoDigitalPublicProposal() {
   // Submit Signature/Aceite com dados cadastrais completos
   const handleSignProposal = async () => {
     if (!id || !proposal) return;
+    if (previa) {
+      toast({ title: "Pré-visualização", description: "O aceite fica desligado neste link." });
+      return;
+    }
 
     const nomeAssinante = (signerName.trim() || responsavelNome.trim());
     if (!nomeAssinante) {
@@ -571,6 +582,11 @@ export default function GeracaoDigitalPublicProposal() {
 
   return (
     <div className="dark min-h-screen bg-slate-950 text-white font-sans selection:bg-purple-500/35 pb-16">
+      {previa && (
+        <div role="status" className="sticky top-0 z-50 bg-amber-400 text-slate-950 text-center text-xs font-bold py-2 px-3">
+          PRÉ-VISUALIZAÇÃO da equipe: o cliente vê exatamente isto. Aqui não dá para trocar o plano nem dar o aceite.
+        </div>
+      )}
 
       {/* Background decoration */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden z-0">
@@ -1589,11 +1605,11 @@ export default function GeracaoDigitalPublicProposal() {
 
                 <Button
                   onClick={handleSignProposal}
-                  disabled={isSubmittingSign}
+                  disabled={isSubmittingSign || previa}
                   className="w-full bg-gradient-to-r from-purple-700 to-indigo-600 hover:opacity-90 font-extrabold text-white py-3 rounded-xl text-xs"
                 >
                   <PenTool className="h-4 w-4 mr-1.5" />
-                  {isSubmittingSign ? "Registrando e Gerando Contrato..." : "Registrar Assinatura de Aceite"}
+                  {previa ? "Aceite desligado na pré-visualização" : isSubmittingSign ? "Registrando e Gerando Contrato..." : "Registrar Assinatura de Aceite"}
                 </Button>
               </div>
             )}
