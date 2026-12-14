@@ -212,7 +212,7 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
       expect(res.sucesso).toBe(true);
       expect(res.notificadoCaio).toBe(true);
 
-      const expectedLink = `https://crm.vexoia.com/crm/gd/contratos/${mockContractId}`;
+      const expectedLink = `https://crm.vexoia.com/api/gd/contracts/${mockContractId}/pdf`;
       expect(res.linkAssinatura).toBe(expectedLink);
       expect(res.contratoTexto).toContain(expectedLink);
 
@@ -265,7 +265,7 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
       expect(zapGrupo).toBeDefined();
       expect(zapGrupo.text).toContain("PROPOSTA & MINUTA CONTRATUAL");
       expect(zapGrupo.text).toContain("Restaurante Sabor Mineiro");
-      expect(zapGrupo.text).toContain("https://crm.vexoia.com/crm/gd/contratos/contract-rest-999");
+      expect(zapGrupo.text).toContain("https://crm.vexoia.com/api/gd/contracts/contract-rest-999/pdf");
     });
 
     it("informa na resposta quando o grupo PASTA ainda não foi configurado sem quebrar a execução", async () => {

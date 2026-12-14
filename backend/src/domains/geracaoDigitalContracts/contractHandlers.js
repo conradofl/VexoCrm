@@ -9,6 +9,7 @@ import {
 } from "../../services/evolution.js";
 // ATENÇÃO (import circular): funciona porque getTenantContratadaConfig é function declaration (tem hoisting).
 import { getTenantContratadaConfig } from "./juridicoHandlers.js";
+import { prepararTextoDoContrato, cronogramaDoContrato } from "./contratoDoAceite.js";
 import { resolveCandidateEvolutionInstances } from "./contractEvolutionResolver.js";
 import {
   assembleContractFromBlocks,
@@ -393,6 +394,9 @@ export async function buildContractPdfBuffer(tenantId, id) {
   // Se o contrato tem parcelas estruturadas salvas, garante a formatação atualizada do cronograma
   if (Array.isArray(dados?.parcelas) && dados.parcelas.length > 0) {
     dados.cronograma_pagamento = buildCronograma(dados.parcelas);
+  } else if (cronogramaDoContrato(dados)) {
+    // Contrato do aceite público: pagamento montado da proposta (e ajustado pelo Caio).
+    dados.cronograma_pagamento = cronogramaDoContrato(dados);
   }
 
   // Aplica máscaras e formatação padrão BRL em dados
@@ -441,6 +445,7 @@ export async function buildContractPdfBuffer(tenantId, id) {
     });
   }
 
+  templateConteudo = prepararTextoDoContrato(templateConteudo, dados);
   const pdfData = await renderContractPdf(templateConteudo, dados);
   return { contract, dados, pdfData };
 }
