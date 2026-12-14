@@ -1006,7 +1006,8 @@ export default function GeracaoDigitalPublicProposal() {
               </details>
             )}
 
-            {/* Condições de Implantação e Contrato */}
+            {/* Condições de Implantação e Contrato (só quando a proposta tem texto) */}
+            {proposal.condicoes?.trim() && (
             <details className="group rounded-2xl bg-white/5 backdrop-blur-xl border border-white/10 overflow-hidden">
               <summary className="cursor-pointer list-none flex items-center justify-between gap-3 px-5 py-4">
                 <span className="font-black text-white text-sm">Condições de Implantação e Contrato</span>
@@ -1018,6 +1019,7 @@ export default function GeracaoDigitalPublicProposal() {
                 </p>
               </div>
             </details>
+            )}
           </div>
         </div>
 

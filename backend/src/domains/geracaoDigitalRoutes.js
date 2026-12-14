@@ -1780,7 +1780,8 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
             finalProspectName,
             JSON.stringify(finalItems),
             computedTotal,
-            condicoes || "Contrato de 6 meses. Faturamento recorrente mensal.",
+            // Sem texto padrão escondido: o editor não mostrava este campo e todo contrato saía com "Contrato de 6 meses".
+            (typeof condicoes === "string" && condicoes.trim()) ? condicoes.trim() : null,
             status,
             cobrar_setup === true,
             valor_setup_vexo !== null && valor_setup_vexo !== undefined ? Number(valor_setup_vexo) : null,
