@@ -163,3 +163,48 @@ describe("mensalidade com permuta (Luderia: R$ 3.000 = R$ 1.500 reais + R$ 1.500
     expect(baseCobrancaMensal(semVp, "cartao_parcelado_periodo")).toBe(36000);
   });
 });
+
+import { normalizarPrazoDias } from "@/lib/geracaoDigital/proposalEditorModel";
+
+describe("prazo do 1º pagamento livre (pedido do Caio, 14/12)", () => {
+  it("aceita qualquer número de dias, inclusive acima de 30", () => {
+    expect(normalizarPrazoDias("32")).toBe("32");
+    expect(normalizarPrazoDias("45")).toBe("45");
+    expect(normalizarPrazoDias("120")).toBe("120");
+  });
+
+  it("vazio, zero ou lixo = pagamento imediato", () => {
+    expect(normalizarPrazoDias("")).toBe("");
+    expect(normalizarPrazoDias("0")).toBe("");
+    expect(normalizarPrazoDias("abc")).toBe("");
+    expect(normalizarPrazoDias(null)).toBe("");
+  });
+
+  it("prazo de 45 dias grava carencia_dias 45 e o contrato vence 45 dias depois", () => {
+    const { body } = buildProposalBody({
+      values: emptyProposalEditorValues({ prospectName: "X", carencia: "45" }),
+      base: {},
+      catalogo: [],
+      pkgId: "",
+      pacotesOfertados: [],
+      clientId: null,
+      isVexoCommercial: false,
+      mode: "edit",
+    });
+    expect(body.carencia_dias).toBe(45);
+    const esperado = new Date(Date.now() + 45 * 24 * 60 * 60 * 1000);
+    const p = (n: number) => String(n).padStart(2, "0");
+    const dados = buildContractInitialData({ prospect_name: "X", itens: [], carencia_dias: 45 });
+    expect(dados.data_primeiro_venc).toBe(`${esperado.getFullYear()}-${p(esperado.getMonth() + 1)}-${p(esperado.getDate())}`);
+  });
+
+  it("Mestre dos Jogos: data exata 15/01/2027 vai para o contrato", () => {
+    const dados = buildContractInitialData({
+      prospect_name: "Mestre dos Jogos",
+      itens: [],
+      carencia_dias: 30,
+      condicoes_pagamento: { ofertadas: [], primeiro_vencimento: "2027-01-15" },
+    });
+    expect(dados.data_primeiro_venc).toBe("2027-01-15");
+  });
+});
