@@ -42,6 +42,7 @@ import {
   registrarRespostaNoCardTrello,
 } from "../../services/trelloService.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
+import { aplicarAjusteDoCaio } from "../geracaoDigitalContracts/contratoDoAceite.js";
 
 export const DIRETORES_AUTORIZADOS = {
   conrado: {
@@ -2464,7 +2465,7 @@ export async function executarGerarContratoGomes(
     }
 
     // 4. Monta o link oficial de assinatura do Vexo OS e a minuta contratual
-    const linkAssinatura = `https://crm.vexoia.com/crm/gd/contratos/${contractId}`;
+    const linkAssinatura = `https://crm.vexoia.com/api/gd/contracts/${contractId}/pdf`;
     const valorFormatado = valorNum.toLocaleString("pt-BR", {
       minimumFractionDigits: 0,
       maximumFractionDigits: 2,
@@ -2609,6 +2610,102 @@ Emitido por Gomes (Cartório & Contratos) via Wandinha.`;
       mensagem: `Tive uma dificuldade ao gerar a minuta contratual: ${err.message}`,
     };
   }
+}
+
+// ─── Proposta → contrato (cliente GD) ────────────────────────────────────────
+// Link público da proposta e PDF do contrato no CRM de produção.
+const CRM_PUBLICO = "https://crm.vexoia.com";
+
+function termoDeBusca(v) {
+  return String(v || "").replace(/\[TESTE\]/gi, "").trim();
+}
+
+/**
+ * Wandinha manda ao cliente o link da proposta (pedido do Caio ou do Conrado).
+ * Proposta "[TESTE] ..." não envia nada: devolve o texto e o link.
+ */
+export async function executarEnviarLinkProposta({ cliente, telefone }, pool = pgDatabasePool, instanceName = null) {
+  const termo = termoDeBusca(cliente);
+  if (!termo) return { sucesso: false, erro: "Diga o nome do cliente da proposta." };
+  const { rows } = await pool.query(
+    `SELECT id, prospect_name, status, validade_ate
+       FROM public.gd_proposals
+      WHERE prospect_name ILIKE $1
+        AND COALESCE(arquivada, false) = false
+        AND COALESCE(owner_company, 'geracao-digital') = 'geracao-digital'
+      ORDER BY created_at DESC
+      LIMIT 5`,
+    [`%${termo}%`]
+  );
+  if (!rows.length) return { sucesso: false, erro: `Não achei proposta da GD com o nome "${termo}". Ela precisa estar montada no sistema.` };
+  const abertas = rows.filter((r) => !["aceita", "fechada"].includes(String(r.status || "").toLowerCase()));
+  if (!abertas.length) return { sucesso: false, erro: `A proposta de ${rows[0].prospect_name} já foi aceita. Não reenviei.` };
+  const nomes = [...new Set(abertas.map((r) => r.prospect_name))];
+  if (nomes.length > 1) return { sucesso: false, erro: `Achei mais de uma proposta: ${nomes.join(", ")}. Qual delas?` };
+  const prop = abertas[0];
+  if (prop.validade_ate && new Date(prop.validade_ate).getTime() < Date.now()) {
+    return { sucesso: false, erro: `A proposta de ${prop.prospect_name} venceu em ${new Date(prop.validade_ate).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}. Atualize a validade no sistema antes de mandar.` };
+  }
+
+  const link = `${CRM_PUBLICO}/proposta/${prop.id}`;
+  const nomeCliente = termoDeBusca(prop.prospect_name);
+  const texto =
+    `Olá! Aqui está a proposta da Geração Digital para ${nomeCliente}:\n${link}\n\n` +
+    `É só abrir, conferir, preencher os dados da empresa e dar o aceite. Qualquer dúvida, responde aqui.`;
+  const teste = /^\s*\[TESTE\]/i.test(prop.prospect_name || "");
+
+  if (teste) {
+    return { sucesso: true, teste: true, enviado: false, proposta_id: prop.id, link, mensagem: texto, aviso: "Proposta de teste: nada foi enviado." };
+  }
+  const digitos = String(telefone || "").replace(/\D/g, "");
+  if (digitos.length < 10) return { sucesso: false, erro: `Qual o WhatsApp do cliente ${nomeCliente} (com DDD)?` };
+
+  const envio = await executarEnviarMensagemWhatsApp({ destinatario: nomeCliente, telefone: digitos, mensagem: texto }, pool, instanceName);
+  if (!envio?.sucesso) return { sucesso: false, erro: envio?.erro || "Falha ao enviar o link no WhatsApp." };
+  await pool.query(
+    `UPDATE public.gd_proposals SET status = 'enviada', sent_at = COALESCE(sent_at, now())
+      WHERE id = $1 AND COALESCE(status, 'rascunho') IN ('rascunho', 'enviada')`,
+    [prop.id]
+  );
+  return { sucesso: true, enviado: true, proposta_id: prop.id, link, telefone: envio.telefone, mensagem: texto };
+}
+
+/**
+ * Ciclo de ajuste do Caio: ele pede mudança no contrato (postagens por dia,
+ * vídeos, prazo...) e a Wandinha grava uma nova versão e devolve o PDF.
+ */
+export async function executarAjustarContrato(args = {}, pool = pgDatabasePool, diretor = null) {
+  const termo = termoDeBusca(args.cliente);
+  if (!termo) return { sucesso: false, erro: "Diga de qual cliente é o contrato." };
+  const { rows } = await pool.query(
+    `SELECT c.id, c.status, c.dados, p.prospect_name
+       FROM public.gd_contracts c
+       LEFT JOIN public.gd_proposals p ON p.id = c.proposal_id
+      WHERE (p.prospect_name ILIKE $1 OR c.dados->>'razao_social' ILIKE $1 OR c.dados->>'cliente_nome' ILIKE $1)
+        AND c.status <> 'assinado'
+        AND COALESCE((to_jsonb(c)->>'arquivado')::boolean, false) = false
+      ORDER BY c.created_at DESC
+      LIMIT 5`,
+    [`%${termo}%`]
+  );
+  if (!rows.length) return { sucesso: false, erro: `Não achei contrato em aberto de "${termo}". O contrato nasce quando o cliente dá o aceite na proposta.` };
+  const contrato = rows[0];
+  const dadosAtuais = contrato.dados || {};
+  if (dadosAtuais.texto_final) {
+    return { sucesso: false, erro: "Este contrato foi editado à mão na tela de contratos. Faça o ajuste por lá para não perder a edição." };
+  }
+  const { dados, mudancas } = aplicarAjusteDoCaio(dadosAtuais, args, { por: diretor?.nome || null });
+  if (!mudancas.length) return { sucesso: false, erro: "Não entendi o que mudar. Diga, por exemplo: 2 postagens por dia, 4 vídeos por mês, prazo de 6 meses." };
+  await pool.query(`UPDATE public.gd_contracts SET dados = $1, updated_at = now() WHERE id = $2`, [JSON.stringify(dados), contrato.id]);
+  return {
+    sucesso: true,
+    contrato_id: contrato.id,
+    cliente: contrato.prospect_name || dados.razao_social || termo,
+    versao: dados.versao,
+    mudancas,
+    ajustes_em_vigor: dados.ajustes_caio,
+    pdf: `${CRM_PUBLICO}/api/gd/contracts/${contrato.id}/pdf`,
+  };
 }
 
 export async function executarConsultarOperacao({ tipo }, pool = pgDatabasePool) {
@@ -3383,6 +3480,41 @@ export const HELOISA_TOOLS = [
   {
     type: "function",
     function: {
+      name: "enviar_link_proposta",
+      description: "Manda ao CLIENTE, no WhatsApp, o link da proposta da Geração Digital que já está montada no sistema, para ele conferir, preencher os dados da empresa e dar o aceite. Use quando o Caio ou o Conrado pedir para mandar a proposta a um cliente. Precisa do nome do cliente e do WhatsApp dele. Proposta cujo nome começa com [TESTE] não envia nada (modo teste).",
+      parameters: {
+        type: "object",
+        properties: {
+          cliente: { type: "string", description: "Nome do cliente como está na proposta (ex: Mestre dos Jogos)" },
+          telefone: { type: "string", description: "WhatsApp do cliente com DDD (ex: 34999998888)" },
+        },
+        required: ["cliente"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "ajustar_contrato",
+      description: "Ajusta o contrato de um cliente GD que nasceu do aceite da proposta, quando o Caio pede mudança antes de assinar (postagens por dia, vídeos por mês, prazo, permuta, pagamento, serviços). Grava nova versão e devolve o link do PDF para ele conferir. Não envia nada ao cliente.",
+      parameters: {
+        type: "object",
+        properties: {
+          cliente: { type: "string", description: "Nome do cliente do contrato" },
+          ajustes: { type: "array", items: { type: "string" }, description: "Condições a acrescentar, uma por item, em frase curta (ex: '2 postagens por dia no Instagram', '4 vídeos por mês')" },
+          remover_ajustes: { type: "array", items: { type: "string" }, description: "Trechos de condições já combinadas que devem sair" },
+          prazo_meses: { type: "number", description: "Novo prazo do contrato em meses (1 a 60)" },
+          condicao_permuta: { type: "string", description: "Novo texto da parte em permuta (VP$)" },
+          pagamento_em_reais: { type: "string", description: "Novo texto da parte paga em reais (valor, forma, 1º pagamento)" },
+          escopo: { type: "array", items: { type: "string" }, description: "Lista completa de serviços contratados (substitui a atual)" },
+        },
+        required: ["cliente"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "gerar_contrato_gomes",
       description: "Gomes (Cartório & Contratos): Gera a proposta e minuta contratual formal para clientes da Geração Digital, envia para o grupo WhatsApp PASTA do cliente e alerta Caio no WhatsApp privado (Zero Slack).",
       parameters: {
@@ -3861,6 +3993,10 @@ export async function processarMensagemHeloisa({
       resultado = await executarAbrirCardTrello(args, pool, instanceName, diretor);
     } else if (fnName === "gerar_contrato_gomes") {
       resultado = await executarGerarContratoGomes(args, pool, instanceName, diretor);
+    } else if (fnName === "enviar_link_proposta") {
+      resultado = await executarEnviarLinkProposta(args, pool, instanceName);
+    } else if (fnName === "ajustar_contrato") {
+      resultado = await executarAjustarContrato(args, pool, diretor);
     }
 
     toolResults.push({
@@ -4278,6 +4414,10 @@ ${compromissosTexto}
       resultado = await executarAbrirCardTrello(args, pool, instanceName, diretorVoz);
     } else if (fnName === "gerar_contrato_gomes") {
       resultado = await executarGerarContratoGomes(args, pool, instanceName, diretorVoz);
+    } else if (fnName === "enviar_link_proposta") {
+      resultado = await executarEnviarLinkProposta(args, pool);
+    } else if (fnName === "ajustar_contrato") {
+      resultado = await executarAjustarContrato(args, pool, diretorVoz);
     }
 
     toolResults.push({

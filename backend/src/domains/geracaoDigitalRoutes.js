@@ -26,6 +26,7 @@ import {
   GD_DONO,
 } from "./gdClientes/campos.js";
 import { buildCronograma } from "./geracaoDigitalContracts/contractMerge.js";
+import { dadosDoContratoDaProposta, ehPropostaDeTeste } from "./geracaoDigitalContracts/contratoDoAceite.js";
 import { sendTextMessageViaEvolution, sendTextViaEvolutionUrl } from "../services/evolution.js";
 import { toWhatsappNumberBr } from "../services/canonicalPhone.js";
 import { INSTANCIA_JURIDICO_SEM_ENV, instanciaGdDoEnv } from "../services/defaultInstances.js";
@@ -3410,6 +3411,25 @@ Condições: ${condicoes}`;
       }
       const currentProp = propRes.rows[0];
 
+      // Trava: aceite repetido gerava outro contrato a cada envio.
+      if (["aceita", "fechada"].includes(String(currentProp.status || "").toLowerCase())) {
+        await client.query("ROLLBACK");
+        inTransaction = false;
+        return res.status(409).json({
+          error: "PROPOSTA_JA_ACEITA",
+          message: "Esta proposta já foi aceita. O contrato está com a nossa equipe.",
+        });
+      }
+      // Trava: proposta vencida não aceita mais.
+      if (currentProp.validade_ate && new Date(currentProp.validade_ate).getTime() < Date.now()) {
+        await client.query("ROLLBACK");
+        inTransaction = false;
+        return res.status(410).json({
+          error: "PROPOSTA_VENCIDA",
+          message: "Esta proposta venceu. Peça uma proposta atualizada à nossa equipe.",
+        });
+      }
+
       // Se o cliente escolheu uma das condições ofertadas, registra a escolha
       let condicoesPagamentoUpdate = currentProp.condicoes_pagamento;
       let condicaoEscolhida = null;
@@ -3598,7 +3618,9 @@ Condições: ${condicoes}`;
       const parcelas = condicaoEscolhida?.parcelas ||
         (Array.isArray(updatedProposal.condicoes_pagamento?.escolhida?.parcelas) ? updatedProposal.condicoes_pagamento.escolhida.parcelas :
         (Array.isArray(updatedProposal.condicoes_pagamento?.parcelas) ? updatedProposal.condicoes_pagamento.parcelas : []));
-      const cronograma = parcelas.length > 0 ? buildCronograma(parcelas) : (updatedProposal.condicoes || "");
+      // Campos que vêm da proposta: VP$ separado de reais, prazo pelo período, pagamento e serviços.
+      const doContrato = dadosDoContratoDaProposta(updatedProposal);
+      const cronograma = parcelas.length > 0 ? buildCronograma(parcelas) : (doContrato.pagamento_em_reais || updatedProposal.condicoes || "");
 
       const enderecoFormatado = typeof endereco === "object" && endereco !== null
         ? [
@@ -3627,8 +3649,16 @@ Condições: ${condicoes}`;
         email_agenda_google: email_agenda_google ? email_agenda_google.trim() : "",
         escopo: sanitizedEscopo,
         assinatura_contratante: signer_name || razao_social.trim(),
-        prazo_meses: "12",
-        condicao_permuta: "Não aplicável",
+        prazo_meses: doContrato.prazo_meses,
+        prazo_texto: doContrato.prazo_texto,
+        condicao_permuta: doContrato.condicao_permuta,
+        valor_vp: doContrato.valor_vp,
+        valor_reais: doContrato.valor_reais,
+        pagamento_em_reais: doContrato.pagamento_em_reais,
+        escopo_contratado: doContrato.escopo_contratado,
+        ajustes_caio: [],
+        versao: 1,
+        teste: ehPropostaDeTeste(updatedProposal),
 
         proposal_id: id,
         prospect_name: updatedProposal.prospect_name || razao_social.trim(),
@@ -3696,6 +3726,18 @@ Condições: ${condicoes}`;
 
       await client.query("COMMIT");
       inTransaction = false;
+
+      // Modo teste: proposta "[TESTE] ..." grava tudo, mas não avisa ninguém (nem Slack nem WhatsApp).
+      if (ehPropostaDeTeste(updatedProposal)) {
+        console.log(`[Cartorio GD] [TESTE] aceite de ${id} sem avisos; contrato ${contract.id}`);
+        return res.json({
+          success: true,
+          data: updatedProposal,
+          cliente_id: cliente.id,
+          contract_id: contract.id,
+          teste: true,
+        });
+      }
 
       // 6. Notificação Slack operacional/jurídico
       if (process.env.SLACK_WEBHOOK_URL) {
