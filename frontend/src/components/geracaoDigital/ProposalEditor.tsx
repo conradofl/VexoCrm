@@ -1,6 +1,7 @@
 import React from "react";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import PlanoEditor from "@/components/geracaoDigital/PlanoEditor";
 import FormasPagamentoEditor from "@/components/geracaoDigital/FormasPagamentoEditor";
@@ -236,6 +237,22 @@ export function ProposalEditor({
             className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 text-xs h-8 w-72"
           />
         </div>
+      </div>
+
+      {/* Condições gerais: aparecem ao cliente na página da proposta e como observação no contrato.
+          Antes o campo não aparecia aqui e o texto antigo (ou o padrão do servidor) seguia escondido. */}
+      <div className="pt-3 border-t border-slate-100 dark:border-white/5 space-y-1">
+        <Label htmlFor="proposal-condicoes" className="text-xs">
+          Condições gerais (o cliente vê na proposta e vai no contrato como observação)
+        </Label>
+        <Textarea
+          id="proposal-condicoes"
+          value={values.condicoes}
+          onChange={(e) => onChange({ condicoes: e.target.value })}
+          placeholder="Vazio = nada aparece. Ex.: reajuste anual pelo IGPM."
+          rows={2}
+          className="bg-white dark:bg-slate-900 border-slate-200 dark:border-white/10 text-xs"
+        />
       </div>
 
       {/* Formas de pagamento fixas. Os valores de parcela vêm do plano na tela (não do pacote já
