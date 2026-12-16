@@ -158,7 +158,7 @@ beforeAll(async () => {
   mockCalendarEventCreator = vi.fn().mockImplementation(async ({ slotStart, slotEnd, title, attendees }) => ({
     success: true,
     eventId: "mock_evt_google_123",
-    meetUrl: "https://meet.google.com/vexo-briefing-meet",
+    meetUrl: "https://meet.google.com/abc-defg-hij",
     htmlLink: "https://calendar.google.com/event/mock_evt_google_123",
     attendees,
     start: slotStart,
@@ -359,7 +359,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
       expect(r.status).toBe(200);
       expect(r.json.success).toBe(true);
       expect(r.json.cliente.estado_atual).toBe("BRIEFING_AGENDADO");
-      expect(r.json.briefing.meet_url).toBe("https://meet.google.com/vexo-briefing-meet");
+      expect(r.json.briefing.meet_url).toBe("https://meet.google.com/abc-defg-hij");
       expect(r.json.briefing.calendar_event_id).toBe("mock_evt_google_123");
 
       // Verifica criação do evento na Google Agenda
@@ -400,7 +400,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
         [clienteId]
       );
       expect(rows[0].briefing_agendado_inicio).toBeDefined();
-      expect(rows[0].briefing_meet_url).toBe("https://meet.google.com/vexo-briefing-meet");
+      expect(rows[0].briefing_meet_url).toBe("https://meet.google.com/abc-defg-hij");
       // Véspera 19h00 BRT = 2026-11-09 22:00:00 UTC
       expect(new Date(rows[0].briefing_lembrete_vespera_agendado_para).toISOString()).toBe(
         "2026-11-09T22:00:00.000Z"
@@ -473,7 +473,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
         [clienteId]
       );
       expect(rows[0].estado_atual).toBe("BRIEFING_AGENDADO");
-      expect(rows[0].briefing_meet_url).toBe("https://meet.google.com/vexo-briefing-meet");
+      expect(rows[0].briefing_meet_url).toBe("https://meet.google.com/abc-defg-hij");
     });
   });
 
@@ -490,7 +490,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
         `UPDATE public.gd_clientes
             SET briefing_agendado_inicio = '2026-11-10T13:00:00.000Z',
                 briefing_agendado_fim = '2026-11-10T14:00:00.000Z',
-                briefing_meet_url = 'https://meet.google.com/vexo-teste',
+                briefing_meet_url = 'https://meet.google.com/abc-defg-hij',
                 briefing_lembrete_vespera_agendado_para = '2026-11-09T22:00:00.000Z',
                 briefing_lembrete_1h_agendado_para = '2026-11-10T12:00:00.000Z'
           WHERE id = $1`,
@@ -551,7 +551,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
         `UPDATE public.gd_clientes
             SET briefing_agendado_inicio = '2026-11-10T13:00:00.000Z',
                 briefing_agendado_fim = '2026-11-10T14:00:00.000Z',
-                briefing_meet_url = 'https://meet.google.com/vexo-teste',
+                briefing_meet_url = 'https://meet.google.com/abc-defg-hij',
                 briefing_lembrete_vespera_agendado_para = '2026-11-09T22:00:00.000Z',
                 briefing_lembrete_vespera_enviado_em = '2026-11-09T22:01:00.000Z',
                 briefing_lembrete_1h_agendado_para = '2026-11-10T12:00:00.000Z'
@@ -618,7 +618,7 @@ describe("Agendador Autônomo de Briefing (Frente 4)", () => {
           `UPDATE public.gd_clientes
               SET briefing_agendado_inicio = '2026-11-10T13:00:00.000Z',
                   briefing_agendado_fim = '2026-11-10T14:00:00.000Z',
-                  briefing_meet_url = 'https://meet.google.com/vexo-teste',
+                  briefing_meet_url = 'https://meet.google.com/abc-defg-hij',
                   briefing_lembrete_vespera_agendado_para = '2026-11-09T22:00:00.000Z',
                   briefing_lembrete_vespera_enviado_em = '2026-11-09T22:01:00.000Z',
                   briefing_lembrete_1h_agendado_para = '2026-11-10T12:00:00.000Z'

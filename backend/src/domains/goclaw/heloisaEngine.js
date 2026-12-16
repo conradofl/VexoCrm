@@ -25,6 +25,7 @@ import {
   deleteBriefingCalendarEvent,
   updateBriefingCalendarEvent,
   conferirEventoNoCalendar,
+  salaMeetReal,
 } from "../../services/gdCalendarService.js";
 import { obterTelefonesEquipeGd } from "../gdClientes/gdColaboradoresMemoria.js";
 import { extractMediaBase64, extractMediaMimetype, transcribeAudio } from "../../chatbot-ai-engine.js";
@@ -1210,7 +1211,7 @@ export async function executarAgendarCompromisso(
     }
 
     // Só link de verdade: antes, sem Meet, era inventado um endereço que não abre.
-    if (!/^https?:\/\//i.test(meetUrl)) meetUrl = "";
+    if (!/^https?:\/\//i.test(meetUrl) || (/meet\.google\.com/i.test(meetUrl) && !salaMeetReal(meetUrl))) meetUrl = "";
 
     // Prova: lê o evento de volta na agenda certa. Sem isso, não diz que marcou.
     const calendarioUsado = calResult?.calendarId || emailAlvo;
@@ -1368,9 +1369,14 @@ _Reunião registrada no Vexo OS._`;
 
     const sincronizado = !calResult?.isMock;
     const convidados = listaParticipantesFinal.filter((e) => e !== emailAlvo);
-    const avisoConvite = convidados.length > 0 && calResult?.convitesEnviados === false
-      ? `\n⚠️ O convite por e-mail não saiu para: ${convidados.join(", ")}.`
-      : "";
+    // Vai para quem pediu fora do texto da IA, para não depender de ela lembrar de contar.
+    const ehReuniao = convidados.length > 0 || /reuni|meet|call|briefing|alinhamento|v[ií]deo/i.test(tit);
+    const avisoUsuario = [
+      ehReuniao && !meetUrl ? "⚠️ Falta a sala: o Google não criou o link do Meet. Crie uma sala e mande para os participantes." : "",
+      convidados.length > 0 && calResult?.convitesEnviados === false
+        ? `⚠️ Entrou só na agenda de ${emailAlvo}. O Google não deixa o robô convidar por e-mail: ${convidados.join(", ")}.`
+        : "",
+    ].filter(Boolean).join("\n") || null;
 
     return {
       sucesso: true,
@@ -1395,8 +1401,8 @@ _Reunião registrada no Vexo OS._`;
         `Compromisso "${tit}" agendado com sucesso para ${dataFormatada} (${duracaoMinutosFinal} min).` +
         (meetUrl ? `\n🔗 *Google Meet:* ${meetUrl}` : "") +
         `\n👥 *Participantes:* ${listaParticipantesFinal.join(", ")}` +
-        (sincronizado ? "" : `\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}`) +
-        avisoConvite,
+        (sincronizado ? "" : `\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}`),
+      aviso_usuario: avisoUsuario,
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao agendar compromisso:", err);
@@ -4176,7 +4182,7 @@ async function atenderPedido({ systemPrompt, systemPromptCurto, historico, pedid
         jaFeitas.set(assinatura, feito);
         toolResults.push({ tool_call_id: tc.id, ...feito });
       }
-      messages.push({ role: "tool", tool_call_id: tc.id, name: feito.name, content: JSON.stringify(feito.resultado ?? null) });
+      messages.push({ role: "tool", tool_call_id: tc.id, name: feito.name, content: JSON.stringify(feito.resultado ?? null, (k, v) => (k === "aviso_usuario" ? undefined : v)) });
     }
     if (rodada === MAX_RODADAS - 1) falha = new Error("pedido com etapas demais");
   }
@@ -4185,16 +4191,18 @@ async function atenderPedido({ systemPrompt, systemPromptCurto, historico, pedid
 
 /** A resposta sai dos fatos: falha aparece como falha, envio pendente aparece como pergunta, silêncio não existe. */
 function montarResposta({ texto, toolResults, falha, aguardando, pedido }) {
+  const avisos = [...new Set(toolResults.map((t) => t.resultado?.aviso_usuario).filter(Boolean))].join("\n");
   const resumo = resumoDasFerramentas(toolResults);
-  if (aguardando.length > 0) return [resumo, textoDeConfirmacao(aguardando)].filter(Boolean).join("\n\n");
+  if (aguardando.length > 0) return [resumo, avisos, textoDeConfirmacao(aguardando)].filter(Boolean).join("\n\n");
   if (falha && toolResults.length > 0) {
-    return `${resumo || "Comecei o pedido, mas parei no meio."}\n\nTive uma falha no meio do caminho e pode ter ficado algo de fora. Confere acima e me diz o que faltou.`;
+    return `${[resumo || "Comecei o pedido, mas parei no meio.", avisos].filter(Boolean).join("\n\n")}\n\nTive uma falha no meio do caminho e pode ter ficado algo de fora. Confere acima e me diz o que faltou.`;
   }
   if (falha) {
     const trecho = pedido.length > 160 ? `${pedido.slice(0, 160)}…` : pedido;
     return `Recebi o seu pedido (“${trecho}”), mas tive uma falha aqui e NÃO fiz nada ainda. Me manda de novo em alguns minutos, por favor.`;
   }
-  if (falhasReais(toolResults).length > 0) return resumo;
+  if (falhasReais(toolResults).length > 0) return [resumo, avisos].filter(Boolean).join("\n\n");
+  if (avisos) return `${texto || resumo}\n\n${avisos}`;
   return texto || resumo || "Recebi sua mensagem, mas não entendi o que você quer que eu faça. Pode me explicar?";
 }
 
@@ -4288,7 +4296,7 @@ export async function processarMensagemHeloisa({
   try {
     // Áudio que o webhook não conseguiu transcrever: mais uma tentativa aqui.
     if (audioBase64 && (!pedido || audioFalhou)) {
-      const transcrito = await transcribeAudio(audioBase64, audioMimetype).catch((e) => {
+      const transcrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true }).catch((e) => {
         console.error("[Heloísa] Erro na transcrição de áudio:", e);
         return null;
       });
@@ -4508,7 +4516,7 @@ export async function processarVozHeloisa({
   // Etapa 1 (STT): Se vier áudio, transcreve com transcribeAudio (Groq Whisper)
   if (audioBase64) {
     try {
-      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype);
+      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true });
       if (audioTranscrito && audioTranscrito.trim()) {
         userText = audioTranscrito.trim();
         console.log(`[Heloísa Voz] Áudio do usuário transcrito: "${userText}"`);

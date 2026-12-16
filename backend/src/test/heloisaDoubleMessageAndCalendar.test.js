@@ -150,7 +150,7 @@ describe("Heloísa — Prevenção de Mensagem Dupla e Agenda Compartilhada no G
             JSON.stringify({
               id: "evt-conrado-789",
               htmlLink: "https://calendar.google.com/event?eid=conrado789",
-              hangoutLink: "https://meet.google.com/con-rado-meet",
+              hangoutLink: "https://meet.google.com/con-rado-mee",
             }),
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
@@ -173,7 +173,7 @@ describe("Heloísa — Prevenção de Mensagem Dupla e Agenda Compartilhada no G
     expect(event.success).toBe(true);
     expect(event.isMock).toBe(false);
     expect(event.eventId).toBe("evt-conrado-789");
-    expect(event.meetUrl).toBe("https://meet.google.com/con-rado-meet");
+    expect(event.meetUrl).toBe("https://meet.google.com/con-rado-mee");
     expect(event.calendarError).toBeUndefined();
 
     // Confirma que a API tentou gravar na agenda autorizada do Conrado

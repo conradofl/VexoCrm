@@ -26,6 +26,7 @@ import { generateAndApplyGdBrandingAvatar } from "../../services/gdBrandingAvata
 import { sendSlackMessage } from "../../services/trelloSlackReporter.js";
 import {
   findAvailableBriefingSlots,
+  avisosDaReuniao,
   createBriefingCalendarEvent,
   formatBriefingOfferMessage,
   formatarDataHoraAmigavel,
@@ -1520,6 +1521,8 @@ export function registerGdClientesRoutes(app, {
           description: `Reunião de Briefing e Alinhamento Estratégico com a equipe da Geração Digital.\n\nCliente: ${cliente.nome}\nResponsável: ${cliente.aprovador_nome || cliente.nome}`,
         });
 
+        const avisos = avisosDaReuniao(eventResult);
+
         // Calcula horários da régua de lembretes automáticos
         const reminderTimes = calculateReminderTimes({ slotStart });
 
@@ -1540,7 +1543,7 @@ export function registerGdClientesRoutes(app, {
             [
               slotStart,
               slotEnd,
-              eventResult.meetUrl,
+              avisos.sala,
               eventResult.eventId,
               reminderTimes.vesperaReminderAt,
               reminderTimes.umaHoraReminderAt,
@@ -1562,7 +1565,7 @@ export function registerGdClientesRoutes(app, {
             briefing: {
               inicio: slotStart,
               fim: slotEnd,
-              meet_url: eventResult.meetUrl,
+              meet_url: avisos.sala,
               calendar_event_id: eventResult.eventId,
               attendees: eventResult.attendees,
               lembrete_vespera_agendado_para: reminderTimes.vesperaReminderAt,
@@ -1585,9 +1588,9 @@ export function registerGdClientesRoutes(app, {
             `🎉 *Reunião de Briefing Confirmada!*\n\n` +
             `Olá, ${tagCliente} (${cliente.aprovador_nome || cliente.nome})! A nossa Reunião de Briefing e Alinhamento Estratégico foi agendada com sucesso.\n\n` +
             `📅 *Data/Horário:* ${dataFormatada}\n` +
-            `🔗 *Link da Sala (Google Meet):* ${eventResult.meetUrl}\n\n` +
-            (clientCalendarEmail
-              ? `✉️ O convite com link do Google Meet foi enviado para *${clientCalendarEmail}*.\n\n`
+            `${avisos.cliente}\n\n` +
+            (clientCalendarEmail && avisos.conviteSaiu
+              ? `✉️ O convite foi enviado para *${clientCalendarEmail}*.\n\n`
               : "") +
             `Nos vemos em breve! Qualquer dúvida estamos por aqui. 🚀`;
 
@@ -1610,7 +1613,7 @@ export function registerGdClientesRoutes(app, {
           `📅 *Briefing Agendado!*\n\n` +
           `• *Cliente:* ${cliente.nome}\n` +
           `• *Data/Hora:* ${dataFormatada}\n` +
-          `• *Google Meet:* ${eventResult.meetUrl}\n` +
+          `${avisos.equipe}\n` +
           `• *Convidados:* mrkgeracaodigital@gmail.com, caioalmeidamrk@gmail.com, ${clientCalendarEmail || "cliente"}\n` +
           `• *Responsável:* ${cliente.aprovador_nome || cliente.nome} (${cliente.aprovador_telefone || "N/A"})`;
 
@@ -1633,9 +1636,11 @@ export function registerGdClientesRoutes(app, {
           briefing: {
             inicio: slotStart,
             fim: slotEnd,
-            meet_url: eventResult.meetUrl,
+            meet_url: avisos.sala,
             calendar_event_id: eventResult.eventId,
             attendees: eventResult.attendees,
+            falta_sala: !avisos.sala,
+            fora_da_agenda: Boolean(eventResult.calendarError),
             lembretes: {
               vespera_agendado_para: reminderTimes.vesperaReminderAt,
               uma_hora_agendado_para: reminderTimes.umaHoraReminderAt,
