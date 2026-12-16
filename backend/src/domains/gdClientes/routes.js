@@ -20,6 +20,7 @@ import {
   linkEvolutionGroupToCommunity,
   updateEvolutionGroupPicture,
 } from "../../services/evolution.js";
+import { aguardandoLiberacao, ROTULO_AGUARDANDO_LIBERACAO, ROTULO_PORTAL_BRIEFING_APROVADO } from "./liberacao.js";
 import { setupClientDriveFolders, uploadFileToDrive } from "../../services/googleDriveClientSetup.js";
 import { generateAndApplyGdBrandingAvatar } from "../../services/gdBrandingAvatarService.js";
 import { sendSlackMessage } from "../../services/trelloSlackReporter.js";
@@ -253,7 +254,7 @@ function clienteDe(linha) {
     escopo_original: linha.escopo_original,
     origem: linha.origem,
     estado_atual: linha.estado_atual,
-    rotulo_interno: linha.rotulo_interno ?? null,
+    rotulo_interno: aguardandoLiberacao(linha) ? ROTULO_AGUARDANDO_LIBERACAO : linha.rotulo_interno ?? null,
     fase: linha.fase ?? null,
     ordem: linha.ordem ?? null,
     estado_desde: linha.estado_desde,
@@ -460,7 +461,7 @@ export function registerGdClientesRoutes(app, {
     try {
       const { rows } = await pool().query(
         `SELECT c.id, c.nome AS nome_empresa, c.estado_atual, e.fase, e.ordem, c.estado_desde AS entrou_em,
-                e.prazo_horas, e.prazo_contagem, e.rotulo_interno, e.acao_do_cliente,
+                e.prazo_horas, e.prazo_contagem, e.rotulo_interno, e.acao_do_cliente, c.briefing_aprovacao_cliente_status,
                 to_char(c.contrato_inicio, 'YYYY-MM-DD') AS contrato_inicio, c.contrato_periodo
            FROM public.gd_clientes c
            LEFT JOIN public.gd_estados e ON e.codigo = c.estado_atual
@@ -478,8 +479,9 @@ export function registerGdClientesRoutes(app, {
           entrou_em: r.entrou_em ? new Date(r.entrou_em).toISOString() : null,
           prazo_horas: r.prazo_horas != null ? Number(r.prazo_horas) : null,
           prazo_contagem: r.prazo_contagem || null,
-          rotulo_interno: r.rotulo_interno || null,
-          acao_do_cliente: Boolean(r.acao_do_cliente),
+          rotulo_interno: aguardandoLiberacao(r) ? ROTULO_AGUARDANDO_LIBERACAO : r.rotulo_interno || null,
+          acao_do_cliente: Boolean(r.acao_do_cliente) && !aguardandoLiberacao(r),
+          aguardando_liberacao: aguardandoLiberacao(r),
           contrato_inicio: r.contrato_inicio || null,
           contrato_periodo: r.contrato_periodo || null,
         })),
@@ -808,7 +810,8 @@ export function registerGdClientesRoutes(app, {
                   proposal_id, drive_url, escopo,
                   contrato_url, briefing_url, ficha_vexo_url, planejamento_url,
                   grupo_cliente_url, onboarding_concluido_em, portal_slug,
-                  vexto_briefing_status, vexto_briefing_chips, briefing_documentos
+                  vexto_briefing_status, vexto_briefing_chips, briefing_documentos,
+                  briefing_aprovacao_cliente_status
              FROM public.gd_clientes
             WHERE id = $1 AND (dono_client_id = $2 OR dono_client_id = '00000000-0000-0000-0000-000000000000' OR dono_client_id IS NULL)`,
           [clienteId, GD_DONO]
@@ -854,13 +857,15 @@ export function registerGdClientesRoutes(app, {
         chips_configurados: extrairStatusChipsPublico(c.vexto_briefing_chips),
       };
 
+      // Briefing já aprovado: o portal não pode continuar pedindo a aprovação ao cliente.
+      const briefingAprovado = (r) => aguardandoLiberacao(c) && r.codigo === c.estado_atual;
       const estados = estadosRes.rows.map((r) => ({
         codigo: r.codigo,
         ordem: Number(r.ordem),
         fase: r.fase,
-        rotulo_portal: r.rotulo_portal,
+        rotulo_portal: briefingAprovado(r) ? ROTULO_PORTAL_BRIEFING_APROVADO : r.rotulo_portal,
         terminal: Boolean(r.terminal),
-        acao_do_cliente: Boolean(r.acao_do_cliente),
+        acao_do_cliente: Boolean(r.acao_do_cliente) && !briefingAprovado(r),
       }));
 
       const eventos = eventosRes.rows.map((r) => ({

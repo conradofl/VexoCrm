@@ -73,6 +73,7 @@ beforeAll(async () => {
   await db.exec(MIGRATION);
   await db.exec(MIGRATION_CAMPOS);
   await db.exec(MIGRATION_TRILHA);
+  await db.exec(readFileSync(resolve("supabase/migrations/20261108120000_gd_clientes_briefing_docs_approval.sql"), "utf8"));
   await db.exec(MIGRATION_CONTRATO);
 
   // Inserção de dados de teste: clientes da GD e cliente de outro tenant
@@ -216,6 +217,7 @@ describe("endpoint: GET /api/gd/clientes/vigia", () => {
       prazo_contagem: "horas_corridas",
       rotulo_interno: "Briefing agendado",
       acao_do_cliente: false,
+      aguardando_liberacao: false,
       contrato_inicio: null,
       contrato_periodo: null,
     });
@@ -232,6 +234,7 @@ describe("endpoint: GET /api/gd/clientes/vigia", () => {
       prazo_contagem: "horas_corridas",
       rotulo_interno: "Proposta enviada",
       acao_do_cliente: false,
+      aguardando_liberacao: false,
       contrato_inicio: "2026-09-15",
       contrato_periodo: "trimestral",
     });
@@ -347,6 +350,16 @@ describe("classificação matemática do Vigia GD (datas fixadas)", () => {
 
     const daEquipe = classificarCliente({ estado_atual: "BRIEFING_REALIZADO", acao_do_cliente: false, entrou_em: t0.toISOString() }, agora);
     expect(daEquipe.responsavel).toBe("Equipe GD");
+  });
+
+  it("briefing aprovado e não liberado: cobra o Caio, não o cliente, e continua estourando o prazo (não para calado)", () => {
+    const c = {
+      estado_atual: "BRIEFING_APROVACAO_CLIENTE", aguardando_liberacao: true, acao_do_cliente: false,
+      prazo_horas: 72, prazo_contagem: "horas_corridas", entrou_em: t0.toISOString(),
+    };
+    const res = classificarCliente(c, new Date(t0.getTime() + 80 * 3600 * 1000));
+    expect(res.responsavel).toContain("Caio");
+    expect(res.status).toBe("ATRASADO");
   });
 
   it("classifica horas_uteis e fim_do_dia_util como EM_ANALISE_UTEIS", () => {

@@ -184,6 +184,24 @@ describe("Módulo gdCustomerSuccessSchedulerService", () => {
     expect(res.motivo).toContain("Primeira quinzena de sucesso");
   });
 
+  it.each(["GRUPOS_CRIADOS", "BRIEFING_APROVACAO_INTERNA", "BRIEFING_APROVACAO_CLIENTE"])(
+    "cliente em %s com grupos criados há 60 dias NÃO recebe relacionamento nem pedido de avaliação",
+    (estado_atual) => {
+      const now = new Date("2026-12-16T12:00:00Z");
+      const c = {
+        estado_atual, grupo_cliente_jid: "123@g.us", onboarding_concluido_em: "2026-10-17T12:00:00Z", estado_desde: "2026-10-20T12:00:00Z",
+      };
+      expect(calcularElegibilidadeCs(c, now)).toBeNull();
+    }
+  );
+
+  it("conta os 15 dias a partir da liberação, não da criação dos grupos", () => {
+    const now = new Date("2026-12-16T12:00:00Z");
+    const c = { estado_atual: "ESTRATEGIA_APROVADA", grupo_cliente_jid: "123@g.us", onboarding_concluido_em: "2026-10-17T12:00:00Z" };
+    expect(calcularElegibilidadeCs({ ...c, estado_desde: "2026-12-14T12:00:00Z" }, now)).toBeNull();
+    expect(calcularElegibilidadeCs({ ...c, estado_desde: "2026-11-30T12:00:00Z" }, now).tipo).toBe(TIPOS_TOQUE_CS.AVALIACAO_GOOGLE_15D);
+  });
+
   it("calcularElegibilidadeCs seleciona ACOMPANHAMENTO_PERIODICO após 14 dias desde o último toque", () => {
     const now = new Date("2026-11-25T12:00:00Z");
     const dataInicio = new Date("2026-10-01T12:00:00Z").toISOString();
@@ -241,6 +259,14 @@ describe("Execução da Régua de Customer Success no Banco (processarReguaCusto
     });
     expect(r.status).toBe(201);
     clienteId = r.json.cliente.id;
+    // Liberado há 16 dias: a régua conta da liberação.
+    await db.query(
+      `INSERT INTO public.gd_cliente_eventos (cliente_id, estado_para, ocorrido_em, origem, ator_tipo, ator_id) VALUES ($1, 'ATIVO', now() - interval '16 days', 'correcao', 'sistema', 'teste')`,
+      [clienteId]
+    );
+    await db.query(`SELECT set_config('gd.via_evento', '1', false)`);
+    await db.query(`UPDATE public.gd_clientes SET estado_desde = now() - interval '16 days' WHERE id = $1`, [clienteId]);
+    await db.query(`SELECT set_config('gd.via_evento', '', false)`);
   });
 
   it("dispara avaliação do Google na 1ª quinzena e atualiza histórico e agendamentos no banco", async () => {

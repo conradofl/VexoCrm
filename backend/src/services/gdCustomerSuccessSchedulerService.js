@@ -100,14 +100,17 @@ export function calcularElegibilidadeCs(cliente, now = new Date(), options = {})
   if (cliente.cs_regua_ativa === false) return null;
   if (!cliente.grupo_cliente_jid) return null;
 
-  // Clientes elegíveis precisam estar ativos ou com onboarding concluído
+  // Só cliente liberado. `onboarding_concluido_em` NÃO serve: é a data em que os grupos foram criados, antes do
+  // briefing e do pagamento, e fazia o cliente receber "15 dias no ar" sem ter nada no ar.
   const estadosOperacionais = ["ATIVO", "ESTRATEGIA_APROVADA"];
-  const isOperando = estadosOperacionais.includes(cliente.estado_atual) || Boolean(cliente.onboarding_concluido_em);
-  if (!isOperando) return null;
+  if (!estadosOperacionais.includes(cliente.estado_atual)) return null;
 
   const nowTime = now.getTime();
-  const dataInicioIso = cliente.onboarding_concluido_em || cliente.estado_desde || cliente.created_at;
-  const dataInicioTime = dataInicioIso ? new Date(dataInicioIso).getTime() : nowTime;
+  // Conta a partir da liberação (a mais recente das duas datas), não da criação dos grupos.
+  const inicios = [cliente.onboarding_concluido_em, cliente.estado_desde].filter(Boolean).map((d) => new Date(d).getTime());
+  const dataInicioTime = inicios.length
+    ? Math.max(...inicios)
+    : cliente.created_at ? new Date(cliente.created_at).getTime() : nowTime;
   const diasOperando = Math.floor((nowTime - dataInicioTime) / (1000 * 60 * 60 * 24));
 
   const thresholdGoogle = options.thresholdGoogleDays ?? GOOGLE_REVIEW_DAYS_THRESHOLD;

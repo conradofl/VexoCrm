@@ -14,7 +14,8 @@
  * 2. Aprovação do Cliente (Grupo MÁQUINA DE VENDAS: {CLIENTE}):
  *    - Envia o Briefing Consolidado e o Planejamento Trimestral solicitando o aceite formal.
  *    - Reconhece o comando de aceite ("Aprovado", "De acordo", "Validado").
- *    - Avança a trilha do cliente para ESTRATEGIA_APROVADA e notifica ambos os grupos.
+ *    - Só REGISTRA a aprovação do briefing. Não libera produção nem marca ESTRATEGIA_APROVADA: quem libera é o
+ *      Caio, à mão, na tela do cliente, depois de conferir pagamento e ficha (ordem do Conrado, 16/12/2026).
  */
 
 import { sendTextMessageViaEvolution } from "./evolution.js";
@@ -270,7 +271,7 @@ export async function enviarDocumentosParaAprovacaoCliente({
     `• Versão DOCX: ${linkPDocx}\n\n` +
     `───────────────────────\n` +
     `*PRÓXIMO PASSO:*\n` +
-    `Por favor, acesse os materiais acima para conferir o plano. Estando de acordo, responda aqui neste grupo com *Aprovado* para darmos início imediato à produção! 🚀\n` +
+    `Por favor, acesse os materiais acima para conferir o plano. Estando de acordo, responda aqui neste grupo com *Aprovado*.\n` +
     `Se tiver qualquer dúvida ou consideração, basta nos enviar aqui.`;
 
   let whatsappEnviado = false;
@@ -501,10 +502,9 @@ export async function processarMensagemAprovacaoWhatsApp({
         : cliente.aprovador_nome || cliente.nome;
 
       const msgCelebracaoCliente =
-        `🎉 *Estratégia e Briefing Aprovados!*\n\n` +
-        `Excelente, ${tagCliente} (${cliente.aprovador_nome || cliente.nome})! A sua aprovação foi registrada com sucesso.\n\n` +
-        `Nossa equipe de criação e tráfego já está iniciando a produção da primeira bateria de criativos conforme o cronograma aprovado.\n\n` +
-        `Seguimos juntos rumo a grandes resultados! Qualquer novidade avisaremos por aqui. 🚀`;
+        `✅ *Briefing aprovado!*\n\n` +
+        `Obrigado, ${tagCliente} (${cliente.aprovador_nome || cliente.nome})! A sua aprovação foi registrada com sucesso.\n\n` +
+        `A nossa equipe avisa por aqui quais são os próximos passos.`;
 
       await evolutionSender({
         instanceName: instance,
@@ -515,11 +515,11 @@ export async function processarMensagemAprovacaoWhatsApp({
       // 2. Notifica no grupo interno (PASTA: {CLIENTE})
       if (cliente.grupo_interno_jid) {
         const msgAvisoInterno =
-          `🌟 *CLIENTE APROVOU A ESTRATÉGIA!*\n\n` +
+          `✅ *CLIENTE APROVOU O BRIEFING*\n\n` +
           `• *Cliente:* ${cliente.nome}\n` +
           `• *Aprovador:* ${cliente.aprovador_nome || cliente.nome}\n` +
-          `• *Status:* ESTRATEGIA_APROVADA\n\n` +
-          `Os 4 documentos e o planejamento foram validados pelo cliente. Produção e ativação liberadas! 🎯`;
+          `• *Situação:* aguardando a liberação do Caio\n\n` +
+          `A produção ainda NÃO está liberada. Falta o Caio conferir o pagamento da entrada e a ficha. Quando liberar, ele muda a etapa do cliente na tela.`;
 
         try {
           await evolutionSender({
@@ -532,23 +532,25 @@ export async function processarMensagemAprovacaoWhatsApp({
         }
       }
 
-      // 3. Transiciona estado no banco para ESTRATEGIA_APROVADA
+      // 3. Registra a aprovação no histórico. A etapa continua BRIEFING_APROVACAO_CLIENTE: o evento novo só marca
+      // desde quando o cliente espera a liberação (o Vigia conta o tempo a partir daqui).
       try {
         await pool.query(
-          `SELECT public.gd_registrar_evento($1, 'ESTRATEGIA_APROVADA', now(), false, 'fluxo', $2, $3, $4, $5::jsonb)`,
+          `SELECT public.gd_registrar_evento($1, 'BRIEFING_APROVACAO_CLIENTE', now(), false, 'fluxo', $2, $3, $4, $5::jsonb)`,
           [
             cliente.id,
             actor.tipo || "sistema",
             actor.id || "sistema",
-            "Estratégia e Briefing aprovados formalmente pelo cliente no grupo de WhatsApp.",
+            "Cliente aprovou o briefing no grupo de WhatsApp. Aguardando o Caio liberar a produção (pagamento e ficha).",
             JSON.stringify({
+              briefing_aprovado: true,
               grupo_cliente_jid: groupJid,
               aprovado_em: new Date().toISOString(),
             }),
           ]
         );
       } catch (e) {
-        console.warn("[gdApprovalFlow] Aviso ao registrar evento ESTRATEGIA_APROVADA:", e.message);
+        console.warn("[gdApprovalFlow] Aviso ao registrar a aprovação do briefing:", e.message);
       }
 
       return {

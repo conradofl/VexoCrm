@@ -335,8 +335,8 @@ describe("Fluxo de Validação e Aprovação no WhatsApp (gdApprovalFlowService)
     });
   });
 
-  describe("4. Aceite do Cliente no Grupo MÁQUINA DE VENDAS e Transição para ESTRATEGIA_APROVADA", () => {
-    it("quando o cliente responde 'Aprovado' no seu grupo, transiciona para ESTRATEGIA_APROVADA e avisa ambos os grupos", async () => {
+  describe("4. Aceite do Cliente no Grupo MÁQUINA DE VENDAS: só registra, não libera a produção", () => {
+    it("quando o cliente responde 'Aprovado' no seu grupo, registra a aprovação, avisa os grupos e NÃO marca ESTRATEGIA_APROVADA", async () => {
       const jidInterno = `120363055555555555_${Date.now()}@g.us`;
       const jidCliente = `120363066666666666_${Date.now()}@g.us`;
 
@@ -374,9 +374,12 @@ describe("Fluxo de Validação e Aprovação no WhatsApp (gdApprovalFlowService)
 
       // Verificações das mensagens enviadas:
       // 1. Mensagem de comemoração no grupo do cliente
-      expect(mensagens.some((m) => m.number === jidCliente && m.text.includes("Estratégia e Briefing Aprovados"))).toBe(true);
+      expect(mensagens.some((m) => m.number === jidCliente && m.text.includes("Briefing aprovado!"))).toBe(true);
       // 2. Alerta no grupo interno
-      expect(mensagens.some((m) => m.number === jidInterno && m.text.includes("CLIENTE APROVOU A ESTRATÉGIA"))).toBe(true);
+      expect(mensagens.some((m) => m.number === jidInterno && m.text.includes("CLIENTE APROVOU O BRIEFING") && m.text.includes("ainda NÃO está liberada"))).toBe(true);
+      // Nenhuma mensagem diz ao cliente que a produção começou
+      const aoCliente = mensagens.filter((m) => m.number === jidCliente).map((m) => m.text).join("\n");
+      expect(aoCliente).not.toMatch(/produ[çc][ãa]o|estrat[ée]gia/i);
 
       // Verificações no banco
       const { rows: clienteAtualizado } = await db.query(
@@ -384,14 +387,15 @@ describe("Fluxo de Validação e Aprovação no WhatsApp (gdApprovalFlowService)
         [clienteId]
       );
       expect(clienteAtualizado[0].briefing_aprovacao_cliente_status).toBe("APROVADO");
-      expect(clienteAtualizado[0].estado_atual).toBe("ESTRATEGIA_APROVADA");
+      expect(clienteAtualizado[0].estado_atual).toBe("BRIEFING_APROVACAO_CLIENTE");
 
       // Evento no histórico
       const { rows: eventos } = await db.query(
-        `SELECT estado_para, motivo FROM public.gd_cliente_eventos WHERE cliente_id = $1 ORDER BY seq DESC LIMIT 1`,
+        `SELECT estado_para, motivo, dados FROM public.gd_cliente_eventos WHERE cliente_id = $1 ORDER BY seq DESC LIMIT 1`,
         [clienteId]
       );
-      expect(eventos[0].estado_para).toBe("ESTRATEGIA_APROVADA");
+      expect(eventos[0].estado_para).toBe("BRIEFING_APROVACAO_CLIENTE");
+      expect(eventos[0].dados.briefing_aprovado).toBe(true);
       expect(eventos[0].motivo).toContain("WhatsApp");
     });
   });
