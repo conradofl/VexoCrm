@@ -431,6 +431,19 @@ describe("Aceite público: travas, modo teste e contrato da proposta", () => {
     expect(avisos.some((a) => String(a.number).includes("900000000"))).toBe(false);
   });
 
+  it("recusa diz o campo e fica no log, sem dado do cliente", async () => {
+    const id = "c1111111-0000-4000-8000-000000000007";
+    await inserirProposta(id);
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = await chamar("POST", `/api/gd/public/proposals/${id}/assinar`, { ...payload, telefone: "119000000000" });
+    expect(r.status).toBe(400);
+    expect(r.json).toMatchObject({ error: "TELEFONE_INVALIDO", campo: "telefone" });
+    const linhas = log.mock.calls.map((c) => c.join(" ")).join("\n");
+    expect(linhas).toContain(`proposta ${id} · 400 TELEFONE_INVALIDO · campo telefone`);
+    expect(linhas).not.toContain("119000000000");
+    expect(linhas).not.toContain(payload.email_contratante);
+  });
+
   it("proposta vencida não aceita", async () => {
     const id = "c1111111-0000-4000-8000-000000000002";
     await inserirProposta(id, { validade_ate: "2020-01-01T00:00:00Z" });
