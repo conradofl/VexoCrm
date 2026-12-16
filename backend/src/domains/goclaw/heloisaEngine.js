@@ -3129,7 +3129,7 @@ export async function executarOnboardingCliente(
             number: jidInterno,
             text: `📁 *PASTA OPERACIONAL GD: ${cliente.nome.toUpperCase()}*\n\n` +
                   `Grupo interno da equipe Geração Digital para alinhamento estratégico e operacional.\n\n` +
-                  `🔗 *Pasta no Google Drive:* ${driveUrlFinal || "Acessar via CRM"}\n` +
+                  `🔗 *Pasta no Google Drive:* ${driveUrlFinal || "⚠️ ainda não criada, falta criar à mão"}\n` +
                   `👤 *Aprovador:* ${cliente.aprovador_nome || cliente.nome} (${clienteTelefone || "Sem telefone"})`,
           });
         } catch (e) {
@@ -3208,7 +3208,7 @@ export async function executarOnboardingCliente(
         [
           cliente.id,
           "GRUPOS_CRIADOS",
-          "Onboarding operacional executado com sucesso pela Wandinha (Drive e Grupos WhatsApp).",
+          `Onboarding pela Wandinha. Drive: ${driveUrlFinal ? "ok" : "falhou"}; grupo da equipe: ${jidInterno ? "ok" : "falhou"}; grupo do cliente: ${jidCliente ? "ok" : "falhou"}.`,
           JSON.stringify({
             grupo_interno: { jid: jidInterno, url: urlInterno },
             grupo_cliente: { jid: jidCliente, url: urlCliente },
@@ -3239,7 +3239,7 @@ export async function executarOnboardingCliente(
           grupo_cliente: { jid: jidCliente, url: urlCliente },
           drive_url: driveUrlFinal,
         },
-        respostaSaida: `Onboarding de ${cliente.nome} executado com sucesso. Pastas Google Drive e grupos WhatsApp criados.`,
+        respostaSaida: `Onboarding de ${cliente.nome} executado. Drive: ${driveUrlFinal ? "ok" : "falhou"}; grupo da equipe: ${jidInterno ? "ok" : "falhou"}; grupo do cliente: ${jidCliente ? "ok" : "falhou"}.`,
         status: "sucesso",
       }, pool);
     } catch (e) {
@@ -3284,7 +3284,7 @@ export async function executarOnboardingCliente(
         trelloCardOnboarding = await executarAbrirCardTrello(
           {
             titulo: `Onboarding & Primeiro Pacote - ${cliente.nome}`,
-            descricao: `Demanda de Onboarding e Primeiro Pacote do cliente ${cliente.nome}.\n\n📁 Pasta Google Drive: ${driveUrlFinal || "Acessar via CRM"}\n👥 Grupo Interno: ${urlInterno || jidInterno || "Criado"}\n🚀 Grupo Máquina de Vendas: ${urlCliente || jidCliente || "Criado"}\n👤 Aprovador: ${cliente.aprovador_nome || cliente.nome} (${clienteTelefone || "Sem telefone"})`,
+            descricao: `Demanda de Onboarding e Primeiro Pacote do cliente ${cliente.nome}.\n\n📁 Pasta Google Drive: ${driveUrlFinal || "AINDA NÃO CRIADA, criar à mão"}\n👥 Grupo Interno: ${urlInterno || jidInterno || "Criado"}\n🚀 Grupo Máquina de Vendas: ${urlCliente || jidCliente || "Criado"}\n👤 Aprovador: ${cliente.aprovador_nome || cliente.nome} (${clienteTelefone || "Sem telefone"})`,
             responsavel: "Gabriel",
             prazo: "daqui 2 dias",
             lista_destino: "Backlog & Briefings",
@@ -3306,7 +3306,13 @@ export async function executarOnboardingCliente(
       grupo_interno: { jid: jidInterno, url: urlInterno },
       grupo_cliente: { jid: jidCliente, url: urlCliente },
       trello_card: trelloCardOnboarding,
-      detalhes: `Estrutura no Google Drive criada, grupo interno "PASTA: ${cliente.nome.toUpperCase()}" e grupo "MÁQUINA DE VENDAS: ${cliente.nome.toUpperCase()}" criados no WhatsApp com boas-vindas enviadas. Estado atualizado para GRUPOS_CRIADOS.`,
+      // Só conta o que existe: pasta, grupo da equipe e grupo do cliente podem falhar separados.
+      mensagem: [
+        `Entrada de ${cliente.nome}:`,
+        driveUrlFinal ? `✅ Pasta no Drive: ${driveUrlFinal}` : "⚠️ Pasta no Drive NÃO foi criada. Crie à mão e cadastre o link no cliente.",
+        jidInterno ? "✅ Grupo da equipe criado" : "⚠️ Grupo da equipe NÃO foi criado",
+        jidCliente ? "✅ Grupo do cliente criado" : "⚠️ Grupo do cliente NÃO foi criado",
+      ].join("\n"),
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao executar onboarding do cliente:", err);

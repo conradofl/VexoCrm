@@ -377,7 +377,7 @@ describe("Módulo de Síntese Multidocumento com Gemini (gdBriefingSynthesizerSe
     expect(resDownloadDocx.status).toBe(200);
   });
 
-  it("trata erro de cota da Service Account no Google Drive retornando registro seguro com isMock: false", async () => {
+  it("trata erro de cota da Service Account no Google Drive como erro, sem link inventado", async () => {
     const originalFetch = global.fetch;
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -400,16 +400,11 @@ describe("Módulo de Síntese Multidocumento com Gemini (gdBriefingSynthesizerSe
     });
 
     try {
-      const res = await uploadFileToDrive({
+      await expect(uploadFileToDrive({
         fileName: "teste_briefing_quota.pdf",
         fileBuffer: Buffer.from("conteudo mock para teste de cota"),
         accessToken: "fake-token-test",
-      });
-
-      expect(res.success).toBe(true);
-      expect(res.isMock).toBe(false);
-      expect(res.fileId).toMatch(/^gd_safe_/);
-      expect(res.fileLink).toContain(`https://drive.google.com/file/d/${res.fileId}/view`);
+      })).rejects.toThrow("não tem espaço de armazenamento");
       expect(warnSpy).toHaveBeenCalledWith(
         "[google-drive] Falha de cota de Service Account no Google Drive:",
         expect.stringContaining("Service Accounts do not have storage quota")
@@ -447,9 +442,8 @@ describe("Módulo de Síntese Multidocumento com Gemini (gdBriefingSynthesizerSe
     });
 
     expect(resultadoDrive.documentos.briefing.docx.isMock).toBe(false);
-    expect(resultadoDrive.documentos.briefing.pdf.isMock).toBe(true);
     expect(resultadoDrive.documentos.briefing.pdf.contingencia).toBe(true);
-    expect(resultadoDrive.documentos.briefing.pdf.fileId).toMatch(/^gd_contingencia_/);
+    expect(resultadoDrive.documentos.briefing.pdf).toMatchObject({ fileId: null, fileLink: null });
   });
 
   it("garante que executarSinteseEGeracaoBriefing salva briefing_documentos mesmo com falha total do Drive", async () => {

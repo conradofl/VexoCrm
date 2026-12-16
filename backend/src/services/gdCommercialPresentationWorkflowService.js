@@ -35,6 +35,8 @@ export const GD_PASTA_RAIZ_MAQUINAS_DE_VENDAS = "Máquinas de Vendas";
 /**
  * Monta o texto de notificação de WhatsApp para a diretoria comercial (Caio)
  */
+const FORA_DO_DRIVE = "⚠️ não foi para o Drive";
+
 export function formatarMensagemWhatsAppCaio({
   prospectName,
   nicho,
@@ -52,11 +54,11 @@ export function formatarMensagemWhatsAppCaio({
     `  - Primária: ${paletaCores.primaria}\n` +
     `  - Secundária: ${paletaCores.secundaria}\n` +
     `  - Destaque: ${paletaCores.destaque}\n\n` +
-    `📁 *Arquivos Prontos no Google Drive:*\n` +
-    `📊 *PowerPoint (.pptx):* ${pptxLink}\n` +
-    `📄 *Apresentação (.pdf):* ${pdfLink}\n` +
-    `🖼️ *Logo Refinada (PNG):* ${logoLink}\n` +
-    `📂 *Pasta do Prospect:* ${folderLink}\n\n` +
+    `📁 *Arquivos no Google Drive:*\n` +
+    `📊 *PowerPoint (.pptx):* ${pptxLink || FORA_DO_DRIVE}\n` +
+    `📄 *Apresentação (.pdf):* ${pdfLink || FORA_DO_DRIVE}\n` +
+    `🖼️ *Logo Refinada (PNG):* ${logoLink || FORA_DO_DRIVE}\n` +
+    `📂 *Pasta do Prospect:* ${folderLink || FORA_DO_DRIVE}\n\n` +
     `🚀 Apresentação personalizada pronta para a call comercial!`
   );
 }
@@ -133,11 +135,16 @@ export async function executarFluxoApresentacaoComercial({
   });
 
   // 3. Estruturação de Pastas no Google Drive ("Máquinas de Vendas / {Prospect}")
+  // Drive fora do ar ou sem permissão não derruba a apresentação: o aviso sai sem link, nunca com link inventado.
+  const semDrive = (oQue) => (err) => {
+    console.error(`[gdCommercialWorkflow] ${oQue} não foi para o Google Drive:`, err.message);
+    return { fileId: null, fileLink: null, erro: err.message };
+  };
   const driveFolders = await foldersEnsurer({
     prospectName: finalProspectName,
     accessToken: driveAccessToken,
     allowMockFallback: true,
-  });
+  }).catch(semDrive("A pasta do prospect"));
 
   const targetFolderId = driveFolders.prospectFolderId;
   const targetFolderLink = driveFolders.prospectFolderLink;
@@ -151,7 +158,7 @@ export async function executarFluxoApresentacaoComercial({
     folderId: targetFolderId,
     accessToken: driveAccessToken,
     allowMockFallback: true,
-  });
+  }).catch(semDrive("A logo"));
 
   // 4.2 PowerPoint editável (.pptx)
   const pptxUpload = await driveUploader({
@@ -161,7 +168,7 @@ export async function executarFluxoApresentacaoComercial({
     folderId: targetFolderId,
     accessToken: driveAccessToken,
     allowMockFallback: true,
-  });
+  }).catch(semDrive("O PowerPoint"));
 
   // 4.3 Apresentação em PDF (.pdf)
   const pdfUpload = await driveUploader({
@@ -171,11 +178,12 @@ export async function executarFluxoApresentacaoComercial({
     folderId: targetFolderId,
     accessToken: driveAccessToken,
     allowMockFallback: true,
-  });
+  }).catch(semDrive("O PDF"));
 
   // 5. Limpeza de Lixo Eletrônico: Exclui o arquivo original da pasta "Logos Novas"
   let deleteResult = null;
-  if (fileId) {
+  // Só apaga o original se a versão nova está guardada.
+  if (fileId && logoUpload.fileLink) {
     try {
       deleteResult = await driveDeleter({
         fileId,
