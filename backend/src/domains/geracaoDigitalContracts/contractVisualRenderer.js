@@ -533,14 +533,14 @@ export function drawPricingTable(doc, dados = {}, options = {}) {
   doc.font("Helvetica").fontSize(9.0).fillColor(GD_COLORS.textDark)
      .text(composicaoLabel, startX + 8, y3 + (hRow3 - hLabel3) / 2, { width: col1W - 16 });
   doc.font("Helvetica-Bold").fontSize(9.5).fillColor(GD_COLORS.deepPurple)
-     .text(emReaisVal, startX + col1W, y3 + (hRow3 - hVal3) / 2, { width: col2W - 10, align: "right" });
+     .text(emReaisVal, startX + col1W, y3 + (hRow3 - hVal3) / 2, { width: col2W - 10, align: emReaisVal.includes("\n") ? "left" : "right" });
 
   // Linha 4: Em permuta
   doc.rect(startX, y4, tblW, hRow4).fill(GD_COLORS.highlightBg);
   doc.font("Helvetica").fontSize(9.0).fillColor(GD_COLORS.textDark)
      .text("Em permuta", startX + 8, y4 + (hRow4 - hLabel4) / 2, { width: col1W - 16 });
   doc.font("Helvetica-Bold").fontSize(9.5).fillColor(GD_COLORS.deepPurple)
-     .text(permutaVal, startX + col1W, y4 + (hRow4 - hVal4) / 2, { width: col2W - 10, align: "right" });
+     .text(permutaVal, startX + col1W, y4 + (hRow4 - hVal4) / 2, { width: col2W - 10, align: permutaVal.includes("\n") ? "left" : "right" });
 
   // Bordas da tabela
   doc.rect(startX, tblY, tblW, totalH).strokeColor(GD_COLORS.primary).lineWidth(0.75).stroke();
@@ -879,33 +879,40 @@ export async function renderContractPdf(templateConteudo, dados = {}) {
       let permutaLabel = "Em permuta";
       let permutaVal = preparedDados.condicao_permuta || "Não aplicável";
 
-      while (i < totalLines && !normalizeClauseHeader(lines[i].trim()) && !lines[i].trim().startsWith("CLÁUSULA QUINTA") && !lines[i].trim().startsWith("Cláusula Quinta")) {
+      // O valor de cada rótulo pode ter várias linhas (parcela, 1º pagamento, total, entrada). Antes só a primeira
+      // entrava na tabela e o resto sumia do PDF sem aviso.
+      const ehRotulo = (t) => /^(Compromisso do Período|COMPOSIÇÃO DO PERÍODO|Em reais|Em permuta)/.test(t);
+      const fimDaTabela = (t) => Boolean(normalizeClauseHeader(t)) || /^CLÁUSULA QUINTA/i.test(t);
+      const lerValor = (pararNoVazio) => {
+        const partes = lines[i].trim().split(/:(.*)/s);
+        const valor = partes[1]?.trim() ? [partes[1].trim()] : [];
+        i++;
+        while (i < totalLines) {
+          const t = lines[i].trim();
+          if (ehRotulo(t) || fimDaTabela(t)) break;
+          if (!t && pararNoVazio && valor.length) break;
+          if (t) valor.push(t);
+          i++;
+        }
+        return { rotulo: partes[0].trim(), valor: valor.join("\n") };
+      };
+
+      while (i < totalLines && !fimDaTabela(lines[i].trim())) {
         const lp = lines[i].trim();
         if (lp.startsWith("Compromisso do Período")) {
-          const parts = lp.split(/:(.*)/s);
-          if (parts[1] && parts[1].trim()) valorTotalStr = parts[1].trim();
-          else if (i + 1 < totalLines && lines[i + 1].trim() && !lines[i + 1].trim().startsWith("COMPOSIÇÃO")) {
-            valorTotalStr = lines[i + 1].trim();
-            i++;
-          }
+          valorTotalStr = lerValor(true).valor || valorTotalStr;
         } else if (lp.startsWith("Em reais")) {
-          const parts = lp.split(/:(.*)/s);
-          composicaoLabel = parts[0].trim();
-          if (parts[1] && parts[1].trim()) composicaoVal = parts[1].trim();
-          else if (i + 1 < totalLines && lines[i + 1].trim() && !lines[i + 1].trim().startsWith("Em permuta")) {
-            composicaoVal = lines[i + 1].trim();
-            i++;
-          }
+          const lido = lerValor(false);
+          composicaoLabel = lido.rotulo;
+          composicaoVal = lido.valor || composicaoVal;
         } else if (lp.startsWith("Em permuta")) {
-          const parts = lp.split(/:(.*)/s);
-          permutaLabel = parts[0].trim();
-          if (parts[1] && parts[1].trim()) permutaVal = parts[1].trim();
-          else if (i + 1 < totalLines && lines[i + 1].trim()) {
-            permutaVal = lines[i + 1].trim();
-            i++;
-          }
+          const lido = lerValor(true);
+          permutaLabel = lido.rotulo;
+          permutaVal = lido.valor || permutaVal;
+          break; // a tabela acaba aqui: o que vier depois é texto normal da cláusula
+        } else {
+          i++;
         }
-        i++;
       }
 
       drawPricingTable(doc, preparedDados, {

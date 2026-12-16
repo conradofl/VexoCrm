@@ -57,6 +57,33 @@ const temPacote = (items) => (items || []).some(isLinhaDePacote);
 const soma = (items, pred) =>
   (items || []).filter(pred).reduce((sum, i) => sum + Number(i.valor || 0), 0);
 
+/**
+ * Pacotes ativos da proposta, para o contrato fazer a mesma conta da página pública
+ * (mesma regra do GET /api/gd/public/proposals/:id: escolhidos + ofertados; sem menu próprio, os da apresentação).
+ */
+async function pacotesDaProposta(db, proposta) {
+  const lista = (v) => {
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch { return []; } }
+    return Array.isArray(v) ? v : [];
+  };
+  const ids = new Set([proposta.package_id, proposta.package_vexo_id].filter(Boolean));
+  const ofertados = lista(proposta.pacotes_ofertados).filter(Boolean);
+  ofertados.forEach((id) => ids.add(id));
+  if (!ofertados.length && proposta.presentation_id) {
+    const { rows } = await db.query(
+      `SELECT pacotes_ofertados FROM public.gd_presentations WHERE id = $1 AND tenant_id = $2`,
+      [proposta.presentation_id, proposta.tenant_id]
+    );
+    lista(rows[0]?.pacotes_ofertados).map((p) => p?.package_id || p?.id).filter(Boolean).forEach((id) => ids.add(id));
+  }
+  if (!ids.size) return [];
+  const { rows } = await db.query(
+    `SELECT * FROM public.gd_packages WHERE tenant_id = $1 AND ativo = true AND id = ANY($2::uuid[])`,
+    [proposta.tenant_id, [...ids]]
+  );
+  return rows;
+}
+
 const somaSetup = (items) => (temPacote(items) ? 0 : soma(items, isCobrancaUnica));
 const somaRecorrente = (items) =>
   temPacote(items) ? soma(items, isLinhaDePacote) : soma(items, isCobrancaMensal);
@@ -3620,8 +3647,13 @@ Condições: ${condicoes}`;
         (Array.isArray(updatedProposal.condicoes_pagamento?.escolhida?.parcelas) ? updatedProposal.condicoes_pagamento.escolhida.parcelas :
         (Array.isArray(updatedProposal.condicoes_pagamento?.parcelas) ? updatedProposal.condicoes_pagamento.parcelas : []));
       // Campos que vêm da proposta: VP$ separado de reais, prazo pelo período, pagamento e serviços.
-      const doContrato = dadosDoContratoDaProposta(updatedProposal);
-      const cronograma = parcelas.length > 0 ? buildCronograma(parcelas) : (doContrato.pagamento_em_reais || updatedProposal.condicoes || "");
+      // Mesma conta da página que o cliente aceitou, com os mesmos pacotes ativos da proposta.
+      const doContrato = dadosDoContratoDaProposta(updatedProposal, {
+        pacotes: await pacotesDaProposta(client, updatedProposal),
+      });
+      // Faltou dado ou a proposta se contradiz: o aceite vale, mas o contrato não sai e a diretoria é avisada.
+      const problemasContrato = doContrato.problemas;
+      const cronograma = parcelas.length > 0 ? buildCronograma(parcelas) : (doContrato.pagamento_em_reais || "");
 
       const enderecoFormatado = typeof endereco === "object" && endereco !== null
         ? [
@@ -3656,6 +3688,9 @@ Condições: ${condicoes}`;
         valor_vp: doContrato.valor_vp,
         valor_reais: doContrato.valor_reais,
         pagamento_em_reais: doContrato.pagamento_em_reais,
+        valor_mensalidade: doContrato.valor_mensalidade,
+        valor_setup: doContrato.valor_setup,
+        base_pagamento: doContrato.base_pagamento,
         escopo_contratado: doContrato.escopo_contratado,
         ajustes_caio: [],
         versao: 1,
@@ -3663,7 +3698,7 @@ Condições: ${condicoes}`;
 
         proposal_id: id,
         prospect_name: updatedProposal.prospect_name || razao_social.trim(),
-        valor_total: updatedProposal.valor_total,
+        valor_total: doContrato.valor_total,
         itens: updatedProposal.itens,
         condicoes: updatedProposal.condicoes,
         condicoes_pagamento: updatedProposal.condicoes_pagamento,
@@ -3681,61 +3716,67 @@ Condições: ${condicoes}`;
         foro_cidade: String(contratada.comarca || "").trim(),
       };
 
-      // Cria a linha em public.gd_contracts com status = 'rascunho' e proposal_id = proposal.id
-      const contractRes = await client.query(
-        `INSERT INTO public.gd_contracts (
-           tenant_id,
-           proposal_id,
-           dados,
-           status,
-           owner_company,
-           template_id
-         )
-         VALUES ($1, $2, $3, 'rascunho', $4, $5)
-         RETURNING *`,
-        [
-          tenantId,
-          id,
-          JSON.stringify(dadosContrato),
-          updatedProposal.owner_company || "geracao-digital",
-          template?.id || null,
-        ]
-      );
-      const contract = contractRes.rows[0];
+      let contract = null;
+      if (problemasContrato.length === 0) {
+        // Cria a linha em public.gd_contracts com status = 'rascunho' e proposal_id = proposal.id
+        const contractRes = await client.query(
+          `INSERT INTO public.gd_contracts (
+             tenant_id,
+             proposal_id,
+             dados,
+             status,
+             owner_company,
+             template_id
+           )
+           VALUES ($1, $2, $3, 'rascunho', $4, $5)
+           RETURNING *`,
+          [
+            tenantId,
+            id,
+            JSON.stringify(dadosContrato),
+            updatedProposal.owner_company || "geracao-digital",
+            template?.id || null,
+          ]
+        );
+        contract = contractRes.rows[0];
 
-      // Atualiza gd_clientes.contract_id = contract.id
-      await client.query(
-        `UPDATE public.gd_clientes
-         SET contract_id = $1, updated_at = now()
-         WHERE id = $2`,
-        [contract.id, cliente.id]
-      );
+        // Atualiza gd_clientes.contract_id = contract.id
+        await client.query(
+          `UPDATE public.gd_clientes
+           SET contract_id = $1, updated_at = now()
+           WHERE id = $2`,
+          [contract.id, cliente.id]
+        );
 
-      // 5. Registra o evento subsequente na esteira:
-      // estado_para = 'CONTRATO_EM_REVISAO', origem = 'fluxo', ator_tipo = 'sistema', ator_id = 'agente-cartorio'
-      await client.query(
-        `SELECT public.gd_registrar_evento($1, 'CONTRATO_EM_REVISAO', now(), false, 'fluxo', 'sistema', 'agente-cartorio', $2, $3)`,
-        [
-          cliente.id,
-          "Minuta de contrato gerada pelo Agente Cartório para revisão jurídica",
-          JSON.stringify({
-            contract_id: contract.id,
-            proposal_id: id,
-          }),
-        ]
-      );
+        // 5. Registra o evento subsequente na esteira:
+        // estado_para = 'CONTRATO_EM_REVISAO', origem = 'fluxo', ator_tipo = 'sistema', ator_id = 'agente-cartorio'
+        await client.query(
+          `SELECT public.gd_registrar_evento($1, 'CONTRATO_EM_REVISAO', now(), false, 'fluxo', 'sistema', 'agente-cartorio', $2, $3)`,
+          [
+            cliente.id,
+            "Minuta de contrato gerada pelo Agente Cartório para revisão jurídica",
+            JSON.stringify({
+              contract_id: contract.id,
+              proposal_id: id,
+            }),
+          ]
+        );
+      } else {
+        console.warn(`[Cartorio GD] contrato da proposta ${id} não gerado: ${problemasContrato.join("; ")}`);
+      }
 
       await client.query("COMMIT");
       inTransaction = false;
 
       // Modo teste: proposta "[TESTE] ..." grava tudo, mas não avisa ninguém (nem Slack nem WhatsApp).
       if (ehPropostaDeTeste(updatedProposal)) {
-        console.log(`[Cartorio GD] [TESTE] aceite de ${id} sem avisos; contrato ${contract.id}`);
+        console.log(`[Cartorio GD] [TESTE] aceite de ${id} sem avisos; contrato ${contract?.id || "não gerado"}`);
         return res.json({
           success: true,
           data: updatedProposal,
           cliente_id: cliente.id,
-          contract_id: contract.id,
+          contract_id: contract?.id || null,
+          ...(contract ? {} : { contrato_pendente: problemasContrato }),
           teste: true,
         });
       }
@@ -3747,7 +3788,9 @@ Condições: ${condicoes}`;
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              text: `📝 *[Cartório GD]* Nova proposta aceita! Contrato gerado em revisão para *${razao_social.trim()}* (CNPJ: ${cnpj}). Prazo de revisão: 4h úteis.`,
+              text: contract
+                ? `📝 *[Cartório GD]* Nova proposta aceita! Contrato gerado em revisão para *${razao_social.trim()}* (CNPJ: ${cnpj}). Prazo de revisão: 4h úteis.`
+                : `⚠️ *[Cartório GD]* Proposta aceita por *${razao_social.trim()}* (CNPJ: ${cnpj}), mas o contrato NÃO foi gerado: ${problemasContrato.join("; ")}.`,
             }),
           });
         } catch (slackErr) {
@@ -3761,7 +3804,14 @@ Condições: ${condicoes}`;
         process.env.GD_CONRADO_WHATSAPP || "5534991751267",
       ];
       const responsavelNomeTexto = (responsavel_nome || signer_name || razao_social).trim();
-      const mensagemDiretoria =
+      const mensagemContratoPendente =
+        `⚠️ *Proposta aceita, mas o contrato NÃO foi gerado*\n\n` +
+        `*Empresa:* ${razao_social.trim()}\n` +
+        `*CNPJ:* ${cnpj}\n\n` +
+        `*Motivo:*\n${problemasContrato.map((m) => `• ${m}`).join("\n")}\n\n` +
+        `O aceite do cliente está gravado e nada foi enviado a ele. Confira a proposta e monte o contrato na tela de contratos:\n` +
+        `https://crm.vexoia.com/crm/contratos-gd`;
+      const mensagemDiretoria = !contract ? mensagemContratoPendente :
         `📄 *Novo Contrato Comercial Gerado!* 🚀\n\n` +
         `*Empresa:* ${razao_social.trim()}\n` +
         `*CNPJ:* ${cnpj}\n` +
@@ -3812,7 +3862,7 @@ Condições: ${condicoes}`;
         success: true,
         data: updatedProposal,
         cliente_id: cliente.id,
-        contract_id: contract.id,
+        contract_id: contract?.id || null,
       });
     } catch (error) {
       if (inTransaction) {

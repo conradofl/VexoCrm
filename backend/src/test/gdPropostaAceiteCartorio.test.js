@@ -196,7 +196,7 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
     const propId = "b2222222-2222-2222-2222-222222222222";
     await db.query(`
       INSERT INTO public.gd_proposals (
-        id, tenant_id, prospect_name, valor_total, condicoes, status, itens, condicoes_pagamento
+        id, tenant_id, prospect_name, valor_total, condicoes, status, itens, condicoes_pagamento, periodo_plano
       )
       VALUES (
         $1,
@@ -205,8 +205,9 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
         12000,
         '12x de R$ 1.000',
         'enviada',
-        '[{"descricao":"Gestão Google Ads","valor":1000,"recorrencia":"mensal"}]'::jsonb,
-        '{"parcelas":[{"data":"2026-12-01","valor":1000,"tipo":"dinheiro"}]}'::jsonb
+        '[{"descricao":"Gestão Google Ads","valor":1000,"recorrencia":"mensal","categoria":"gd","meses":12}]'::jsonb,
+        '{"parcelas":[{"data":"2026-12-01","valor":1000,"tipo":"dinheiro"}]}'::jsonb,
+        'anual'
       )
       ON CONFLICT (id) DO UPDATE SET status = 'enviada'
     `, [propId]);
@@ -372,8 +373,8 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
 
     // Insere proposta
     await db.query(`
-      INSERT INTO public.gd_proposals (id, tenant_id, prospect_name, valor_total, status)
-      VALUES ($1, '00000000-0000-0000-0000-000000000000', 'Empresa Prévia', 8000, 'enviada')
+      INSERT INTO public.gd_proposals (id, tenant_id, prospect_name, valor_total, status, periodo_plano, itens)
+      VALUES ($1, '00000000-0000-0000-0000-000000000000', 'Empresa Prévia', 8000, 'enviada', 'anual', '[{"descricao":"Pacote: Teste","categoria":"gd","recorrencia":"mensal","product_id":null,"meses":12,"valor":8000}]'::jsonb)
       ON CONFLICT (id) DO UPDATE SET status = 'enviada'
     `, [propId]);
 

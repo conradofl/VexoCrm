@@ -10,33 +10,24 @@
  * quando a proposta tinha parte em VP$, era mensal e pagava por Pix.
  */
 import { formatBrl } from "./contractMerge.js";
+import { calcularValoresDaProposta, problemasParaContrato } from "./valoresDaProposta.js";
 
 /** Proposta de teste: nome começa com [TESTE]. Não avisa ninguém de verdade. */
 export function ehPropostaDeTeste(proposta) {
   return /^\s*\[TESTE\]/i.test(String(proposta?.prospect_name || ""));
 }
 
-const MESES_DO_PERIODO = { mensal: 1, trimestral: 3, semestral: 6, anual: 12 };
 const EXTENSO = {
   1: "um", 2: "dois", 3: "três", 4: "quatro", 5: "cinco", 6: "seis",
   7: "sete", 8: "oito", 9: "nove", 10: "dez", 11: "onze", 12: "doze",
   18: "dezoito", 24: "vinte e quatro", 36: "trinta e seis",
 };
 
-export function prazoMesesDoPeriodo(periodo) {
-  return MESES_DO_PERIODO[String(periodo || "").trim().toLowerCase()] || 12;
-}
-
 /** "1 (um) mês" · "6 (seis) meses" */
 export function textoPrazo(meses) {
   const n = Math.max(1, Math.trunc(Number(meses) || 0));
   const ext = EXTENSO[n] ? ` (${EXTENSO[n]})` : "";
   return `${n}${ext} ${n === 1 ? "mês" : "meses"}`;
-}
-
-const POR_PERIODO = { mensal: "por mês", trimestral: "por trimestre", semestral: "por semestre", anual: "por ano" };
-function porPeriodo(periodo) {
-  return POR_PERIODO[String(periodo || "").trim().toLowerCase()] || "no período";
 }
 
 function numero(v) {
@@ -49,28 +40,36 @@ function formatarData(iso) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
 }
 
-/** Valor em VP$ e em reais separados (VP$ 1 = R$ 1). */
-export function valoresDaProposta(proposta) {
-  const total = numero(proposta?.valor_total);
-  const vp = Math.min(Math.max(numero(proposta?.valor_vp), 0), total || Infinity);
-  return { total, vp, reais: Math.max(total - vp, 0) };
+const emVp = (v) => formatBrl(v).replace("R$", "VP$");
+
+/** Parte em permuta: sempre por mês, com o total quando o plano passa de 1 mês. */
+export function montarCondicaoPermuta(valores) {
+  if (!valores?.temVp) return "Não aplicável";
+  const { vpMensal, vpPeriodo, vpPercent, meses } = valores;
+  const linhas = [
+    `${emVp(vpMensal)} por mês (${String(vpPercent).replace(".", ",")}% do valor), pagos em permuta pela rede Via Permuta (VP$ 1 = R$ 1).`,
+  ];
+  if (meses > 1) linhas.push(`Total em permuta no período: ${emVp(vpPeriodo)}.`);
+  return linhas.join("\n");
 }
 
-export function montarCondicaoPermuta(proposta) {
-  const { total, vp } = valoresDaProposta(proposta);
-  if (!(vp > 0)) return "Não aplicável";
-  const pct = total > 0 ? Math.round((vp / total) * 100) : null;
-  const vpTxt = formatBrl(vp).replace("R$", "VP$");
-  return `${vpTxt} ${porPeriodo(proposta?.periodo_plano)}${pct ? ` (${pct}% do valor)` : ""}, pagos em permuta pela rede Via Permuta (VP$ 1 = R$ 1).`;
-}
+/** Sem `aplica_a`, a condição é da entrada: mesma regra da página (termAplicaA em paymentTerms.ts). */
+const trilhaDaCondicao = (c) => (c?.aplica_a === "mensalidade" ? "mensalidade" : "setup");
 
-/** Condição de pagamento que vale para a mensalidade (a escolhida, se for dela; senão a ofertada para mensalidade). */
-export function condicaoDaMensalidade(proposta) {
+/** Forma de pagamento da trilha: a escolhida; senão a única oferecida; com várias, fica a combinar entre elas. */
+export function formaDePagamento(proposta, trilha) {
   const cp = proposta?.condicoes_pagamento || {};
-  const ofertadas = Array.isArray(cp.ofertadas) ? cp.ofertadas : [];
-  const ehDaMensalidade = (c) => c && (!c.aplica_a || c.aplica_a === "mensalidade" || c.aplica_a === "ambos");
-  if (ehDaMensalidade(cp.escolhida)) return cp.escolhida;
-  return ofertadas.find(ehDaMensalidade) || null;
+  if (cp.escolhida && trilhaDaCondicao(cp.escolhida) === trilha) return String(cp.escolhida.nome || "").trim();
+  const nomes = [
+    ...new Set(
+      (Array.isArray(cp.ofertadas) ? cp.ofertadas : [])
+        .filter((c) => c && trilhaDaCondicao(c) === trilha)
+        .map((c) => String(c.nome || "").trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (nomes.length > 1) return `forma a confirmar entre: ${nomes.join("; ")}`;
+  return nomes[0] || "";
 }
 
 /** Data do 1º pagamento: a data exata da proposta; senão hoje + carência (vazio/0 = na assinatura). */
@@ -85,18 +84,44 @@ export function primeiroVencimento(proposta, hoje = new Date()) {
   return "";
 }
 
-export function montarPagamentoEmReais(proposta, hoje = new Date()) {
-  const { reais, vp } = valoresDaProposta(proposta);
-  if (!(reais > 0)) return vp > 0 ? "Não aplicável (valor integral em permuta)." : "";
-  const condicao = condicaoDaMensalidade(proposta);
-  const meio = condicao?.nome || "";
-  const venc = primeiroVencimento(proposta, hoje);
-  const linhas = [
-    `${formatBrl(reais)} ${porPeriodo(proposta?.periodo_plano)}${meio ? `, via ${meio}` : ""}.`,
-    venc ? `1º pagamento em ${venc}.` : "1º pagamento na assinatura.",
-  ];
+const complemento = (forma) => (!forma ? "" : forma.startsWith("forma a confirmar") ? ` (${forma})` : `, via ${forma}`);
+
+// Texto que o servidor gravava sozinho em `condicoes` até o PR #410 (o editor não mostrava o campo).
+// Ninguém combinou isso com o cliente e contradiz os planos que não são de 6 meses: não vai ao contrato.
+const CONDICAO_PADRAO_ANTIGA = "Contrato de 6 meses. Faturamento recorrente mensal.";
+
+export function observacaoDaProposta(proposta) {
   const obs = String(proposta?.condicoes || "").trim();
-  if (obs) linhas.push(`Observações da proposta: ${obs}`);
+  return obs === CONDICAO_PADRAO_ANTIGA ? "" : obs;
+}
+
+/** Guarda o que é preciso para reescrever o pagamento quando o Caio muda o prazo. */
+function basePagamento(proposta, valores, hoje) {
+  return {
+    mensalidade: valores.mensalidade,
+    dinheiroMensal: valores.dinheiroMensal,
+    vpMensal: valores.temVp ? valores.vpMensal : 0,
+    vpPercent: valores.vpPercent,
+    setup: valores.setupFinal,
+    formaMensalidade: formaDePagamento(proposta, "mensalidade"),
+    formaSetup: formaDePagamento(proposta, "setup"),
+    primeiroVencimento: primeiroVencimento(proposta, hoje),
+    observacao: observacaoDaProposta(proposta),
+  };
+}
+
+function textoPagamento(base, meses, dinheiroPeriodo) {
+  const linhas = [
+    `${formatBrl(base.dinheiroMensal)} por mês${complemento(base.formaMensalidade)}.`,
+    base.primeiroVencimento ? `1º pagamento em ${base.primeiroVencimento}.` : "1º pagamento na assinatura.",
+  ];
+  if (meses > 1) linhas.push(`Total em reais no período: ${formatBrl(dinheiroPeriodo)} (${meses} mensalidades).`);
+  if (base.setup > 0) {
+    linhas.push(
+      `Entrada (implantação): ${formatBrl(base.setup)}, cobrada uma única vez${complemento(base.formaSetup)}. Não está somada no compromisso do período.`
+    );
+  }
+  if (base.observacao) linhas.push(`Observações da proposta: ${base.observacao}`);
   return linhas.join("\n");
 }
 
@@ -106,7 +131,8 @@ export function escopoDaProposta(proposta) {
   const vistos = new Set();
   const lista = [];
   for (const it of itens) {
-    const d = String(it?.descricao || "").trim();
+    // A fonte do PDF não tem emoji: "🟢 Plano" saía como "Ø=ßâ Plano".
+    const d = String(it?.descricao || "").replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").replace(/\s+/g, " ").trim();
     if (!d || /^pacote\s*:/i.test(d) || vistos.has(d.toLowerCase())) continue;
     vistos.add(d.toLowerCase());
     lista.push(d);
@@ -117,18 +143,30 @@ export function escopoDaProposta(proposta) {
 /**
  * Campos do contrato que dependem da proposta. O aceite junta com o cadastro
  * do cliente e os dados da contratada.
+ *
+ * `pacotes` são os pacotes ativos da proposta (os mesmos que a página pública usa na conta).
+ * Com algo em `problemas`, o contrato não pode ser gravado: os textos de valor não são montados.
  */
-export function dadosDoContratoDaProposta(proposta, hoje = new Date()) {
-  const { total, vp, reais } = valoresDaProposta(proposta);
-  const meses = prazoMesesDoPeriodo(proposta?.periodo_plano);
+export function dadosDoContratoDaProposta(proposta, { pacotes = [], hoje = new Date() } = {}) {
+  const valores = calcularValoresDaProposta(proposta, pacotes);
+  const problemas = problemasParaContrato(proposta, valores);
+  if (problemas.length) return { problemas, valores };
+
+  const base = basePagamento(proposta, valores, hoje);
   return {
-    valor_total: total,
-    valor_vp: vp,
-    valor_reais: reais,
-    prazo_meses: String(meses),
-    prazo_texto: textoPrazo(meses),
-    condicao_permuta: montarCondicaoPermuta(proposta),
-    pagamento_em_reais: montarPagamentoEmReais(proposta, hoje),
+    problemas: [],
+    valores,
+    // "Compromisso do Período" do modelo: soma das mensalidades, sem a entrada.
+    valor_total: valores.compromisso,
+    valor_mensalidade: valores.mensalidade,
+    valor_setup: valores.setupFinal,
+    valor_vp: valores.temVp ? valores.vpMensal : 0,
+    valor_reais: valores.dinheiroMensal,
+    prazo_meses: String(valores.meses),
+    prazo_texto: textoPrazo(valores.meses),
+    condicao_permuta: montarCondicaoPermuta(valores),
+    pagamento_em_reais: textoPagamento(base, valores.meses, valores.dinheiroPeriodo),
+    base_pagamento: base,
     escopo_contratado: escopoDaProposta(proposta),
     ajustes_caio: [],
     versao: 1,
@@ -189,15 +227,35 @@ export function aplicarAjusteDoCaio(dados = {}, ajuste = {}, { por = null, agora
       novo.prazo_meses = String(m);
       novo.prazo_texto = textoPrazo(m);
       mudancas.push(`prazo: ${novo.prazo_texto}`);
+      // Prazo novo muda o total do período: refaz a conta com a MESMA mensalidade.
+      const base = dados.base_pagamento;
+      if (base?.mensalidade > 0) {
+        const doPeriodo = (v) => Math.round(v * m * 100) / 100;
+        novo.valor_total = doPeriodo(base.mensalidade);
+        if (!dados.permuta_manual) {
+          novo.condicao_permuta = montarCondicaoPermuta({
+            temVp: base.vpMensal > 0, vpMensal: base.vpMensal, vpPeriodo: doPeriodo(base.vpMensal), vpPercent: base.vpPercent, meses: m,
+          });
+        }
+        if (!dados.pagamento_manual) {
+          novo.pagamento_em_reais = textoPagamento(base, m, doPeriodo(base.dinheiroMensal));
+          novo.cronograma_pagamento = novo.pagamento_em_reais;
+        }
+        mudancas.push(
+          `total do período: ${formatBrl(novo.valor_total)}, com a mensalidade mantida em ${formatBrl(base.mensalidade)} (confira se o desconto muda com o prazo)`
+        );
+      }
     }
   }
   if (typeof ajuste.condicao_permuta === "string" && ajuste.condicao_permuta.trim()) {
     novo.condicao_permuta = ajuste.condicao_permuta.trim();
+    novo.permuta_manual = true;
     mudancas.push(`permuta: ${novo.condicao_permuta}`);
   }
   if (typeof ajuste.pagamento_em_reais === "string" && ajuste.pagamento_em_reais.trim()) {
     novo.pagamento_em_reais = ajuste.pagamento_em_reais.trim();
     novo.cronograma_pagamento = novo.pagamento_em_reais;
+    novo.pagamento_manual = true;
     mudancas.push(`pagamento: ${novo.pagamento_em_reais}`);
   }
   if (Array.isArray(ajuste.escopo) && ajuste.escopo.some((s) => String(s || "").trim())) {
