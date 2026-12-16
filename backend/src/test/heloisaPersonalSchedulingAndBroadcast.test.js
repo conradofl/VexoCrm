@@ -101,7 +101,7 @@ describe("Protocolo Ralph Loop: Agendamentos Pessoais, Supressão de Broadcast, 
       const res = await executarAgendarCompromisso(
         {
           titulo: "Dentista - Pessoal",
-          data_hora: "amanhã às 10h",
+          data_hora: "2026-12-18 10:00",
           participantes_extras: "na minha agenda",
         },
         mockPool,

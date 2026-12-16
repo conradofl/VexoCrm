@@ -74,7 +74,8 @@ import {
 import { campaignPhonesSql, listInboxCampaigns, parseCampaignFilter } from "../../services/inboxCampaignFilter.js";
 
 import { classifyConversation } from "../../services/whatsappChatClassifier.js";
-import { isHeloisaActive, isHeloisaAuthorizedSender, isHeloisaAuthorizedSenderAsync, processarMensagemHeloisa } from "../goclaw/heloisaEngine.js";
+import { isHeloisaActive, isHeloisaAuthorizedSender, isHeloisaAuthorizedSenderAsync, processarMensagemHeloisa, avisarPedidoAtrasado } from "../goclaw/heloisaEngine.js";
+import { agruparPedido } from "../goclaw/wandinhaConversa.js";
 import { getChatMemory } from "../../hardcoded-chatbot.js";
 import { defaultLlmModel, providerOfModelId } from "../../services/llmModels.js";
 import {
@@ -3637,6 +3638,12 @@ export function registerChatbotRoutes(app, deps) {
       if (comandoAtrasado) {
         await marcarMensagemBarrada(pgDatabasePool, { clientId, waMessageId: msgKeyDaEntrada, motivo: "mensagem_atrasada" });
         descartar("heloisa_mensagem_atrasada", { clientId, phone: maskPhoneForLog(phone), idadeMin: comandoAtrasado.idadeMin });
+        if (isDirector) void avisarPedidoAtrasado({ phone, instanceName, pool: pgDatabasePool }).catch((err) => console.error("[chatbot-webhook] aviso de atraso da Wandinha:", err?.message || err));
+        return;
+      }
+      // Reação e figurinha não são pedido. Com histórico, um 👍 poderia fazer a IA repetir a última ação.
+      if (messageData.type === "reaction" || messageData.type === "sticker") {
+        descartar("heloisa_sem_pedido", { clientId, tipo: messageData.type });
         return;
       }
       const heloisaAtiva = await isHeloisaActive(pgDatabasePool);
@@ -3649,15 +3656,19 @@ export function registerChatbotRoutes(app, deps) {
 
         responder({ handled: "heloisa", agent: "wandinha", phone: maskPhoneForLog(phone) });
 
-        processarMensagemHeloisa({
-          phone,
-          texto: cleanText,
-          audioBase64: messageData.mediaBase64 || null,
-          audioMimetype: messageData.mimetype || "audio/ogg",
-          instanceName: instanceName || null,
-          pool: pgDatabasePool,
-        }).catch((err) => {
-          console.error("[chatbot-webhook] Erro no processamento da Wandinha:", err);
+        // Telefone digitado e áudio explicando, mandados em sequência, são um pedido só (domains/goclaw/wandinhaConversa.js).
+        agruparPedido({
+          chave: String(phone),
+          id: msgKeyDaEntrada,
+          item: {
+            tipo: messageData.type,
+            texto: cleanText,
+            quando: Date.parse(messageData.messageTimestamp || "") || Date.now(),
+            audioBase64: messageData.mediaBase64 || null,
+            audioMimetype: messageData.mimetype || "audio/ogg",
+            audioFalhou: messageData.transcriptionFailed === true,
+          },
+          processar: (pedido) => processarMensagemHeloisa({ phone, ...pedido, instanceName: instanceName || null, pool: pgDatabasePool }),
         });
         return;
       }

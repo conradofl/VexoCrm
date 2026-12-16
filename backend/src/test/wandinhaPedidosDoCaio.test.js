@@ -1,0 +1,414 @@
+// Pedidos reais do Caio que a Wandinha errou (15/12/2026 e 18 a 20/11/2026), com nomes e números trocados.
+//
+// SQL de verdade (PGlite) em heloisa_execucoes e events. Dublê só no que sai do processo: a IA e o Google (fetch) e o
+// envio pela Evolution. Nenhuma mensagem, convite ou evento real.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+
+vi.mock("../services/evolution.js", async (original) => ({
+  ...(await original()),
+  sendTextMessageViaEvolution: vi.fn(async () => ({ waMessageId: "msg-teste" })),
+}));
+vi.mock("../chatbot-ai-engine.js", async (original) => ({ ...(await original()), transcribeAudio: vi.fn(async () => null) }));
+
+import {
+  avisarPedidoAtrasado,
+  executarAtualizarCompromisso,
+  executarCancelarCompromisso,
+  executarCriarFollowup,
+  processarMensagemHeloisa,
+  processarVozHeloisa,
+} from "../domains/goclaw/heloisaEngine.js";
+import {
+  afirmaQueFez,
+  agruparPedido,
+  contatoSolto,
+  definirEsperasWandinha,
+  drenarPedidosWandinha,
+  interpretarConfirmacao,
+  temOrdemDeEnvio,
+} from "../domains/goclaw/wandinhaConversa.js";
+import { transcribeAudio } from "../chatbot-ai-engine.js";
+import { sendTextMessageViaEvolution } from "../services/evolution.js";
+
+const CAIO = "5534997719779";
+const TERCEIRO = "5534900001111";
+const AGENDA_CAIO = "caioalmeidamrk@gmail.com";
+const ambiente = { ...process.env };
+
+let db;
+let pool;
+let ia; // respostas da IA, em ordem; função recebe o corpo enviado
+let pedidosIa;
+let google; // { gravar: status, eventos: Map, chamadas: [] }
+
+const fala = (content) => ({ role: "assistant", content });
+let nCall = 0;
+const chama = (...tools) => ({
+  role: "assistant",
+  content: null,
+  tool_calls: tools.map(([name, args]) => ({ id: `call_${++nCall}`, type: "function", function: { name, arguments: JSON.stringify(args) } })),
+});
+const json = (corpo, status = 200) => new Response(JSON.stringify(corpo), { status, headers: { "Content-Type": "application/json" } });
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(`
+    CREATE TABLE public.heloisa_execucoes (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(), canal VARCHAR(50), solicitante_nome VARCHAR(150),
+      solicitante_telefone VARCHAR(50), solicitante_papel VARCHAR(100), client_id VARCHAR(100), texto_entrada TEXT,
+      tipo_entrada VARCHAR(50), ferramenta_executada VARCHAR(100), parametros JSONB DEFAULT '{}', resultado JSONB DEFAULT '{}',
+      resposta_saida TEXT, status VARCHAR(50), erro_detalhes TEXT, tempo_execucao_ms INTEGER, created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE TABLE public.events (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(), client_id TEXT, name TEXT, date TIMESTAMPTZ, location TEXT,
+      description TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+    );
+    CREATE TABLE public.gd_colaboradores (id UUID DEFAULT gen_random_uuid(), nome TEXT, funcao TEXT, telefone TEXT, email TEXT,
+      trello_username TEXT, recebe_cobranca_whatsapp BOOLEAN DEFAULT true, ativo BOOLEAN DEFAULT true);
+    INSERT INTO public.gd_colaboradores (nome, funcao, telefone) VALUES ('Fulano Arte', 'Arte', '5534900002222');
+  `);
+  pool = {
+    query: async (sql, params) => {
+      try {
+        return await db.query(sql, params);
+      } catch (err) {
+        if (err?.code === "42P01") return { rows: [], rowCount: 0 };
+        throw err;
+      }
+    },
+  };
+});
+afterAll(async () => { await db?.close(); });
+
+beforeEach(async () => {
+  await db.exec("DELETE FROM public.heloisa_execucoes; DELETE FROM public.events;");
+  process.env = { ...ambiente, GEMINI_API_KEY: "chave-teste", GOOGLE_CALENDAR_ACCESS_TOKEN: "token-teste", ALLOW_LIVE_GOOGLE_CALENDAR: "true" };
+  delete process.env.GROQ_API_KEY;
+  delete process.env.LLM_MODEL_LADDER;
+  sendTextMessageViaEvolution.mockReset().mockResolvedValue({ waMessageId: "msg-teste" });
+  transcribeAudio.mockReset().mockResolvedValue(null);
+  ia = [];
+  pedidosIa = [];
+  google = { gravar: 200, some: false, eventos: new Map(), chamadas: [] };
+  for (const m of ["log", "warn", "error"]) vi.spyOn(console, m).mockImplementation(() => {});
+  vi.stubGlobal("fetch", vi.fn(async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes("/calendar/v3/")) {
+      const metodo = init.method || "GET";
+      const [, cal, id] = u.match(/calendars\/([^/]+)\/events(?:\/([^?]+))?/);
+      const agenda = decodeURIComponent(cal);
+      google.chamadas.push({ metodo, agenda, id, corpo: init.body ? JSON.parse(init.body) : null });
+      if (metodo === "POST") {
+        // A agenda 'primary' é a do próprio robô: sempre aceita, e ninguém vê.
+        if (agenda !== "primary" && google.gravar !== 200) return json({ error: { code: google.gravar } }, google.gravar);
+        const novo = { id: `evt${google.eventos.size + 1}`, status: "confirmed", ...JSON.parse(init.body) };
+        if (!google.some) google.eventos.set(novo.id, { ...novo, agenda });
+        return json(novo);
+      }
+      const ev = google.eventos.get(id);
+      if (!ev || ev.agenda !== agenda) return json({ error: { code: 404 } }, 404);
+      if (metodo === "PATCH") Object.assign(ev, JSON.parse(init.body));
+      if (metodo === "DELETE") { google.eventos.delete(id); return new Response(null, { status: 204 }); }
+      return json(ev);
+    }
+    if (u.includes("generativelanguage")) {
+      const corpo = JSON.parse(init.body);
+      pedidosIa.push(corpo);
+      const proxima = ia.shift();
+      if (!proxima) return new Response("cota", { status: 429 });
+      return json({ choices: [{ message: typeof proxima === "function" ? proxima(corpo) : proxima }] });
+    }
+    return new Response("fora", { status: 401 });
+  }));
+});
+afterEach(() => {
+  process.env = { ...ambiente };
+  definirEsperasWandinha();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const pedir = (texto, extra = {}) => processarMensagemHeloisa({ phone: CAIO, texto, instanceName: "vexo-adm-wandinha-gd", pool, ...extra });
+const enviadasPara = (numero) => sendTextMessageViaEvolution.mock.calls.map((c) => c[0]).filter((m) => m.number === numero);
+const registros = async () => (await db.query("SELECT * FROM public.heloisa_execucoes ORDER BY created_at")).rows;
+
+describe("Nome + telefone nunca viram mensagem para o terceiro", () => {
+  it("[CASO REAL 15/12 21:19] só o contato: ela pergunta o que fazer, sem chamar a IA nem enviar nada", async () => {
+    ia = [chama(["enviar_mensagem_whatsapp", { destinatario: "Cliente", telefone: "34900001111", mensagem: "Estética Exemplo" }])];
+    const r = await pedir("Estética Exemplo automotiva\n34900001111");
+    expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+    expect(pedidosIa).toHaveLength(0);
+    expect(r.resposta).toContain("O que você quer que eu faça");
+    expect(enviadasPara(CAIO)).toHaveLength(1);
+  });
+
+  it("mesmo que a IA tente enviar, sem ordem de envio a ferramenta é recusada", async () => {
+    ia = [
+      chama(["enviar_mensagem_whatsapp", { destinatario: "Cliente", telefone: "34900001111", mensagem: "Estética Exemplo" }]),
+      fala("Mensagem enviada para o cliente!"),
+    ];
+    const r = await pedir("cliente novo chegou hoje, Estética Exemplo, o número dele é o 34900001111, muito bom esse contato viu");
+    expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+    expect(r.resposta).toContain("Nada foi enviado");
+    expect(r.resposta).not.toContain("Mensagem enviada");
+  });
+
+  it("ordem clara: mostra destinatário e texto, e só envia depois do sim, uma vez só", async () => {
+    ia = [chama(["enviar_mensagem_whatsapp", { destinatario: "Estética Exemplo", telefone: "34900001111", mensagem: "Bom dia! Podemos falar hoje?" }]), fala("Enviado!")];
+    const r = await pedir("manda uma mensagem pra Estética Exemplo 34900001111 perguntando se podemos falar hoje");
+    expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+    expect(r.resposta).toContain("Estética Exemplo");
+    expect(r.resposta).toContain("+55 34 90000-1111");
+    expect(r.resposta).toContain("Bom dia! Podemos falar hoje?");
+    expect(r.resposta).toContain("Ainda não enviei nada");
+
+    const [a, b] = await Promise.all([pedir("Sim, pode mandar."), pedir("sim")]);
+    expect(enviadasPara(TERCEIRO)).toHaveLength(1);
+    expect(enviadasPara(TERCEIRO)[0].text).toBe("Bom dia! Podemos falar hoje?");
+    expect([a.resposta, b.resposta].some((t) => t.includes("Mensagem enviada para Estética Exemplo"))).toBe(true);
+  });
+
+  it("não: nada sai", async () => {
+    ia = [chama(["enviar_mensagem_whatsapp", { destinatario: "X", telefone: "34900001111", mensagem: "Oi" }]), fala("ok")];
+    await pedir("manda oi pro 34900001111");
+    const r = await pedir("não, deixa");
+    expect(r.resposta).toContain("não mandei nada");
+    await pedir("sim");
+    expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+  });
+
+  it("cobrança de colaborador também espera o sim", async () => {
+    ia = [chama(["cobrar_colaborador", { colaborador: "Fulano", mensagem: "Cadê a arte?" }]), fala("Cobrei!")];
+    const r = await pedir("cobra o Fulano da arte");
+    expect(enviadasPara("5534900002222")).toHaveLength(0);
+    expect(r.resposta).toContain("Fulano Arte");
+    await pedir("pode");
+    expect(enviadasPara("5534900002222")).toHaveLength(1);
+  });
+
+  it("[CASO REAL 15/12 17:40] áudio pedindo para avisar o Conrado: pede confirmação, não fica mudo", async () => {
+    ia = [chama(["enviar_mensagem_whatsapp", { destinatario: "Conrado", mensagem: "Deu erro ao assinar a proposta. Verifica, por favor?" }]), fala("ok")];
+    const r = await pedir("aviso o Conrado que na hora de assinar a proposta aconteceu um erro. Você manda uma mensagem para ele, cobrando isso?", { audioBase64: "AAAA" });
+    expect(r.resposta).toContain("Conrado Finzi");
+    expect(enviadasPara("5534997817660")).toHaveLength(0);
+    await pedir("sim");
+    expect(enviadasPara("5534997817660")).toHaveLength(1);
+  });
+
+  it("pela voz do CRM vale a mesma regra", async () => {
+    ia = [chama(["enviar_mensagem_whatsapp", { destinatario: "Caio", mensagem: "Reunião às 15h" }]), fala("Enviei!")];
+    const r = await processarVozHeloisa({ text: "manda pro Caio que a reunião é às 15h", userName: "Conrado Finzi", pool, goclawDir: "/tmp/nao-existe" });
+    expect(r.responseText).toContain("Ainda não enviei nada");
+    expect(sendTextMessageViaEvolution).not.toHaveBeenCalled();
+    const s = await processarVozHeloisa({ text: "sim", userName: "Conrado Finzi", pool, goclawDir: "/tmp/nao-existe" });
+    expect(s.responseText).toContain("Mensagem enviada");
+    expect(enviadasPara(CAIO)).toHaveLength(1);
+  });
+});
+
+describe("Agenda: só diz que marcou depois de conferir", () => {
+  const PEDIDO = "Estética Exemplo\n34900001111\nWandinha, coloca na minha agenda para eu entrar em contato com esse cliente amanhã, 10 horas da manhã, por favor.";
+  const marcar = ["agendar_compromisso", { titulo: "Entrar em contato com Estética Exemplo (34 90000-1111)", data_hora: "2026-12-17 10:00" }];
+
+  it("[CASO REAL 15/12 21:19] o pedido inteiro vira evento na agenda do Caio, conferido", async () => {
+    ia = [chama(marcar), fala("Marquei para amanhã às 10h.")];
+    const r = await pedir(PEDIDO);
+    const [ev] = [...google.eventos.values()];
+    expect(ev).toMatchObject({ agenda: AGENDA_CAIO, summary: marcar[1].titulo });
+    expect(ev.start.dateTime).toBe("2026-12-17T13:00:00.000Z");
+    expect(google.chamadas.map((c) => c.metodo)).toEqual(["POST", "GET"]);
+    expect(r.resposta).toContain("Marquei");
+    expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+    expect(JSON.stringify(pedidosIa[0].messages)).toContain("Estética Exemplo");
+  });
+
+  it("[CASO REAL 20/11] agenda só com leitura (403): diz que NÃO marcou e não grava na agenda do robô", async () => {
+    google.gravar = 403;
+    ia = [chama(marcar), fala("Compromisso agendado com sucesso!")];
+    const r = await pedir(PEDIDO);
+    expect(google.chamadas.some((c) => c.agenda === "primary")).toBe(false);
+    expect(r.resposta).toContain("NÃO consegui marcar");
+    expect(r.resposta).toContain("Fazer alterações nos eventos");
+    expect(r.resposta).toContain("calendar.google.com/calendar/render");
+    expect(r.resposta).not.toContain("com sucesso");
+    expect((await db.query("SELECT 1 FROM public.events")).rows).toHaveLength(0);
+    expect((await registros()).at(-1).status).toBe("aviso");
+  });
+
+  it("o Google aceita mas o evento não aparece na conferência: diz que falhou", async () => {
+    google.some = true;
+    ia = [chama(marcar), fala("Marquei!")];
+    const r = await pedir(PEDIDO);
+    expect(r.resposta).toContain("NÃO consegui marcar");
+  });
+
+  it("[CASO REAL 18/11] vários compromissos no mesmo pedido: cria todos e registra todos", async () => {
+    const dias = ["2026-12-19 09:00", "2026-12-21 19:00", "2026-12-26 09:00", "2027-01-05 19:00", "2027-01-09 09:00", "2027-01-12 19:00"];
+    ia = [...dias.map((d) => chama(["agendar_compromisso", { titulo: "Aula", data_hora: d }])), fala("Marquei as aulas.")];
+    const r = await pedir("coloca na minha agenda estas aulas: 19, 21, 26, 5, 9 e 12");
+    expect(google.eventos.size).toBe(dias.length);
+    expect(r.resposta).toBe("Marquei as aulas.");
+    expect(Object.keys((await registros()).at(-1).resultado)).toHaveLength(dias.length);
+  });
+
+  it("data que ela não entende não vira 'agora'; a IA corrige e o pedido sai certo", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Ligar", data_hora: "amanhã às 10h" }]), chama(["agendar_compromisso", { titulo: "Ligar", data_hora: "2026-12-17 10:00" }]), fala("Marquei para amanhã às 10h.")];
+    const r = await pedir("marca na agenda ligar amanhã às 10h");
+    expect(google.eventos.size).toBe(1);
+    expect(r.resposta).toBe("Marquei para amanhã às 10h.");
+  });
+
+  it("IA diz que marcou sem chamar a ferramenta: não passa", async () => {
+    ia = [fala("Prontinho, agendei!"), fala("Agendei com sucesso!"), fala("Prontinho!"), fala("Agendei!")];
+    const r = await pedir("marca dentista na minha agenda amanhã às 10h");
+    expect(r.resposta).toContain("NÃO fiz nada");
+    expect((await registros()).at(-1).status).toBe("erro");
+  });
+
+  it("remarcar mexe no evento certo do Google e mantém a duração; sem achar, diz que não achou", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Aula Vox", data_hora: "2026-12-19 09:00", hora_fim: "12:00" }]), fala("Marquei.")];
+    await pedir("marca aula vox na minha agenda sábado das 9 às 12");
+    const ok = await executarAtualizarCompromisso({ termo_busca: "Aula Vox", nova_hora_inicio: "14:00" }, pool);
+    expect(ok.sucesso).toBe(true);
+    const [ev] = [...google.eventos.values()];
+    expect(ev.start.dateTime).toBe("2026-12-19T17:00:00.000Z");
+    expect(ev.end.dateTime).toBe("2026-12-19T20:00:00.000Z");
+
+    const nada = await executarAtualizarCompromisso({ termo_busca: "Inexistente", nova_hora_inicio: "14:00" }, pool);
+    expect(nada).toMatchObject({ sucesso: false });
+
+    const semFiltro = await executarCancelarCompromisso({}, pool);
+    expect(semFiltro.sucesso).toBe(false);
+    expect(google.eventos.size).toBe(1);
+    const cancelou = await executarCancelarCompromisso({ termo_ou_titulo: "Aula Vox" }, pool);
+    expect(cancelou).toMatchObject({ sucesso: true, cancelados: 1 });
+    expect(google.eventos.size).toBe(0);
+  });
+
+  it("[CASO REAL 20/11] 'conserta o horário das aulas': cada aula muda no seu próprio dia", async () => {
+    ia = [chama(...["2026-12-19 09:00", "2026-12-26 09:00"].map((d) => ["agendar_compromisso", { titulo: "Aula Vox", data_hora: d }])), fala("ok")];
+    await pedir("marca aula vox nos dois sábados às 9h na minha agenda");
+    const r = await executarAtualizarCompromisso({ termo_busca: "Aula Vox", nova_hora_inicio: "09:00", nova_hora_fim: "12:00" }, pool);
+    expect(r).toMatchObject({ sucesso: true, atualizados: 2 });
+    expect([...google.eventos.values()].map((e) => [e.start.dateTime, e.end.dateTime])).toEqual([
+      ["2026-12-19T12:00:00.000Z", "2026-12-19T15:00:00.000Z"],
+      ["2026-12-26T12:00:00.000Z", "2026-12-26T15:00:00.000Z"],
+    ]);
+    const todosNoMesmoDia = await executarAtualizarCompromisso({ termo_busca: "Aula Vox", nova_data: "2026-12-30" }, pool);
+    expect(todosNoMesmoDia.sucesso).toBe(false);
+  });
+
+  it("lembrete 'amanhã às 15h' não vira 'daqui a 15 horas'", async () => {
+    const r = await executarCriarFollowup({ titulo: "Ligar", data_lembrete: "amanhã às 15h" }, pool);
+    expect(r.sucesso).toBe(false);
+  });
+});
+
+describe("Nunca fica sem resposta", () => {
+  it("[CASO REAL 15/12] IA fora do ar (429 em tudo): tenta de novo e avisa que não fez, com status de erro", async () => {
+    const r = await pedir("coloca na minha agenda dentista amanhã às 10h", { audioBase64: "AAAA" });
+    expect(pedidosIa.length).toBeGreaterThanOrEqual(4); // dois modelos, duas tentativas
+    expect(enviadasPara(CAIO)).toHaveLength(1);
+    expect(enviadasPara(CAIO)[0].text).toContain("NÃO fiz nada ainda");
+    expect(r.resposta.trim()).not.toBe("");
+    expect((await registros())[0]).toMatchObject({ status: "erro" });
+  });
+
+  it("primeira tentativa cai e a segunda atende", async () => {
+    let n = 0;
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (u, i) => (String(u).includes("generativelanguage") && ++n <= 2 ? new Response("x", { status: 429 }) : original(u, i))));
+    ia = [fala("Oi! Tudo certo.")];
+    expect((await pedir("oi, tudo bem por aí?")).resposta).toBe("Oi! Tudo certo.");
+  });
+
+  it("IA cai depois da primeira ação: conta o que foi feito e que pode faltar", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Aula 1", data_hora: "2026-12-19 09:00" }])];
+    const r = await pedir("marca aula 1 sábado 9h e aula 2 domingo 9h na minha agenda");
+    expect(r.resposta).toContain("Aula 1");
+    expect(r.resposta).toContain("pode ter ficado algo de fora");
+  });
+
+  it("áudio que não deu para ouvir no meio do pedido: não executa o resto e avisa", async () => {
+    const r = await pedir("Estética Exemplo\n34900001111", { audioBase64: "AAAA", audioFalhou: true });
+    expect(pedidosIa).toHaveLength(0);
+    expect(r.resposta).toContain("áudio que não consegui ouvir");
+  });
+
+  it("ferramenta que estoura erro vira aviso, não silêncio", async () => {
+    ia = [chama(["enviar_link_proposta", { cliente: "Cliente Z" }]), fala("ok")];
+    const quebrado = { query: async (sql, p) => (String(sql).includes("gd_proposals") ? Promise.reject(new Error("banco fora")) : pool.query(sql, p)) };
+    const r = await processarMensagemHeloisa({ phone: CAIO, texto: "manda a proposta do Cliente Z", pool: quebrado });
+    expect(r.resposta).toContain("banco fora");
+  });
+
+  it("mensagem presa por mais de 30 min: avisa uma vez só", async () => {
+    expect(await avisarPedidoAtrasado({ phone: CAIO, pool })).toBe(true);
+    expect(await avisarPedidoAtrasado({ phone: CAIO, pool })).toBe(false);
+    expect(enviadasPara(CAIO)).toHaveLength(1);
+  });
+});
+
+describe("Conversa: sequência, histórico e regras", () => {
+  it("[CASO REAL 15/12] contato e, 11 s depois, o áudio: um pedido só, na ordem em que foram mandados", async () => {
+    vi.useFakeTimers();
+    const recebidos = [];
+    const processar = async (p) => { recebidos.push(p); };
+    agruparPedido({ chave: "a", id: "m1", item: { tipo: "text", texto: "Estética Exemplo\n34900001111", quando: 1000 }, processar });
+    await vi.advanceTimersByTimeAsync(11000);
+    expect(recebidos).toHaveLength(0);
+    agruparPedido({ chave: "a", id: "m2", item: { tipo: "audio", texto: "coloca na minha agenda", quando: 12000, audioBase64: "AAAA" }, processar });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(recebidos).toEqual([{ texto: "Estética Exemplo\n34900001111\ncoloca na minha agenda", audioBase64: "AAAA", audioMimetype: "audio/ogg", audioFalhou: false }]);
+  });
+
+  it("[CASO REAL 20/11] a mesma mensagem recebida por duas instâncias entra uma vez", async () => {
+    definirEsperasWandinha({ curta: 0, longa: 0 });
+    const processar = vi.fn(async () => {});
+    agruparPedido({ chave: "b", id: "dup", item: { texto: "oi" }, processar });
+    agruparPedido({ chave: "b", id: "dup", item: { texto: "oi" }, processar });
+    await drenarPedidosWandinha();
+    expect(processar).toHaveBeenCalledTimes(1);
+  });
+
+  it("desligamento do servidor processa na hora o que estava esperando", async () => {
+    const processar = vi.fn(async () => {});
+    agruparPedido({ chave: "c", id: "x1", item: { texto: "marca dentista" }, processar });
+    expect(await drenarPedidosWandinha()).toMatchObject({ terminou: true });
+    expect(processar).toHaveBeenCalledTimes(1);
+  });
+
+  it("a conversa recente vai junto: 'esse cliente' tem a que se referir", async () => {
+    await pedir("Estética Exemplo\n34900001111");
+    ia = [fala("Qual horário?")];
+    await pedir("marca na minha agenda de ligar pra esse cliente");
+    const enviado = JSON.stringify(pedidosIa[0].messages);
+    expect(enviado).toContain("Estética Exemplo");
+    expect(enviado).toContain("O que você quer que eu faça");
+    expect(enviado).toContain("REGRAS DE AÇÃO");
+  });
+
+  it("o prompt completo vai na imagem do backend e é igual ao da pasta goclaw", () => {
+    const ler = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
+    expect(ler("../domains/goclaw/prompts/wandinha_executiva.md")).toBe(ler("../../../goclaw/prompts/wandinha_executiva.md"));
+  });
+
+  it.each([
+    ["sim", "sim"], ["Sim, pode mandar.", "sim"], ["ok", "sim"], ["👍", "sim"], ["não", "nao"], ["Não manda", "nao"], ["cancela", "nao"],
+    ["sim, mas troca o nome", null], ["ok, e marca reunião amanhã", null], ["Estética Exemplo", null], ["", null],
+  ])("confirmação %j → %s", (t, e) => expect(interpretarConfirmacao(t)).toBe(e));
+
+  it("reconhece contato solto e ordem de envio", () => {
+    expect(contatoSolto("Estética Exemplo 34900001111")).toEqual({ nome: "Estética Exemplo", telefone: TERCEIRO });
+    expect(contatoSolto("+55 (34) 90000-1111")).toMatchObject({ telefone: TERCEIRO });
+    expect(contatoSolto("cadastra Estética Exemplo 34900001111")).toBeNull();
+    expect(contatoSolto("CNPJ 55146524000187")).toBeNull();
+    expect(temOrdemDeEnvio("avisa o Conrado")).toBe(true);
+    expect(temOrdemDeEnvio("coloca na agenda para eu entrar em contato com o cliente")).toBe(false);
+    expect(afirmaQueFez("Qual o horário?")).toBe(false);
+  });
+});
