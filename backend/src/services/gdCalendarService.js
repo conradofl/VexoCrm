@@ -28,6 +28,29 @@ export const GD_CALENDAR_CAIO = "caioalmeidamrk@gmail.com";
 export const GD_CALENDAR_CONRADO = process.env.GD_CALENDAR_CONRADO || "conradofl@gmail.com";
 export const GD_CALENDARS = [GD_CALENDAR_AGENCIA, GD_CALENDAR_CAIO, GD_CALENDAR_CONRADO];
 
+/**
+ * Link de sala do Meet que existe de verdade: o código do Google é sempre xxx-xxxx-xxx, só letras. Até 16/12/2026 o
+ * sistema montava links (vexo-gddiretori, a05-3081-6cz) quando o Google recusava a sala; esses não passam aqui, nem os
+ * que já ficaram gravados.
+ */
+export function salaMeetReal(url) {
+  return /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:[?#].*)?$/.test(String(url || "").trim()) ? String(url).trim() : null;
+}
+
+/** Linhas sobre a sala e a agenda, para quem vai participar e para quem precisa resolver o que faltou. */
+export function avisosDaReuniao(evento) {
+  const sala = salaMeetReal(evento?.meetUrl);
+  return {
+    sala,
+    cliente: sala ? `🔗 *Link da Sala (Google Meet):* ${sala}` : "🔗 O link da sala será enviado aqui no grupo antes da reunião.",
+    equipe:
+      (sala ? `• *Google Meet:* ${sala}` : "• ⚠️ *FALTA A SALA:* o Google não criou o Meet. Crie uma sala e mande o link no grupo do cliente.") +
+      (evento?.calendarError ? "\n• ⚠️ *NÃO ENTROU NO GOOGLE AGENDA:* marque à mão." : "") +
+      (evento?.convitesEnviados === false && !evento?.calendarError ? "\n• ⚠️ O convite por e-mail não saiu: o Google não deixa o robô convidar." : ""),
+    conviteSaiu: evento?.convitesEnviados !== false && !evento?.calendarError,
+  };
+}
+
 export const TIMEZONE_SAO_PAULO = "America/Sao_Paulo";
 
 // Janelas válidas de início de reunião (60 minutos de duração)
@@ -639,14 +662,12 @@ export async function createBriefingCalendarEvent({
       .update(`${clienteId || "gd"}-${startIso}`)
       .digest("hex")
       .slice(0, 9);
-    const mockMeetCode = `${deterministicHash.slice(0, 3)}-${deterministicHash.slice(3, 7)}-${deterministicHash.slice(7, 9)}z`;
-    const mockMeetUrl = `https://meet.google.com/${mockMeetCode}`;
     const mockEventId = `briefing_evt_${deterministicHash}`;
 
     return {
       success: true,
       eventId: mockEventId,
-      meetUrl: mockMeetUrl,
+      meetUrl: "https://meet.google.com/abc-defg-hij",
       htmlLink: `https://calendar.google.com/calendar/event?eid=${mockEventId}`,
       attendees: attendeesList.map((a) => a.email),
       start: startIso,
@@ -660,112 +681,65 @@ export async function createBriefingCalendarEvent({
   let lastCalendarError = null;
   let lastHttpStatus = null;
 
+  // A agenda 'primary' daqui é a do próprio robô: ninguém vê. Melhor falhar e avisar do que gravar lá.
   const candidateCalendars = somenteAgendaAlvo ? [primaryCalendarId] : Array.from(
     new Set(
       [
         primaryCalendarId,
         strictAttendees ? null : (process.env.GD_CALENDAR_CONRADO || "conradofl@gmail.com"),
         ...attendeesList.map((a) => a.email),
-        "primary",
       ].filter(Boolean)
     )
   );
 
+  const base = {
+    summary,
+    description:
+      description ||
+      `Reunião de Briefing e Alinhamento Estratégico com a equipe da Geração Digital.\n\nCliente: ${clienteNome}\nParticipantes: ${attendeesList
+        .map((a) => a.email)
+        .join(", ")}`,
+    start: { dateTime: startIso, timeZone: TIMEZONE_SAO_PAULO },
+    end: { dateTime: endIso, timeZone: TIMEZONE_SAO_PAULO },
+  };
+  const pedirSala = () => ({
+    conferenceData: {
+      createRequest: {
+        requestId: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        conferenceSolutionKey: { type: "hangoutsMeet" },
+      },
+    },
+  });
+  // Conta de serviço em Gmail comum não convida (403 forbiddenForServiceAccounts) e pode não criar sala. Cada tentativa
+  // abre mão de uma coisa; a que falta vira aviso, nunca link inventado.
+  const tentativas = [
+    { convites: true, query: "?conferenceDataVersion=1&sendUpdates=all", corpo: () => ({ ...base, attendees: attendeesList, ...pedirSala() }) },
+    { convites: false, query: "?conferenceDataVersion=1", corpo: () => ({ ...base, ...pedirSala() }) },
+    { convites: false, query: "", corpo: () => base },
+  ];
+
   if (token) {
     for (const calId of candidateCalendars) {
-      try {
-        const endpoint = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
-          calId
-        )}/events?conferenceDataVersion=1&sendUpdates=all`;
-
-        const requestBody = {
-          summary,
-          description:
-            description ||
-            `Reunião de Briefing e Alinhamento Estratégico com a equipe da Geração Digital.\n\nCliente: ${clienteNome}\nParticipantes: ${attendeesList
-              .map((a) => a.email)
-              .join(", ")}`,
-          start: { dateTime: startIso, timeZone: TIMEZONE_SAO_PAULO },
-          end: { dateTime: endIso, timeZone: TIMEZONE_SAO_PAULO },
-          attendees: attendeesList,
-          conferenceData: {
-            createRequest: {
-              requestId: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              conferenceSolutionKey: { type: "hangoutsMeet" },
-            },
-          },
-        };
-
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(requestBody),
-        });
-
-        if (res.ok) {
-          const data = await res.json();
-          const meetUrl =
-            data.hangoutLink ||
-            data.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === "video")?.uri ||
-            (somenteAgendaAlvo ? null : `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`);
-
-          return {
-            success: true,
-            eventId: data.id,
-            calendarId: calId,
-            convitesEnviados: true,
-            meetUrl,
-            htmlLink: data.htmlLink,
-            attendees: attendeesList.map((a) => a.email),
-            start: startIso,
-            end: endIso,
-            title: summary,
-            isMock: false,
-          };
-        }
-
-        const errText = await res.text();
-        lastHttpStatus = res.status;
-        console.warn(`[gd-calendar] Falha na agenda '${calId}' (HTTP ${res.status}): ${errText}`);
-        lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${res.status}: ${errText})`;
-
-        // Se retornar 400 ou 403 (ex: "Service accounts cannot invite attendees without Domain-Wide Delegation"),
-        // realiza retry imediato com gravação limpa (sem attendees no payload e com o Meet na descrição/localização).
-        if (res.status === 400 || res.status === 403) {
-          console.warn(`[gd-calendar] Tentativa inicial na agenda '${calId}' retornou HTTP ${res.status}: ${errText}. Realizando retry limpo sem attendees/conferência...`);
-
-          // Conta de serviço não cria Meet nem convida: com somenteAgendaAlvo, nada de link inventado no evento.
-          const mockMeetUrl = somenteAgendaAlvo ? null : `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
-          const simpleEndpoint = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`;
-          const simpleRequestBody = {
-            summary,
-            description: `${description || summary}${mockMeetUrl ? `\n\nGoogle Meet: ${mockMeetUrl}` : ""}\nParticipantes: ${attendeesList.map((a) => a.email).join(", ")}`,
-            ...(mockMeetUrl ? { location: mockMeetUrl } : {}),
-            start: { dateTime: startIso, timeZone: TIMEZONE_SAO_PAULO },
-            end: { dateTime: endIso, timeZone: TIMEZONE_SAO_PAULO },
-          };
-
-          const retryRes = await fetch(simpleEndpoint, {
+      for (const t of tentativas) {
+        try {
+          const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events${t.query}`, {
             method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify(simpleRequestBody),
+            headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify(t.corpo()),
           });
-
-          if (retryRes.ok) {
-            const dataRetry = await retryRes.json();
+          if (res.ok) {
+            const data = await res.json();
+            const meetUrl = salaMeetReal(
+              data.hangoutLink || data.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === "video")?.uri
+            );
+            if (!meetUrl) console.warn(`[gd-calendar] Evento criado SEM sala do Meet na agenda '${calId}'.`, { motivo: lastCalendarError });
             return {
               success: true,
-              eventId: dataRetry.id,
+              eventId: data.id,
               calendarId: calId,
-              convitesEnviados: false,
-              meetUrl: dataRetry.hangoutLink || mockMeetUrl,
-              htmlLink: dataRetry.htmlLink,
+              convitesEnviados: t.convites,
+              meetUrl,
+              htmlLink: data.htmlLink,
               attendees: attendeesList.map((a) => a.email),
               start: startIso,
               end: endIso,
@@ -773,41 +747,33 @@ export async function createBriefingCalendarEvent({
               isMock: false,
             };
           }
-
-          const retryErrText = await retryRes.text();
-          lastHttpStatus = retryRes.status;
-          console.warn(`[gd-calendar] Retry limpo na agenda '${calId}' falhou (HTTP ${retryRes.status}): ${retryErrText}`);
-          lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${retryRes.status}: ${retryErrText})`;
+          const errText = await res.text();
+          lastHttpStatus = res.status;
+          console.warn(`[gd-calendar] Falha na agenda '${calId}' (HTTP ${res.status}): ${errText}`);
+          lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${res.status}: ${errText})`;
+          // Só 400 e 403 podem mudar com um pedido mais simples.
+          if (res.status !== 400 && res.status !== 403) break;
+        } catch (err) {
+          console.warn(`[gd-calendar] Erro ao chamar agenda '${calId}':`, err.message);
+          lastCalendarError = `Google Calendar não sincronizado: ${err.message}`;
+          break; // sem resposta não se sabe se gravou: não repete na mesma agenda
         }
-      } catch (err) {
-        console.warn(`[gd-calendar] Erro ao chamar agenda '${calId}':`, err.message);
-        lastCalendarError = `Google Calendar não sincronizado: ${err.message}`;
       }
     }
   }
 
-  // Fallback simulador/mock determinístico para testes e resiliência offline
-  const deterministicHash = crypto
-    .createHash("md5")
-    .update(`${clienteId || "gd"}-${startIso}`)
-    .digest("hex")
-    .slice(0, 9);
-  const mockMeetCode = `${deterministicHash.slice(0, 3)}-${deterministicHash.slice(3, 7)}-${deterministicHash.slice(7, 9)}z`;
-  const mockMeetUrl = `https://meet.google.com/${mockMeetCode}`;
-  const mockEventId = `briefing_evt_${deterministicHash}`;
-
   return {
-    success: true,
-    eventId: mockEventId,
-    meetUrl: mockMeetUrl,
-    htmlLink: `https://calendar.google.com/calendar/event?eid=${mockEventId}`,
+    success: false,
+    eventId: null,
+    meetUrl: null,
+    htmlLink: null,
     attendees: attendeesList.map((a) => a.email),
     start: startIso,
     end: endIso,
     title: summary,
-    isMock: true,
+    isMock: false,
     httpStatus: lastHttpStatus,
-    calendarError: lastCalendarError || "Google Calendar não sincronizado: permissão pendente na agenda",
+    calendarError: lastCalendarError || "Google Calendar não sincronizado: sem acesso ao Google Agenda",
   };
 }
 

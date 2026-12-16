@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { executarAgendarCompromisso } from "../domains/goclaw/heloisaEngine.js";
-import { createBriefingCalendarEvent } from "../services/gdCalendarService.js";
+import { avisosDaReuniao, createBriefingCalendarEvent, salaMeetReal } from "../services/gdCalendarService.js";
 
 describe("Google Calendar & Participantes Extras da Heloísa", () => {
   beforeEach(() => {
@@ -44,51 +44,39 @@ describe("Google Calendar & Participantes Extras da Heloísa", () => {
     expect(res.attendees).not.toContain("caioalmeidamrk@gmail.com");
   });
 
-  it("createBriefingCalendarEvent: tenta fallback para agenda 'primary' se mrkgeracaodigital retornar 403 ou 404", async () => {
-    const fetchCalls = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockImplementation(async (url, init) => {
-        fetchCalls.push({ url, init });
-        // Chamadas para agendas específicas falham com 403/404 de permissão
-        if (!url.includes("/calendars/primary/events")) {
-          return new Response(JSON.stringify({ error: { message: "Not Found or Forbidden", code: 404 } }), {
-            status: 404,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-        // Chamada para a agenda 'primary' da service account tem sucesso
-        if (url.includes("/calendars/primary/events")) {
-          return new Response(
-            JSON.stringify({
-              id: "evt-primary-456",
-              htmlLink: "https://calendar.google.com/event?eid=primary456",
-              hangoutLink: "https://meet.google.com/vex-prim-ary",
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        return new Response("{}", { status: 200 });
-      })
-    );
-
+  it("createBriefingCalendarEvent: sem acesso a nenhuma agenda de gente, NÃO grava na do robô e devolve falha", async () => {
+    const urls = [];
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      urls.push(String(url));
+      if (String(url).includes("/calendars/primary/")) return new Response(JSON.stringify({ id: "x" }), { status: 200 });
+      return new Response("{}", { status: 404 });
+    }));
     const event = await createBriefingCalendarEvent({
-      clienteId: "gd-teste",
-      clienteNome: "Cliente Teste",
-      slotStart: "2026-11-20T17:00:00Z",
-      slotEnd: "2026-11-20T18:00:00Z",
-      attendees: ["conradofl@gmail.com"],
-      strictAttendees: true,
-      accessToken: "mock-google-token",
+      clienteId: "gd-teste", clienteNome: "Cliente Teste", slotStart: "2026-11-20T17:00:00Z", slotEnd: "2026-11-20T18:00:00Z",
+      attendees: ["conradofl@gmail.com"], strictAttendees: true, accessToken: "mock-google-token",
     });
+    expect(event).toMatchObject({ success: false, eventId: null, meetUrl: null });
+    expect(event.calendarError).toContain("Google Calendar não sincronizado");
+    expect(urls.some((u) => u.includes("/calendars/primary/"))).toBe(false);
+  });
 
-    expect(event.success).toBe(true);
-    expect(event.eventId).toBe("evt-primary-456");
-    expect(event.meetUrl).toBe("https://meet.google.com/vex-prim-ary");
-    expect(fetchCalls.length).toBeGreaterThanOrEqual(2);
-    expect(fetchCalls[0].url).toContain("mrkgeracaodigital%40gmail.com");
-    expect(fetchCalls[fetchCalls.length - 1].url).toContain("/calendars/primary/events");
-    expect(fetchCalls[fetchCalls.length - 1].url).toContain("sendUpdates=all");
+  it("convite recusado (403): ainda pede a sala sem convidados, e usa só o link que o Google devolver", async () => {
+    const corpos = [];
+    vi.stubGlobal("fetch", vi.fn(async (_u, init) => {
+      const c = JSON.parse(init.body); corpos.push(c);
+      if (c.attendees) return new Response("{}", { status: 403 });
+      return new Response(JSON.stringify({ id: "e1", hangoutLink: "https://meet.google.com/abc-defg-hij" }), { status: 200 });
+    }));
+    const event = await createBriefingCalendarEvent({ clienteId: "c", slotStart: "2026-11-20T17:00:00Z", slotEnd: "2026-11-20T18:00:00Z", accessToken: "t" });
+    expect(event).toMatchObject({ meetUrl: "https://meet.google.com/abc-defg-hij", convitesEnviados: false, isMock: false });
+    expect(corpos[1].conferenceData).toBeDefined();
+  });
+
+  it("sala: só o formato real do Google passa", () => {
+    expect(salaMeetReal("https://meet.google.com/abc-defg-hij")).toBeTruthy();
+    for (const falso of ["https://meet.google.com/vexo-gddiretori", "https://meet.google.com/a05-3081-6cz", "", null]) expect(salaMeetReal(falso)).toBeNull();
+    expect(avisosDaReuniao({ meetUrl: "https://meet.google.com/a05-3081-6cz" }).cliente).not.toContain("http");
+    expect(avisosDaReuniao({ meetUrl: null }).equipe).toContain("FALTA A SALA");
   });
 
   it("quando a sincronização real com o Google Calendar falha, não mascara o erro e retorna calendarError", async () => {
@@ -111,7 +99,8 @@ describe("Google Calendar & Participantes Extras da Heloísa", () => {
       accessToken: "mock-google-token",
     });
 
-    expect(event.isMock).toBe(true);
+    expect(event.success).toBe(false);
+    expect(event.meetUrl).toBeNull();
     expect(event.calendarError).toBeDefined();
     expect(event.calendarError).toContain("Google Calendar não sincronizado");
   });

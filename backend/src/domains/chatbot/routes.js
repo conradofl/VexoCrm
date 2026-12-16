@@ -3658,7 +3658,7 @@ export function registerChatbotRoutes(app, deps) {
 
         // Telefone digitado e áudio explicando, mandados em sequência, são um pedido só (domains/goclaw/wandinhaConversa.js).
         agruparPedido({
-          chave: String(phone),
+          chave: String(phone).slice(-8), // o mesmo contato pode chegar com e sem o 9 (mapa de LID)
           id: msgKeyDaEntrada,
           item: {
             tipo: messageData.type,

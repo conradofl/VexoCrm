@@ -12,6 +12,7 @@
  */
 
 import {
+  avisosDaReuniao,
   formatarDataHoraAmigavel,
   calculateReminderTimes,
   createBriefingCalendarEvent,
@@ -91,7 +92,7 @@ export async function processarLembretesBriefing({
     const horaFormatada = dataFormatada.split(" às ")[1] || "";
     const nomeDestinatario = c.aprovador_nome || c.nome;
     const tagCliente = c.aprovador_telefone ? `@${c.aprovador_telefone}` : nomeDestinatario;
-    const meetUrl = c.briefing_meet_url || "Link disponível no convite da Google Agenda";
+    const avisos = avisosDaReuniao({ meetUrl: c.briefing_meet_url });
 
     // ── 1. Lembrete da Véspera (19h00) ───────────────────────────────────────
     if (
@@ -105,7 +106,7 @@ export async function processarLembretesBriefing({
           `🔔 *Lembrete de Briefing (Amanhã)*\n\n` +
           `Olá, ${tagCliente} (${nomeDestinatario})!\n\n` +
           `Lembramos que a nossa *Reunião de Briefing e Alinhamento Estratégico* acontece amanhã, *${dataFormatada}*.\n\n` +
-          `🔗 *Link do Google Meet:* ${meetUrl}\n\n` +
+          `${avisos.cliente}\n\n` +
           `Contamos com a sua presença para alinharmos toda a estratégia! Até breve! 🚀`;
 
         try {
@@ -126,7 +127,7 @@ export async function processarLembretesBriefing({
         `🔔 *Lembrete de Briefing GD (Amanhã)*\n\n` +
         `• *Cliente:* ${c.nome}\n` +
         `• *Data/Hora:* Amanhã, ${dataFormatada}\n` +
-        `• *Meet:* ${meetUrl}\n` +
+        `${avisos.equipe}\n` +
         `• *E-mail Cliente:* ${c.google_calendar_email || "N/A"}\n` +
         `• *Contato:* ${nomeDestinatario} (${c.aprovador_telefone || "N/A"})`;
 
@@ -164,7 +165,7 @@ export async function processarLembretesBriefing({
           `⏰ *Lembrete: Briefing em 1 hora!*\n\n` +
           `Olá, ${tagCliente} (${nomeDestinatario})!\n\n` +
           `A nossa *Reunião de Briefing e Alinhamento Estratégico* começa daqui a 1 hora, às *${horaFormatada}*.\n\n` +
-          `🔗 *Link do Google Meet:* ${meetUrl}\n\n` +
+          `${avisos.cliente}\n\n` +
           `Nos vemos em instantes! 🚀`;
 
         try {
@@ -185,7 +186,7 @@ export async function processarLembretesBriefing({
         `⏰ *Briefing em 1 hora!*\n\n` +
         `• *Cliente:* ${c.nome}\n` +
         `• *Início:* às ${horaFormatada}\n` +
-        `• *Meet:* ${meetUrl}\n` +
+        `${avisos.equipe}\n` +
         `• *Contato:* ${nomeDestinatario} (${c.aprovador_telefone || "N/A"})`;
 
       try {
@@ -343,6 +344,7 @@ export async function processarRespostaBriefingNoWhatsApp({
     description: `Reunião de Briefing e Alinhamento Estratégico com a equipe da Geração Digital.\n\nCliente: ${cliente.nome}\nResponsável: ${cliente.aprovador_nome || cliente.nome}`,
   });
 
+  const avisos = avisosDaReuniao(eventResult);
   const reminderTimes = calculateReminderTimes({ slotStart });
 
   await pool.query(
@@ -359,7 +361,7 @@ export async function processarRespostaBriefingNoWhatsApp({
     [
       slotStart,
       slotEnd,
-      eventResult.meetUrl,
+      avisos.sala,
       eventResult.eventId,
       reminderTimes.vesperaReminderAt,
       reminderTimes.umaHoraReminderAt,
@@ -378,7 +380,7 @@ export async function processarRespostaBriefingNoWhatsApp({
           briefing: {
             inicio: slotStart,
             fim: slotEnd,
-            meet_url: eventResult.meetUrl,
+            meet_url: avisos.sala,
             calendar_event_id: eventResult.eventId,
             attendees: eventResult.attendees,
             lembrete_vespera_agendado_para: reminderTimes.vesperaReminderAt,
@@ -399,9 +401,9 @@ export async function processarRespostaBriefingNoWhatsApp({
     `🎉 *Reunião de Briefing Confirmada!*\n\n` +
     `Olá, ${tagCliente} (${cliente.aprovador_nome || cliente.nome})! A nossa Reunião de Briefing e Alinhamento Estratégico foi agendada com sucesso.\n\n` +
     `📅 *Data/Horário:* ${dataFormatada}\n` +
-    `🔗 *Link da Sala (Google Meet):* ${eventResult.meetUrl}\n\n` +
-    (clientCalendarEmail
-      ? `✉️ O convite com link do Google Meet foi enviado para *${clientCalendarEmail}*.\n\n`
+    `${avisos.cliente}\n\n` +
+    (clientCalendarEmail && avisos.conviteSaiu
+      ? `✉️ O convite foi enviado para *${clientCalendarEmail}*.\n\n`
       : "") +
     `Nos vemos em breve! Qualquer dúvida estamos por aqui. 🚀`;
 
@@ -419,7 +421,7 @@ export async function processarRespostaBriefingNoWhatsApp({
     `📅 *Briefing Agendado via WhatsApp!*\n\n` +
     `• *Cliente:* ${cliente.nome}\n` +
     `• *Data/Hora:* ${dataFormatada}\n` +
-    `• *Google Meet:* ${eventResult.meetUrl}\n` +
+    `${avisos.equipe}\n` +
     `• *Convidados:* mrkgeracaodigital@gmail.com, caioalmeidamrk@gmail.com, ${clientCalendarEmail || "cliente"}\n` +
     `• *Responsável:* ${cliente.aprovador_nome || cliente.nome} (${cliente.aprovador_telefone || "N/A"})`;
 

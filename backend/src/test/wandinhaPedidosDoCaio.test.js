@@ -66,6 +66,8 @@ beforeAll(async () => {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(), client_id TEXT, name TEXT, date TIMESTAMPTZ, location TEXT,
       description TEXT, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
     );
+    CREATE TABLE public.heloisa_usuarios_autorizados (id UUID DEFAULT gen_random_uuid(), client_id TEXT, nome TEXT, telefone TEXT, papel TEXT, ativo BOOLEAN DEFAULT true);
+    CREATE TABLE public.heloisa_agendas (id UUID DEFAULT gen_random_uuid(), nome TEXT, email TEXT, telefone TEXT, papel TEXT, ativo BOOLEAN DEFAULT true, notificar_whatsapp BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE public.gd_colaboradores (id UUID DEFAULT gen_random_uuid(), nome TEXT, funcao TEXT, telefone TEXT, email TEXT,
       trello_username TEXT, recebe_cobranca_whatsapp BOOLEAN DEFAULT true, ativo BOOLEAN DEFAULT true);
     INSERT INTO public.gd_colaboradores (nome, funcao, telefone) VALUES ('Fulano Arte', 'Arte', '5534900002222');
@@ -305,6 +307,72 @@ describe("Agenda: só diz que marcou depois de conferir", () => {
   it("lembrete 'amanhã às 15h' não vira 'daqui a 15 horas'", async () => {
     const r = await executarCriarFollowup({ titulo: "Ligar", data_lembrete: "amanhã às 15h" }, pool);
     expect(r.sucesso).toBe(false);
+  });
+});
+
+// 16/12/2026: "só funciona no número do Conrado". O cadastro e o caminho são os mesmos; mudava a sorte de cada pedido (cota
+// de áudio do dia, agenda que só deixa ler). Aqui os dois fazem os mesmos pedidos e têm de receber o mesmo tratamento.
+// Os números vêm do cadastro no banco, como em produção.
+describe("Os dois diretores têm o mesmo comportamento", () => {
+  const CADASTRO = [
+    { nome: "Conrado Teste", telefone: "5534911110001", email: "conrado@teste.com" },
+    { nome: "Caio Teste", telefone: "5534911110002", email: "caio@teste.com" },
+  ];
+  beforeEach(async () => {
+    for (const d of CADASTRO) {
+      await db.query("INSERT INTO public.heloisa_usuarios_autorizados (client_id, nome, telefone, papel) VALUES ('geracao-digital', $1, $2, 'Diretor')", [d.nome, d.telefone]);
+      await db.query("INSERT INTO public.heloisa_agendas (nome, email, telefone) VALUES ($1, $2, $3)", [d.nome, d.email, d.telefone]);
+    }
+  });
+  afterEach(() => db.exec("DELETE FROM public.heloisa_usuarios_autorizados; DELETE FROM public.heloisa_agendas;"));
+
+  describe.each(CADASTRO)("$nome", ({ telefone, email }) => {
+    // Com e sem o 55, e sem o 9: o WhatsApp entrega dos três jeitos.
+    const formas = [telefone, telefone.slice(2), telefone.slice(0, 4) + telefone.slice(5)];
+    const de = (phone, texto, extra = {}) => processarMensagemHeloisa({ phone, texto, instanceName: "vexo-adm-wandinha-gd", pool, ...extra });
+
+    it.each(formas)("texto vindo de %s é atendido", async (phone) => {
+      ia = [fala("Tudo certo por aqui.")];
+      expect(await de(phone, "tudo bem por aí?")).toMatchObject({ autorizado: true, resposta: "Tudo certo por aqui." });
+      expect(enviadasPara(telefone)).toHaveLength(1);
+    });
+
+    it("áudio que a Groq recusou é transcrito pela segunda via", async () => {
+      transcribeAudio.mockImplementation(async (_b, _m, o) => (o?.reserva ? "que horas são?" : null));
+      ia = [fala("São 17h.")];
+      expect((await de(telefone, "[áudio]", { audioBase64: "AAAA", audioFalhou: true })).resposta).toBe("São 17h.");
+    });
+
+    it("agenda: grava na agenda de quem pediu", async () => {
+      ia = [chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-17 10:00" }]), fala("Marquei.")];
+      expect((await de(telefone, "marca dentista na minha agenda amanhã 10h")).resposta).toBe("Marquei.");
+      expect([...google.eventos.values()].map((e) => e.agenda)).toEqual([email]);
+    });
+
+    it("nome com telefone vira pergunta", async () => {
+      expect((await de(telefone, "Estética Exemplo 34900001111")).resposta).toContain("O que você quer que eu faça");
+      expect(enviadasPara(TERCEIRO)).toHaveLength(0);
+    });
+  });
+});
+
+describe("Link do Meet nunca é inventado", () => {
+  const reuniao = ["agendar_compromisso", { titulo: "Reunião com Conrado", data_hora: "2026-12-17 19:00", participantes_extras: "com o Conrado" }];
+
+  it("[CASO REAL 16/12 17:21] Google grava sem criar sala: marca sem link e avisa que falta a sala", async () => {
+    ia = [chama(reuniao), fala("Reunião marcada para amanhã às 19h.")];
+    const r = await pedir("marca reunião com o Conrado amanhã às 19h");
+    expect(google.eventos.size).toBe(1);
+    expect(r.resposta).toContain("Reunião marcada");
+    expect(r.resposta).toContain("Falta a sala");
+    expect(JSON.stringify([...google.eventos.values()]) + r.resposta + JSON.stringify((await registros()).at(-1).resultado)).not.toContain("meet.google.com");
+  });
+
+  it("link falso devolvido pela IA também não passa; tarefa simples não cobra sala", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Ligar para cliente", data_hora: "2026-12-17 10:00", local_ou_link: "https://meet.google.com/vexo-gddiretori" }]), fala("Marquei.")];
+    const r = await pedir("marca na agenda ligar para cliente amanhã 10h");
+    expect(r.resposta).toBe("Marquei.");
+    expect((await db.query("SELECT location FROM public.events")).rows[0].location).toBeNull();
   });
 });
 

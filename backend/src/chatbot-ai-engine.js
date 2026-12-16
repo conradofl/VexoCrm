@@ -439,7 +439,49 @@ export function extractMediaMimetype(evolutionBody) {
 
 export const AUDIO_TRANSCRIPTION_TIMEOUT_MS = Number(process.env.AUDIO_TRANSCRIPTION_TIMEOUT_MS || 8000);
 
-export async function transcribeAudio(base64Data, mimetype = "audio/ogg") {
+/**
+ * Segunda via da transcrição. A Groq passou a aceitar só 100 áudios por dia na conta, somando todas as empresas
+ * (16/12/2026: 71 de 139 áudios recusados, entre eles o do Caio para a Wandinha).
+ */
+async function transcreverPeloGemini(base64Data, mimetype) {
+  const chave = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  if (!chave) return null;
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
+      body: JSON.stringify({
+        contents: [{
+          role: "user",
+          parts: [
+            { text: "Transcreva este áudio em português, palavra por palavra. Responda só com a transcrição. Se não houver fala compreensível, responda exatamente: [inaudível]" },
+            { inline_data: { mime_type: String(mimetype).split(";")[0].trim() || "audio/ogg", data: base64Data } },
+          ],
+        }],
+        generationConfig: { temperature: 0 },
+      }),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      console.error("[chatbot-ai] Transcrição pela segunda via recusada:", { status: res.status });
+      return null;
+    }
+    const data = await res.json();
+    const texto = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
+    return !texto || /^\[?inaud[ií]vel\]?\.?$/i.test(texto) ? null : texto;
+  } catch (err) {
+    console.error("[chatbot-ai] Transcrição pela segunda via falhou:", err.message);
+    return null;
+  }
+}
+
+/** Com `reserva: true`, tenta o Gemini quando a Groq não transcreve. Hoje só a Wandinha usa. */
+export async function transcribeAudio(base64Data, mimetype = "audio/ogg", { reserva = false } = {}) {
+  const texto = await transcreverPelaGroq(base64Data, mimetype);
+  return texto || (reserva ? transcreverPeloGemini(base64Data, mimetype) : null);
+}
+
+async function transcreverPelaGroq(base64Data, mimetype) {
   if (!groqKey()) {
     console.warn("[chatbot-ai] GROQ_API_KEY not set, cannot transcribe audio");
     return null;
