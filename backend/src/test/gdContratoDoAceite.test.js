@@ -4,14 +4,14 @@ import http from "http";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { createPgliteDb } from "./helpers/pgliteDb.js";
+import zlib from "zlib";
+import { renderContractPdf } from "../domains/geracaoDigitalContracts/contractVisualRenderer.js";
 import { registerGeracaoDigitalRoutes, _setEvolutionSenderForTesting } from "../domains/geracaoDigitalRoutes.js";
 import { registerContractRoutes } from "../domains/geracaoDigitalContracts/contractRoutes.js";
 import { _setPgDatabasePoolForTesting } from "../services/database.js";
 import {
   ehPropostaDeTeste,
   textoPrazo,
-  montarCondicaoPermuta,
-  montarPagamentoEmReais,
   escopoDaProposta,
   dadosDoContratoDaProposta,
   prepararTextoDoContrato,
@@ -19,16 +19,32 @@ import {
 } from "../domains/geracaoDigitalContracts/contratoDoAceite.js";
 import { executarEnviarLinkProposta, executarAjustarContrato } from "../domains/goclaw/heloisaEngine.js";
 
+/** Texto do PDF sem espaços (o PDFKit quebra as palavras em pedaços). */
+function textoDoPdf(pdf) {
+  let saida = "";
+  for (let i = 0; ; ) {
+    const a = pdf.indexOf("stream\n", i);
+    if (a < 0) break;
+    const b = pdf.indexOf("endstream", a);
+    try { saida += zlib.inflateSync(pdf.subarray(a + 7, b)).toString("latin1"); } catch { /* imagem */ }
+    i = b + 9;
+  }
+  return [...saida.matchAll(/\[([^\]]*)\]\s*TJ/g)]
+    .map((m) => [...m[1].matchAll(/<([0-9a-f]+)>/gi)].map((h) => Buffer.from(h[1], "hex").toString("latin1")).join(""))
+    .join("").replace(/\s/g, "");
+}
+
 // Proposta no formato da Mestre dos Jogos (14/12): R$ 3.000/mês, metade em VP$, Pix, 1º pagamento 15/01.
 const PROPOSTA_MDJ = {
   prospect_name: "[TESTE] Mestre dos Jogos",
   valor_total: 3000,
   valor_vp: 1500,
   periodo_plano: "mensal",
+  vp_percent: 50,
   carencia_dias: 30,
   condicoes: "",
   itens: [
-    { descricao: "Pacote: Mestre dos Jogos · Mensal (Recorrência)", valor: 3000, valor_vp: 1500 },
+    { descricao: "Pacote: Mestre dos Jogos · Mensal (Recorrência)", categoria: "gd", recorrencia: "mensal", meses: 1, valor: 3000, valor_vp: 1500 },
     { descricao: "Gestão de redes sociais - Facebook", valor: 0 },
     { descricao: "Gestão de redes sociais - Instagram", valor: 0 },
   ],
@@ -39,6 +55,33 @@ const PROPOSTA_MDJ = {
       { id: "cartao10", nome: "Entrada em 10x no cartão", aplica_a: "setup" },
     ],
     primeiro_vencimento: "2027-01-15",
+  },
+};
+
+// Proposta no formato da Dalu (09/12): plano anual com 30% de desconto, entrada de R$ 3.000 com 50% e metade em VP$.
+// A página mostra R$ 3.500/mês (R$ 1.750 em reais + VP$ 1.750) e entrada de R$ 1.500. `valor_total` é 8.000.
+const PROPOSTA_DALU = {
+  prospect_name: "[TESTE] Perfumaria",
+  valor_total: 8000,
+  valor_vp: 2500,
+  vp_percent: 50,
+  periodo_plano: "anual",
+  cobrar_setup: true,
+  valor_setup_vexo: 3000,
+  desconto_setup_pct: 50,
+  desconto_mensal_pct: 30,
+  descontos_por_periodo: { anual: 30, mensal: 0, semestral: 15, trimestral: 10 },
+  condicoes: "Contrato de 6 meses. Faturamento recorrente mensal.",
+  itens: [
+    { descricao: "Pacote: Perfumaria · Anual (Recorrência)", categoria: "gd", recorrencia: "mensal", meses: 12, valor: 5000, valor_vp: 30000, product_id: null },
+    { descricao: "Cobertura de eventos", valor: 0, recorrencia: "mensal", product_id: "p1", categoria: "gd" },
+  ],
+  condicoes_pagamento: {
+    escolhida: null,
+    ofertadas: [
+      { id: "cartao_parcelado", nome: "Parcelado no Cartão em 3x", aplica_a: "setup" },
+      { id: "cartao_parcelado_periodo", nome: "Parcelado no Cartão em 12x", aplica_a: "mensalidade" },
+    ],
   },
 };
 
@@ -53,13 +96,92 @@ describe("contratoDoAceite: regras puras", () => {
     expect(textoPrazo(6)).toBe("6 (seis) meses");
   });
 
-  it("permuta mostra o VP$ e a parte em reais sai separada, com Pix e 1º pagamento", () => {
-    expect(montarCondicaoPermuta(PROPOSTA_MDJ)).toContain("VP$ 1.500,00 por mês (50% do valor)");
-    expect(montarCondicaoPermuta({ valor_total: 2000, valor_vp: 0 })).toBe("Não aplicável");
-    const reais = montarPagamentoEmReais(PROPOSTA_MDJ);
-    expect(reais).toContain("R$ 1.500,00 por mês, via Pix Recorrente.");
-    expect(reais).toContain("1º pagamento em 15/01/2027.");
-    expect(reais).not.toMatch(/cart[ãa]o/i);
+  it("Mestre dos Jogos continua igual ao contrato já conferido", () => {
+    const d = dadosDoContratoDaProposta(PROPOSTA_MDJ);
+    expect(d.problemas).toEqual([]);
+    expect(d.valor_total).toBe(3000);
+    expect(d.condicao_permuta).toBe("VP$ 1.500,00 por mês (50% do valor), pagos em permuta pela rede Via Permuta (VP$ 1 = R$ 1).");
+    expect(d.pagamento_em_reais).toBe("R$ 1.500,00 por mês, via Pix Recorrente.\n1º pagamento em 15/01/2027.");
+    expect(d.prazo_texto).toBe("1 (um) mês");
+  });
+
+  it("Dalu: plano anual com desconto, entrada separada e VP$ por mês (antes saía R$ 5.500,00 por ano)", () => {
+    const d = dadosDoContratoDaProposta(PROPOSTA_DALU);
+    expect(d.problemas).toEqual([]);
+    expect(d.valor_total).toBe(42000);
+    expect(d.prazo_texto).toBe("12 (doze) meses");
+    expect(d.condicao_permuta).toBe(
+      "VP$ 1.750,00 por mês (50% do valor), pagos em permuta pela rede Via Permuta (VP$ 1 = R$ 1).\nTotal em permuta no período: VP$ 21.000,00."
+    );
+    expect(d.pagamento_em_reais.split("\n")).toEqual([
+      "R$ 1.750,00 por mês, via Parcelado no Cartão em 12x.",
+      "1º pagamento na assinatura.",
+      "Total em reais no período: R$ 21.000,00 (12 mensalidades).",
+      "Entrada (implantação): R$ 1.500,00, cobrada uma única vez, via Parcelado no Cartão em 3x. Não está somada no compromisso do período.",
+    ]);
+    expect(JSON.stringify(d)).not.toMatch(/por ano|5\.500|6 meses/);
+  });
+
+  it.each([
+    ["trimestral", 3, 4500, 13500],
+    ["semestral", 6, 4250, 25500],
+    ["anual", 12, 3500, 42000],
+  ])("%s: desconto do prazo, total do período e reais + VP$ fecham", (periodo, meses, mensal, total) => {
+    const itens = [{ ...PROPOSTA_DALU.itens[0], meses }];
+    const d = dadosDoContratoDaProposta({ ...PROPOSTA_DALU, periodo_plano: periodo, itens });
+    expect(d.problemas).toEqual([]);
+    expect(d.valor_mensalidade).toBe(mensal);
+    expect(d.valor_total).toBe(total);
+    expect(d.valor_reais + d.valor_vp).toBe(mensal);
+    expect(d.valores.dinheiroPeriodo + d.valores.vpPeriodo).toBe(total);
+  });
+
+  it("condição sem aplica_a é da entrada; várias formas ficam a confirmar, nunca escolhidas pelo sistema", () => {
+    const d = dadosDoContratoDaProposta({
+      ...PROPOSTA_MDJ,
+      condicoes_pagamento: { ofertadas: [{ nome: "Cartão 10x" }, { nome: "Pix", aplica_a: "mensalidade" }, { nome: "Boleto", aplica_a: "mensalidade" }] },
+    });
+    expect(d.pagamento_em_reais).toContain("R$ 1.500,00 por mês (forma a confirmar entre: Pix; Boleto).");
+    expect(d.pagamento_em_reais).not.toContain("Cartão 10x");
+  });
+
+  it.each([
+    ["sem prazo", { periodo_plano: null }, /prazo do plano/],
+    ["prazo diferente do pacote", { periodo_plano: "semestral" }, /semestral, mas o pacote está com 12/],
+    ["sem mensalidade", { itens: [] }, /valor da mensalidade/],
+    ["entrada sem valor", { valor_setup_vexo: null }, /valor da entrada/],
+    ["tudo em VP$", { vp_percent: 100 }, /cobre a mensalidade inteira/],
+  ])("faltou dado (%s): não monta valores e diz o motivo", (_n, extra, motivo) => {
+    const d = dadosDoContratoDaProposta({ ...PROPOSTA_DALU, ...extra });
+    expect(d.problemas.join(" ")).toMatch(motivo);
+    expect(d.valor_total).toBeUndefined();
+    expect(d.pagamento_em_reais).toBeUndefined();
+  });
+
+  it("PDF mostra TODAS as linhas do pagamento (1º pagamento, total e entrada sumiam da tabela)", async () => {
+    const modelo =
+      "CONTRATO DE TESTE\n\nCláusula Quarta – Do Preço e Condições\nCompromisso do Período:\n{{valor_total}}\n\nCOMPOSIÇÃO DO PERÍODO\n\n" +
+      "Em reais (conforme condições de pagamento):\n{{cronograma_pagamento}}\n\nEm permuta:\n{{condicao_permuta}}\n\nTexto depois da tabela.\n\nCláusula Quinta – Do Prazo\nPrazo.";
+    const d = dadosDoContratoDaProposta(PROPOSTA_DALU);
+    const texto = textoDoPdf(await renderContractPdf(modelo, { ...d, cronograma_pagamento: d.pagamento_em_reais }));
+    for (const trecho of ["42.000,00", "1.750,00", "pagamento na assinatura", "Total em reais", "Entrada", "1.500,00", "Total em permuta", "depois da tabela"]) {
+      expect(texto).toContain(trecho.replace(/\s/g, ""));
+    }
+  });
+
+  it("emoji do nome do serviço não vira lixo no contrato", () => {
+    expect(escopoDaProposta({ itens: [{ descricao: "Módulo: 🟢 Plano Essencial" }] })).toEqual(["Módulo: Plano Essencial"]);
+  });
+
+  it("Caio muda o prazo: refaz os totais com a mesma mensalidade; texto que ele escreveu não é sobrescrito", () => {
+    const base = dadosDoContratoDaProposta(PROPOSTA_DALU);
+    const { dados, mudancas } = aplicarAjusteDoCaio(base, { prazo_meses: 6 });
+    expect(dados.valor_total).toBe(21000);
+    expect(dados.pagamento_em_reais).toContain("R$ 10.500,00 (6 mensalidades)");
+    expect(dados.condicao_permuta).toContain("VP$ 10.500,00");
+    expect(mudancas.join(" ")).toContain("confira se o desconto muda");
+    const manual = aplicarAjusteDoCaio(base, { pagamento_em_reais: "Pix todo dia 10" }).dados;
+    expect(aplicarAjusteDoCaio(manual, { prazo_meses: 6 }).dados.pagamento_em_reais).toBe("Pix todo dia 10");
   });
 
   it("serviços vêm dos itens sem a linha do pacote; prazo sai do período", () => {
@@ -243,10 +365,13 @@ describe("Aceite público: travas, modo teste e contrato da proposta", () => {
   async function inserirProposta(id, extra = {}) {
     const p = { ...PROPOSTA_MDJ, ...extra };
     await db.query(
-      `INSERT INTO public.gd_proposals (id, tenant_id, prospect_name, valor_total, valor_vp, periodo_plano, carencia_dias, condicoes, status, itens, condicoes_pagamento, validade_ate)
-       VALUES ($1, '00000000-0000-0000-0000-000000000000', $2, $3, $4, $5, $6, $7, 'enviada', $8, $9, $10)`,
+      `INSERT INTO public.gd_proposals (id, tenant_id, prospect_name, valor_total, valor_vp, periodo_plano, carencia_dias, condicoes, status, itens, condicoes_pagamento, validade_ate,
+         vp_percent, cobrar_setup, valor_setup_vexo, desconto_setup_pct, desconto_mensal_pct, descontos_por_periodo)
+       VALUES ($1, '00000000-0000-0000-0000-000000000000', $2, $3, $4, $5, $6, $7, 'enviada', $8, $9, $10, $11, COALESCE($12, false), $13, $14, $15, $16)`,
       [id, p.prospect_name, p.valor_total, p.valor_vp, p.periodo_plano, p.carencia_dias, p.condicoes,
-       JSON.stringify(p.itens), JSON.stringify(p.condicoes_pagamento), p.validade_ate || null]
+       JSON.stringify(p.itens), JSON.stringify(p.condicoes_pagamento), p.validade_ate || null,
+       p.vp_percent ?? null, p.cobrar_setup ?? null, p.valor_setup_vexo ?? null, p.desconto_setup_pct ?? null, p.desconto_mensal_pct ?? null,
+       p.descontos_por_periodo ? JSON.stringify(p.descontos_por_periodo) : null]
     );
   }
 
@@ -275,6 +400,35 @@ describe("Aceite público: travas, modo teste e contrato da proposta", () => {
     expect(r2.json.error).toBe("PROPOSTA_JA_ACEITA");
     const again = await db.query(`SELECT count(*)::int n FROM public.gd_contracts WHERE proposal_id = $1`, [id]);
     expect(again.rows[0].n).toBe(1);
+  });
+
+  it("Dalu pelo aceite real: contrato com mensalidade, entrada e total do período certos", async () => {
+    const id = "c1111111-0000-4000-8000-000000000005";
+    await inserirProposta(id, PROPOSTA_DALU);
+    const r = await chamar("POST", `/api/gd/public/proposals/${id}/assinar`, { ...payload, razao_social: "[TESTE] Perfumaria Ltda", cnpj: "11.444.777/0001-61", condicao_escolhida_id: "cartao_parcelado_periodo" });
+    expect(r.status).toBe(200);
+    const { rows } = await db.query(`SELECT dados FROM public.gd_contracts WHERE proposal_id = $1`, [id]);
+    expect(Number(rows[0].dados.valor_total)).toBe(42000);
+    expect(rows[0].dados.valor_setup).toBe(1500);
+    expect(rows[0].dados.cronograma_pagamento).toContain("R$ 1.750,00 por mês");
+  });
+
+  it("proposta real sem prazo: aceite vale, contrato não sai, a diretoria é avisada do motivo e o cliente não é", async () => {
+    const id = "c1111111-0000-4000-8000-000000000006";
+    await inserirProposta(id, { ...PROPOSTA_DALU, prospect_name: "Loja Sem Prazo", periodo_plano: null });
+    const avisos = [];
+    _setEvolutionSenderForTesting(async (p) => { avisos.push(p); return { success: true }; });
+    const r = await chamar("POST", `/api/gd/public/proposals/${id}/assinar`, { ...payload, razao_social: "Loja Sem Prazo Ltda", cnpj: "00.000.000/0001-91" });
+    expect(r.status).toBe(200);
+    expect(r.json.contract_id).toBeNull();
+    const { rows } = await db.query(
+      `SELECT p.status, (SELECT count(*)::int FROM public.gd_contracts c WHERE c.proposal_id = p.id) n, cl.estado_atual
+         FROM public.gd_proposals p JOIN public.gd_clientes cl ON cl.proposal_id = p.id WHERE p.id = $1`, [id]);
+    expect(rows[0]).toEqual({ status: "aceita", n: 0, estado_atual: "PROPOSTA_ACEITA" });
+    expect(avisos).toHaveLength(2);
+    expect(avisos[0].text).toContain("contrato NÃO foi gerado");
+    expect(avisos[0].text).toContain("prazo do plano");
+    expect(avisos.some((a) => String(a.number).includes("900000000"))).toBe(false);
   });
 
   it("proposta vencida não aceita", async () => {

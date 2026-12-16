@@ -455,7 +455,10 @@ export default function GeracaoDigitalPublicProposal() {
       if (data.success) {
         toast({
           title: "Aceite Registrado com Sucesso!",
-          description: "Obrigado! A proposta comercial foi aceita e o contrato foi gerado pelo Cartório GD."
+          // Sem contract_id: faltou dado na proposta e a equipe monta o contrato. Não prometer o que não saiu.
+          description: data.contract_id
+            ? "Obrigado! A proposta comercial foi aceita e o contrato foi gerado pelo Cartório GD."
+            : "Obrigado! A proposta comercial foi aceita. Nossa equipe vai preparar o seu contrato."
         });
         loadPublicProposal();
       }

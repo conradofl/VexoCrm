@@ -193,14 +193,16 @@ E, por estarem assim justas e contratadas, assinam.`;
     // 1. Cria proposta
     const propRes = await db.query(
       `INSERT INTO public.gd_proposals (
-         tenant_id, prospect_name, valor_total, condicoes_pagamento, status
+         tenant_id, prospect_name, valor_total, condicoes_pagamento, status, periodo_plano, itens
        )
        VALUES (
          '00000000-0000-0000-0000-000000000000',
          'Container Solution Ltda',
          16800.00,
          '{"ofertadas":[{"id":"cond-1","parcelas":[{"numero":1,"valor":3360,"tipo":"cartao"},{"numero":2,"valor":13440,"tipo":"permuta"}]}]}'::jsonb,
-         'enviada'
+         'enviada',
+         'anual',
+         '[{"descricao":"Pacote: Teste","categoria":"gd","recorrencia":"mensal","product_id":null,"meses":12,"valor":1400}]'::jsonb
        )
        RETURNING id`
     );
