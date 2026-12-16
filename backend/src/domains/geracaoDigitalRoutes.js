@@ -3342,53 +3342,38 @@ Condições: ${condicoes}`;
       escopo,
     } = req.body || {};
 
+    // Toda recusa fica no log com o motivo e o campo, sem dado do cliente: antes só o proxy sabia do erro.
+    const recusar = (status, error, message, campo = null) => {
+      console.warn(`[GeracaoDigital] aceite recusado: proposta ${id} · ${status} ${error}${campo ? ` · campo ${campo}` : ""}`);
+      return res.status(status).json({ error, message, ...(campo ? { campo } : {}) });
+    };
+
     // 1. Validação matemática obrigatória de CNPJ
     if (!cnpj || !validarCnpjMatematico(cnpj)) {
-      return res.status(422).json({
-        error: "CNPJ_INVALIDO",
-        message: "CNPJ inválido ou zerado.",
-      });
+      return recusar(422, "CNPJ_INVALIDO", "CNPJ inválido ou zerado.", "cnpj");
     }
 
     // 2. Validações de Razão Social e E-mail
     if (!razao_social || typeof razao_social !== "string" || !razao_social.trim()) {
-      return res.status(400).json({
-        error: "RAZAO_SOCIAL_OBRIGATORIA",
-        message: "Razão social é obrigatória.",
-      });
+      return recusar(400, "RAZAO_SOCIAL_OBRIGATORIA", "Razão social é obrigatória.", "razao_social");
     }
     if (razao_social.trim().length > 200) {
-      return res.status(400).json({
-        error: "RAZAO_SOCIAL_INVALIDA",
-        message: "Razão social não pode ultrapassar 200 caracteres.",
-      });
+      return recusar(400, "RAZAO_SOCIAL_INVALIDA", "Razão social não pode ultrapassar 200 caracteres.", "razao_social");
     }
 
     if (!email_contratante || typeof email_contratante !== "string" || !email_contratante.trim()) {
-      return res.status(400).json({
-        error: "EMAIL_CONTRATANTE_OBRIGATORIO",
-        message: "E-mail do contratante é obrigatório.",
-      });
+      return recusar(400, "EMAIL_CONTRATANTE_OBRIGATORIO", "E-mail do contratante é obrigatório.", "email_contratante");
     }
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(email_contratante.trim())) {
-      return res.status(400).json({
-        error: "EMAIL_CONTRATANTE_INVALIDO",
-        message: "E-mail do contratante inválido.",
-      });
+      return recusar(400, "EMAIL_CONTRATANTE_INVALIDO", "E-mail do contratante inválido.", "email_contratante");
     }
 
     if (!email_agenda_google || typeof email_agenda_google !== "string" || !email_agenda_google.trim()) {
-      return res.status(400).json({
-        error: "EMAIL_AGENDA_GOOGLE_OBRIGATORIO",
-        message: "E-mail da agenda Google é obrigatório.",
-      });
+      return recusar(400, "EMAIL_AGENDA_GOOGLE_OBRIGATORIO", "E-mail da agenda Google é obrigatório.", "email_agenda_google");
     }
     if (!emailRegex.test(email_agenda_google.trim())) {
-      return res.status(400).json({
-        error: "EMAIL_AGENDA_GOOGLE_INVALIDO",
-        message: "E-mail da agenda Google inválido.",
-      });
+      return recusar(400, "EMAIL_AGENDA_GOOGLE_INVALIDO", "E-mail da agenda Google inválido.", "email_agenda_google");
     }
 
     // Validação opcional de telefone brasileiro com DDI 55
@@ -3397,10 +3382,7 @@ Condições: ${condicoes}`;
       try {
         formattedTelefone = lerTelefone(telefone);
       } catch (telErr) {
-        return res.status(400).json({
-          error: telErr.code || "TELEFONE_INVALIDO",
-          message: telErr.message,
-        });
+        return recusar(400, telErr.code || "TELEFONE_INVALIDO", telErr.message, "telefone");
       }
     }
 
@@ -3410,10 +3392,7 @@ Condições: ${condicoes}`;
       try {
         sanitizedEscopo = lerEscopo(escopo);
       } catch (escErr) {
-        return res.status(400).json({
-          error: escErr.code || "ESCOPO_INVALIDO",
-          message: escErr.message,
-        });
+        return recusar(400, escErr.code || "ESCOPO_INVALIDO", escErr.message);
       }
     }
 
@@ -3443,19 +3422,13 @@ Condições: ${condicoes}`;
       if (["aceita", "fechada"].includes(String(currentProp.status || "").toLowerCase())) {
         await client.query("ROLLBACK");
         inTransaction = false;
-        return res.status(409).json({
-          error: "PROPOSTA_JA_ACEITA",
-          message: "Esta proposta já foi aceita. O contrato está com a nossa equipe.",
-        });
+        return recusar(409, "PROPOSTA_JA_ACEITA", "Esta proposta já foi aceita. O contrato está com a nossa equipe.");
       }
       // Trava: proposta vencida não aceita mais.
       if (currentProp.validade_ate && new Date(currentProp.validade_ate).getTime() < Date.now()) {
         await client.query("ROLLBACK");
         inTransaction = false;
-        return res.status(410).json({
-          error: "PROPOSTA_VENCIDA",
-          message: "Esta proposta venceu. Peça uma proposta atualizada à nossa equipe.",
-        });
+        return recusar(410, "PROPOSTA_VENCIDA", "Esta proposta venceu. Peça uma proposta atualizada à nossa equipe.");
       }
 
       // Se o cliente escolheu uma das condições ofertadas, registra a escolha

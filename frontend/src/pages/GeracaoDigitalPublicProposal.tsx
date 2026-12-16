@@ -26,6 +26,10 @@ import {
   Building2,
 } from "lucide-react";
 import { validarCnpjMatematico } from "@/lib/geracaoDigital/contractMerge";
+import {
+  apagarRascunho, CAMPOS_ACEITE, lerRascunho, salvarRascunho, validarAceite,
+  type CampoAceite, type ErrosAceite,
+} from "@/lib/geracaoDigital/aceiteProposta";
 import { Badge } from "@/components/ui/badge";
 import {
   type ProposalPaymentTerms,
@@ -117,6 +121,15 @@ import {
 } from "@/lib/geracaoDigital/publicPaymentView";
 export { resolveTermNomeExibicao };
 
+function ErroCampo({ campo, erros }: { campo: CampoAceite; erros: ErrosAceite }) {
+  if (!erros[campo]) return null;
+  return (
+    <p id={`aceite-${campo}-erro`} role="alert" className="text-[11px] font-semibold text-red-400 leading-snug [overflow-wrap:anywhere]">
+      {erros[campo]}
+    </p>
+  );
+}
+
 export default function GeracaoDigitalPublicProposal() {
   const { id } = useParams<{ id: string }>();
   // ?embed=1: a proposta está dentro do preview da tela interna. Esconde as
@@ -132,16 +145,19 @@ export default function GeracaoDigitalPublicProposal() {
   const [chosenTermId, setChosenTermId] = useState<string | null>(null);
 
   // Signature state
-  const [signerName, setSignerName] = useState<string>("");
+  // null = ainda não mexeu: acompanha o responsável legal. Mexeu, vale o que está escrito, inclusive vazio.
+  const [assinante, setAssinante] = useState<string | null>(null);
   const [signMethod, setSignMethod] = useState<'desenho' | 'digitado'>('desenho');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [desenhou, setDesenhou] = useState(false);
   const [isSubmittingSign, setIsSubmittingSign] = useState<boolean>(false);
 
   // Dados cadastrais da empresa para emissão do contrato
   const [razaoSocial, setRazaoSocial] = useState<string>("");
   const [cnpj, setCnpj] = useState<string>("");
   const [responsavelNome, setResponsavelNome] = useState<string>("");
+  const signerName = assinante ?? responsavelNome;
   const [responsavelCpf, setResponsavelCpf] = useState<string>("");
   const [telefone, setTelefone] = useState<string>("");
   const [emailContratante, setEmailContratante] = useState<string>("");
@@ -154,6 +170,28 @@ export default function GeracaoDigitalPublicProposal() {
   const [cidade, setCidade] = useState<string>("");
   const [uf, setUf] = useState<string>("");
 
+  // Erros do aceite: os daqui somem enquanto a pessoa corrige; os do servidor, na próxima tentativa.
+  const [tentouAceitar, setTentouAceitar] = useState(false);
+  const [errosServidor, setErrosServidor] = useState<ErrosAceite>({});
+  const [erroAceite, setErroAceite] = useState<string | null>(null);
+  const [recusadaPorValidade, setRecusadaPorValidade] = useState(false);
+  const dadosAceite = {
+    razao_social: razaoSocial,
+    cnpj,
+    telefone,
+    responsavel_nome: responsavelNome,
+    email_contratante: emailContratante,
+    email_agenda_google: emailAgendaGoogle,
+    signer_name: signerName,
+    assinatura_feita: signMethod === "digitado" || desenhou,
+  };
+  const errosAceite: ErrosAceite = tentouAceitar ? { ...errosServidor, ...validarAceite(dadosAceite) } : {};
+  const marcaErro = (campo: CampoAceite) => ({
+    id: `aceite-${campo}`,
+    "aria-invalid": Boolean(errosAceite[campo]),
+    "aria-describedby": errosAceite[campo] ? `aceite-${campo}-erro` : undefined,
+  });
+
   const { isAuthenticated, clientId, getIdToken } = useAuth();
   const [showShare, setShowShare] = useState<boolean>(false);
 
@@ -162,6 +200,57 @@ export default function GeracaoDigitalPublicProposal() {
       loadPublicProposal();
     }
   }, [id]);
+
+  // Salvamento automático do cadastro, só neste navegador (ver aceiteProposta.ts). Assinatura não entra.
+  const rascunhoLido = useRef(false);
+  const [salvoAqui, setSalvoAqui] = useState(false);
+  const [recuperado, setRecuperado] = useState(false);
+  const camposRascunho: Record<string, [string, (v: string) => void]> = {
+    razaoSocial: [razaoSocial, setRazaoSocial], cnpj: [cnpj, setCnpj], telefone: [telefone, setTelefone],
+    responsavelNome: [responsavelNome, setResponsavelNome], responsavelCpf: [responsavelCpf, setResponsavelCpf],
+    emailContratante: [emailContratante, setEmailContratante], emailAgendaGoogle: [emailAgendaGoogle, setEmailAgendaGoogle],
+    cep: [cep, setCep], logradouro: [logradouro, setLogradouro], numero: [numero, setNumero], complemento: [complemento, setComplemento],
+    bairro: [bairro, setBairro], cidade: [cidade, setCidade], uf: [uf, setUf],
+  };
+  const dadosRascunho = Object.fromEntries(Object.entries(camposRascunho).map(([k, [v]]) => [k, v]));
+  const retratoRascunho = JSON.stringify(dadosRascunho);
+
+  useEffect(() => {
+    if (!id || previa || embed || rascunhoLido.current) return;
+    const salvo = lerRascunho(id);
+    if (salvo) {
+      for (const [campo, [, definir]] of Object.entries(camposRascunho)) if (salvo[campo]) definir(salvo[campo]);
+      setRecuperado(true);
+    }
+    rascunhoLido.current = true;
+  }, [id]);
+
+  useEffect(() => {
+    if (!id || !rascunhoLido.current || !proposal) return;
+    if (proposal.status === "aceita") {
+      apagarRascunho(id);
+      setSalvoAqui(false);
+      return;
+    }
+    // Só a razão social que já vem da proposta não é digitação: não guarda nem mostra "salvo".
+    const digitou = Object.entries(dadosRascunho).some(([k, v]) => v.trim() && !(k === "razaoSocial" && v === proposal.prospect_name));
+    if (digitou) setSalvoAqui(salvarRascunho(id, dadosRascunho));
+    else {
+      apagarRascunho(id);
+      setSalvoAqui(false);
+    }
+  }, [id, proposal?.status, proposal?.prospect_name, retratoRascunho]);
+
+  const limparCadastro = () => {
+    if (!id || !window.confirm("Apagar os dados digitados neste aparelho?")) return;
+    for (const [, definir] of Object.values(camposRascunho)) definir("");
+    setRazaoSocial(proposal?.prospect_name || "");
+    setAssinante(null);
+    setTentouAceitar(false);
+    setErroAceite(null);
+    setRecuperado(false);
+    apagarRascunho(id);
+  };
 
   useEffect(() => {
     if (proposal?.prospect_name && !razaoSocial) {
@@ -296,8 +385,10 @@ export default function GeracaoDigitalPublicProposal() {
     ctx.lineCap = "round";
 
     const rect = canvas.getBoundingClientRect();
-    const x = ('touches' in e) ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y = ('touches' in e) ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
+    // O quadro é desenhado em 320x120 e esticado na tela: sem a escala, o traço sai longe do dedo.
+    const ponto = ('touches' in e) ? e.touches[0] : e;
+    const x = (ponto.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (ponto.clientY - rect.top) * (canvas.height / rect.height);
 
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -312,11 +403,14 @@ export default function GeracaoDigitalPublicProposal() {
     if (!ctx) return;
 
     const rect = canvas.getBoundingClientRect();
-    const x = ('touches' in e) ? e.touches[0].clientX - rect.left : e.clientX - rect.left;
-    const y = ('touches' in e) ? e.touches[0].clientY - rect.top : e.clientY - rect.top;
+    // O quadro é desenhado em 320x120 e esticado na tela: sem a escala, o traço sai longe do dedo.
+    const ponto = ('touches' in e) ? e.touches[0] : e;
+    const x = (ponto.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (ponto.clientY - rect.top) * (canvas.height / rect.height);
 
     ctx.lineTo(x, y);
     ctx.stroke();
+    if (!desenhou) setDesenhou(true);
   };
 
   const stopDrawing = () => {
@@ -329,6 +423,13 @@ export default function GeracaoDigitalPublicProposal() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setDesenhou(false);
+  };
+
+  const irParaCampo = (campo: CampoAceite) => {
+    const el = document.getElementById(`aceite-${campo}`);
+    el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    el?.focus({ preventScroll: true });
   };
 
   // Submit Signature/Aceite com dados cadastrais completos
@@ -339,71 +440,18 @@ export default function GeracaoDigitalPublicProposal() {
       return;
     }
 
-    const nomeAssinante = (signerName.trim() || responsavelNome.trim());
-    if (!nomeAssinante) {
-      toast({
-        title: "Nome Obrigatório",
-        description: "Por favor, insira o nome completo do responsável legal para assinar.",
-        variant: "destructive"
-      });
+    setTentouAceitar(true);
+    setErrosServidor({});
+    setErroAceite(null);
+    const faltas = validarAceite(dadosAceite);
+    const primeiro = CAMPOS_ACEITE.find((c) => faltas[c]);
+    if (primeiro) {
+      setErroAceite("Confira os campos marcados em vermelho. O que você digitou continua aqui.");
+      irParaCampo(primeiro);
       return;
     }
-
-    if (!razaoSocial.trim()) {
-      toast({
-        title: "Razão Social Obrigatória",
-        description: "Por favor, informe a razão social da empresa.",
-        variant: "destructive"
-      });
-      return;
-    }
-
+    const nomeAssinante = signerName.trim();
     const cleanCnpj = cnpj.replace(/\D/g, "");
-    if (!cleanCnpj || !validarCnpjMatematico(cleanCnpj)) {
-      toast({
-        title: "CNPJ Inválido",
-        description: "O CNPJ informado é inválido ou zerado. Por favor, confira os números.",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    if (!emailContratante.trim()) {
-      toast({
-        title: "E-mail Obrigatório",
-        description: "Por favor, informe o e-mail da empresa para envio do contrato.",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(emailContratante.trim())) {
-      toast({
-        title: "E-mail Inválido",
-        description: "Por favor, informe um endereço de e-mail corporativo válido.",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    if (!emailAgendaGoogle.trim()) {
-      toast({
-        title: "E-mail da Agenda Obrigatório",
-        description: "Por favor, informe o e-mail da Agenda Google para agendamento das reuniões de alinhamento.",
-        variant: "destructive"
-      });
-      return;
-    }
-
-    if (!emailRegex.test(emailAgendaGoogle.trim())) {
-      toast({
-        title: "E-mail da Agenda Inválido",
-        description: "O e-mail para a agenda Google informado não é válido.",
-        variant: "destructive"
-      });
-      return;
-    }
 
     let signatureValue = "";
     if (signMethod === 'desenho') {
@@ -433,7 +481,7 @@ export default function GeracaoDigitalPublicProposal() {
           cidade: cidade.trim(),
           uf: uf.trim().toUpperCase(),
         },
-        responsavel_nome: responsavelNome.trim() || nomeAssinante,
+        responsavel_nome: responsavelNome.trim(),
         responsavel_cpf: responsavelCpf.replace(/\D/g, "") || undefined,
         telefone: telefone.trim() || undefined,
         email_contratante: emailContratante.trim(),
@@ -448,11 +496,20 @@ export default function GeracaoDigitalPublicProposal() {
 
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.message || errJson.error || "Erro ao registrar a assinatura.");
+        const mensagem = errJson.message || "Não conseguimos registrar o aceite agora. Tente de novo em alguns minutos.";
+        if (res.status === 410) setRecusadaPorValidade(true);
+        if (res.status === 409) loadPublicProposal();
+        const campo = CAMPOS_ACEITE.find((c) => c === errJson.campo);
+        if (campo) {
+          setErrosServidor({ [campo]: mensagem });
+          irParaCampo(campo);
+        }
+        throw new Error(mensagem);
       }
 
       const data = await res.json();
       if (data.success) {
+        apagarRascunho(id);
         toast({
           title: "Aceite Registrado com Sucesso!",
           // Sem contract_id: faltou dado na proposta e a equipe monta o contrato. Não prometer o que não saiu.
@@ -464,11 +521,12 @@ export default function GeracaoDigitalPublicProposal() {
       }
     } catch (err: any) {
       console.error(err);
-      toast({
-        title: "Erro ao Assinar",
-        description: err.message || "Não foi possível registrar seu aceite comercial no sistema.",
-        variant: "destructive"
-      });
+      // Falha de rede chega como TypeError em inglês: traduz.
+      setErroAceite(
+        err instanceof TypeError
+          ? "Sem conexão com o sistema. Confira a internet e tente de novo. O que você digitou continua aqui."
+          : `${err.message} O que você digitou continua aqui.`
+      );
     } finally {
       setIsSubmittingSign(false);
     }
@@ -510,7 +568,7 @@ export default function GeracaoDigitalPublicProposal() {
     : [];
   const chosenTerm = proposal.condicoes_pagamento?.escolhida || null;
   const validadeDate = proposal.validade_ate ? new Date(proposal.validade_ate) : null;
-  const validadeExpirada = validadeDate ? validadeDate.getTime() < Date.now() : false;
+  const validadeExpirada = recusadaPorValidade || (validadeDate ? validadeDate.getTime() < Date.now() : false);
 
   // Passa os pacotes vivos (proposal.packages) para o cálculo refletir edições
   // feitas no pacote depois da criação da proposta. Sem isso, o cálculo caía no
@@ -1321,6 +1379,17 @@ export default function GeracaoDigitalPublicProposal() {
                   <div>IP registrado: {proposal.signer_ip || "Registrado"}</div>
                 </div>
               </div>
+            ) : validadeExpirada ? (
+              // Vencida: avisa ANTES do preenchimento. O servidor recusaria no fim (410 PROPOSTA_VENCIDA).
+              <div role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 p-4 space-y-2 text-left font-sans">
+                <p className="text-sm font-black text-red-300">
+                  {validadeDate ? `Esta proposta venceu em ${validadeDate.toLocaleDateString("pt-BR")}` : "Esta proposta venceu"}
+                </p>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  Por isso ela não pode ser aceita agora. Peça a renovação à nossa equipe: o link continua o mesmo.
+                  Depois de renovada, atualize esta página. O que você já tinha preenchido neste aparelho volta por 24 horas.
+                </p>
+              </div>
             ) : (
               <div className="space-y-4">
                 <div className="text-[10px] text-slate-700 dark:text-slate-300 leading-relaxed bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800 transition-colors duration-500">
@@ -1342,6 +1411,18 @@ export default function GeracaoDigitalPublicProposal() {
                     </div>
                   </div>
 
+                  {(salvoAqui || recuperado) && (
+                    <div className="flex items-start justify-between gap-2 text-[11px] font-sans">
+                      <span role="status" className="text-emerald-300 leading-snug">
+                        {salvoAqui ? "✓ Salvo neste aparelho" : ""}
+                        {recuperado && <span className="block text-slate-400">Recuperamos o que você já tinha digitado. Confira antes de aceitar.</span>}
+                      </span>
+                      <button type="button" onClick={limparCadastro} className="shrink-0 font-semibold text-pink-400 hover:text-pink-300 underline">
+                        Limpar dados
+                      </button>
+                    </div>
+                  )}
+
                   <div className="space-y-3 font-sans">
                     {/* Razão Social (Largura total) */}
                     <div className="space-y-1">
@@ -1349,11 +1430,13 @@ export default function GeracaoDigitalPublicProposal() {
                         Razão Social / Nome da Empresa <span className="text-red-400">*</span>
                       </Label>
                       <Input
+                        {...marcaErro("razao_social")}
                         value={razaoSocial}
                         onChange={(e) => setRazaoSocial(e.target.value)}
                         placeholder="Ex: Minha Empresa Ltda"
-                        className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                        className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.razao_social && "border-red-500 ring-1 ring-red-500")}
                       />
+                      <ErroCampo campo="razao_social" erros={errosAceite} />
                     </div>
 
                     {/* CNPJ + Telefone */}
@@ -1370,11 +1453,13 @@ export default function GeracaoDigitalPublicProposal() {
                           )}
                         </Label>
                         <Input
+                          {...marcaErro("cnpj")}
                           value={cnpj}
                           onChange={(e) => setCnpj(e.target.value)}
                           placeholder="00.000.000/0000-00"
-                          className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                          className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.cnpj && "border-red-500 ring-1 ring-red-500")}
                         />
+                        <ErroCampo campo="cnpj" erros={errosAceite} />
                       </div>
 
                       <div className="space-y-1">
@@ -1384,11 +1469,13 @@ export default function GeracaoDigitalPublicProposal() {
                           </span>
                         </Label>
                         <Input
+                          {...marcaErro("telefone")}
                           value={telefone}
                           onChange={(e) => setTelefone(e.target.value)}
                           placeholder="(34) 99999-9999"
-                          className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                          className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.telefone && "border-red-500 ring-1 ring-red-500")}
                         />
+                        <ErroCampo campo="telefone" erros={errosAceite} />
                       </div>
                     </div>
 
@@ -1398,14 +1485,13 @@ export default function GeracaoDigitalPublicProposal() {
                         Nome do Responsável Legal <span className="text-red-400">*</span>
                       </Label>
                       <Input
-                        value={responsavelNome || signerName}
-                        onChange={(e) => {
-                          setResponsavelNome(e.target.value);
-                          if (!signerName) setSignerName(e.target.value);
-                        }}
+                        {...marcaErro("responsavel_nome")}
+                        value={responsavelNome}
+                        onChange={(e) => setResponsavelNome(e.target.value)}
                         placeholder="Nome completo do representante"
-                        className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                        className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.responsavel_nome && "border-red-500 ring-1 ring-red-500")}
                       />
+                      <ErroCampo campo="responsavel_nome" erros={errosAceite} />
                     </div>
 
                     {/* CPF + E-mail Contrato */}
@@ -1431,12 +1517,14 @@ export default function GeracaoDigitalPublicProposal() {
                           </span>
                         </Label>
                         <Input
+                          {...marcaErro("email_contratante")}
                           type="email"
                           value={emailContratante}
                           onChange={(e) => setEmailContratante(e.target.value)}
                           placeholder="contato@suaempresa.com.br"
-                          className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                          className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.email_contratante && "border-red-500 ring-1 ring-red-500")}
                         />
+                        <ErroCampo campo="email_contratante" erros={errosAceite} />
                       </div>
                     </div>
 
@@ -1446,12 +1534,14 @@ export default function GeracaoDigitalPublicProposal() {
                         E-mail da Agenda Google <span className="text-red-400">*</span> <span className="text-slate-500 text-[10px]">(convites Google Meet / reuniões)</span>
                       </Label>
                       <Input
+                        {...marcaErro("email_agenda_google")}
                         type="email"
                         value={emailAgendaGoogle}
                         onChange={(e) => setEmailAgendaGoogle(e.target.value)}
                         placeholder="agenda@suaempresa.com.br"
-                        className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                        className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.email_agenda_google && "border-red-500 ring-1 ring-red-500")}
                       />
+                      <ErroCampo campo="email_agenda_google" erros={errosAceite} />
                     </div>
                   </div>
 
@@ -1533,11 +1623,13 @@ export default function GeracaoDigitalPublicProposal() {
                     Nome Completo do Assinante no Termo <span className="text-red-400">*</span>
                   </Label>
                   <Input
+                    {...marcaErro("signer_name")}
                     value={signerName}
-                    onChange={(e) => setSignerName(e.target.value)}
+                    onChange={(e) => setAssinante(e.target.value)}
                     placeholder="Nome do Responsável Legal"
-                    className="bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg"
+                    className={cn("bg-slate-950/80 border-slate-700/80 text-xs text-white placeholder:text-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 h-9 rounded-lg", errosAceite.signer_name && "border-red-500 ring-1 ring-red-500")}
                   />
+                  <ErroCampo campo="signer_name" erros={errosAceite} />
                 </div>
 
                 {/* Seleção do Método de Assinatura */}
@@ -1577,6 +1669,8 @@ export default function GeracaoDigitalPublicProposal() {
                     </div>
 
                     <canvas
+                      {...marcaErro("assinatura")}
+                      tabIndex={-1}
                       ref={canvasRef}
                       width={320}
                       height={120}
@@ -1590,6 +1684,7 @@ export default function GeracaoDigitalPublicProposal() {
                       style={{ touchAction: "none" }}
                       className="w-full bg-white border border-slate-300 dark:border-slate-700 rounded-xl cursor-crosshair h-[120px]"
                     />
+                    <ErroCampo campo="assinatura" erros={errosAceite} />
                   </div>
                 ) : (
                   <div className="space-y-2">
@@ -1603,6 +1698,12 @@ export default function GeracaoDigitalPublicProposal() {
                         <span className="text-[10px] text-slate-500 italic font-mono dark:text-slate-400">Digite seu nome completo acima para pré-visualizar...</span>
                       )}
                     </div>
+                  </div>
+                )}
+
+                {erroAceite && (
+                  <div role="alert" className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2.5 text-xs font-semibold text-red-300 leading-relaxed font-sans">
+                    {erroAceite}
                   </div>
                 )}
 
