@@ -1026,7 +1026,7 @@ export function registerGdClientesRoutes(app, {
               number: jidInterno,
               text: `📁 *PASTA OPERACIONAL GD: ${cliente.nome.toUpperCase()}*\n\n` +
                     `Grupo interno da equipe Geração Digital para alinhamento estratégico e operacional.\n\n` +
-                    `🔗 *Pasta no Google Drive:* ${driveUrlFinal || "Acessar via CRM"}\n` +
+                    `🔗 *Pasta no Google Drive:* ${driveUrlFinal || "⚠️ ainda não criada, falta criar à mão"}\n` +
                     `👤 *Aprovador:* ${cliente.aprovador_nome || "Não informado"} (${clienteTelefone || "Sem telefone"})`,
             });
           } catch (e) {
@@ -1257,6 +1257,7 @@ export function registerGdClientesRoutes(app, {
           },
           drive: {
             url: driveUrlFinal,
+            aviso: driveUrlFinal ? null : "A pasta do Drive não foi criada. Crie à mão e cadastre o link no cliente.",
             subfolders: driveSetupResult?.subfolders || null,
           },
           branding: brandingAvatarResult ? {

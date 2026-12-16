@@ -29,6 +29,10 @@ export const DRIVE_SUBFOLDERS = [
   { key: "relatorios", name: "04_Relatorios" },
 ];
 
+// Simulação só existe em teste. Em produção, falha do Drive é erro: até 16/12/2026 virava um link com cara de pasta que
+// não abria, e o pedido era dado como feito.
+const podeSimular = (permitido) => permitido && (process.env.NODE_ENV === "test" || Boolean(process.env.VITEST));
+
 let cachedAccessToken = null;
 let tokenExpiryTimestamp = 0;
 
@@ -241,7 +245,7 @@ export async function uploadFileToDrive({
   const token = accessToken || (await getGoogleDriveAccessToken());
 
   if (!token) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error("Nenhuma credencial do Google Drive configurada para upload.");
     }
     const hash = crypto.createHash("md5").update(fileName + Date.now()).digest("hex").slice(0, 16);
@@ -307,15 +311,8 @@ export async function uploadFileToDrive({
 
     if (isServiceAccountQuota) {
       console.warn("[google-drive] Falha de cota de Service Account no Google Drive:", data.error?.message);
-      const contentHash = crypto.createHash("sha256").update(buffer).digest("hex").slice(0, 24);
-      const safeFileId = `gd_safe_${contentHash}`;
-      return {
-        success: true,
-        fileId: safeFileId,
-        fileName,
-        fileLink: `https://drive.google.com/file/d/${safeFileId}/view`,
-        isMock: false,
-      };
+      // A conta de serviço não tem espaço no Drive (cota 0): só grava em Drive compartilhado ou com o login da agência.
+      throw new Error("O Drive recusou o arquivo: a conta do robô não tem espaço de armazenamento.");
     }
 
     throw new Error(data.error?.message || `Falha HTTP ${res.status} ao fazer upload do arquivo ${fileName}`);
@@ -369,7 +366,7 @@ export async function setupClientDriveFolders({
 
   // Se não temos credenciais disponíveis:
   if (!accessToken) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error(
         "Nenhuma credencial do Google Drive configurada (GOOGLE_DRIVE_ACCESS_TOKEN, GOOGLE_SERVICE_ACCOUNT_EMAIL ou GOOGLE_DRIVE_REFRESH_TOKEN)."
       );
@@ -467,7 +464,7 @@ export async function getOrCreateDriveFolder({
 
   const token = accessToken || (await getGoogleDriveAccessToken());
   if (!token) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error("Nenhuma credencial do Google Drive configurada para criar/buscar pasta.");
     }
     const hash = crypto.createHash("md5").update(cleanName + (parentFolderId || "")).digest("hex").slice(0, 16);
@@ -510,7 +507,7 @@ export async function listFilesInDriveFolder({
   if (!folderId) throw new Error("folderId é obrigatório.");
   const token = accessToken || (await getGoogleDriveAccessToken());
   if (!token) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error("Nenhuma credencial do Google Drive configurada para listar arquivos.");
     }
     return [];
@@ -540,7 +537,7 @@ export async function downloadFileFromDrive({
   if (!fileId) throw new Error("fileId é obrigatório.");
   const token = accessToken || (await getGoogleDriveAccessToken());
   if (!token) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error("Nenhuma credencial do Google Drive configurada para download.");
     }
     // 1x1 transparente PNG base64 fallback
@@ -570,7 +567,7 @@ export async function deleteFileFromDrive({
   if (!fileId) throw new Error("fileId é obrigatório para exclusão.");
   const token = accessToken || (await getGoogleDriveAccessToken());
   if (!token) {
-    if (!allowMockFallback) {
+    if (!podeSimular(allowMockFallback)) {
       throw new Error("Nenhuma credencial do Google Drive configurada para exclusão.");
     }
     return { success: true, fileId, isMock: true };

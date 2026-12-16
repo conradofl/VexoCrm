@@ -1780,13 +1780,9 @@ export async function arquivarDocumentosBriefingNoDrive({
         allowMockFallback,
       });
 
-      const fileId =
-        res?.fileId ||
-        `gd_safe_${crypto.createHash("sha256").update(item.buffer).digest("hex").slice(0, 24)}`;
+      const fileId = res?.fileId || null;
       const fileName = res?.fileName || item.nome;
-      const fileLink =
-        res?.fileLink ||
-        `https://drive.google.com/file/d/${fileId}/view`;
+      const fileLink = res?.fileLink || null;
 
       if (!uploadResults[item.tipo]) uploadResults[item.tipo] = {};
       uploadResults[item.tipo][item.formato] = {
@@ -1797,16 +1793,11 @@ export async function arquivarDocumentosBriefingNoDrive({
       };
     } catch (err) {
       console.warn(`[gdBriefingSynthesizer] Falha ao fazer upload de ${item.nome} no Google Drive:`, err.message);
-      const hash = crypto.createHash("sha256").update(item.buffer).digest("hex").slice(0, 24);
-      const fallbackFileId = `gd_contingencia_${hash}`;
-      const fallbackLink = `https://drive.google.com/file/d/${fallbackFileId}/view`;
-
       if (!uploadResults[item.tipo]) uploadResults[item.tipo] = {};
       uploadResults[item.tipo][item.formato] = {
-        fileId: fallbackFileId,
+        fileId: null,
         fileName: item.nome,
-        fileLink: fallbackLink,
-        isMock: true,
+        fileLink: null, // o download pelo Vexo continua funcionando
         contingencia: true,
         aviso: err.message,
       };
@@ -1910,13 +1901,10 @@ export async function executarSinteseEGeracaoBriefing({
     console.warn("[gdBriefingSynthesizer] Erro geral ao arquivar documentos no Google Drive:", driveErr.message);
     const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/T/, "_").slice(0, 15);
     const buildFallback = (tipo, formato, nome) => {
-      const hash = crypto.createHash("sha256").update(buffers?.[tipo]?.[formato] || tipo).digest("hex").slice(0, 24);
-      const fileId = `gd_contingencia_${hash}`;
       return {
-        fileId,
+        fileId: null,
         fileName: nome,
-        fileLink: `https://drive.google.com/file/d/${fileId}/view`,
-        isMock: true,
+        fileLink: null,
         contingencia: true,
       };
     };
@@ -2010,9 +1998,12 @@ export async function executarSinteseEGeracaoBriefing({
     [clienteId]
   );
 
+  const foraDoDrive = Object.values(driveResult.documentos || {}).flatMap((d) => Object.values(d || {})).filter((a) => a && !a.fileLink).length;
+
   return {
     success: true,
     clienteId,
+    aviso: foraDoDrive > 0 ? `${foraDoDrive} arquivo(s) não foram para o Google Drive. Baixe pelo Vexo e suba na pasta do cliente.` : null,
     versao: driveResult.versao,
     documentos: driveResult.documentos,
     sintese,
