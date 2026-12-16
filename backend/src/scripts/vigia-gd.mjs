@@ -132,7 +132,10 @@ export function classificarCliente(cliente, agora = new Date()) {
     ? Math.max(0, Math.floor((agoraMs - entrouEmMs) / (1000 * 60 * 60)))
     : 0;
 
-  const responsavel = cliente.acao_do_cliente ? "Cliente" : "Equipe GD";
+  // Briefing aprovado e produção ainda não liberada: quem está com a bola é o Caio (cobra até ele liberar).
+  const responsavel = cliente.aguardando_liberacao
+    ? "Caio (liberar a produção)"
+    : cliente.acao_do_cliente ? "Cliente" : "Equipe GD";
   const prazoHoras = cliente.prazo_horas != null ? Number(cliente.prazo_horas) : null;
   const prazoContagem = cliente.prazo_contagem || null;
 
@@ -418,7 +421,7 @@ export function gerarPromptGoClaw({ relatorio, periodo }) {
     "Seu papel é emitir um briefing executivo, ágil e conversado sobre o status da carteira de clientes GD para envio direto no Slack e WhatsApp da diretoria (Conrado e Caio).",
     "Diretrizes obrigatórias:",
     "1. Tom de voz direto, profissional, assertivo e sem floreios ou enrolações.",
-    "2. Se houver demandas ATRASADAS ou em ALERTA, aponte exatamente quem deve ser cobrado (Cliente vs Equipe GD), qual é a empresa e há quanto tempo está no estado.",
+    "2. Se houver demandas ATRASADAS ou em ALERTA, aponte exatamente quem deve ser cobrado (Cliente, Equipe GD ou Caio), qual é a empresa e há quanto tempo está no estado.",
     "3. Se TODOS os clientes estiverem em regime (ou sem pendências/atrasos), comemore a estabilidade operacional da carteira de maneira sóbria e executiva.",
     "4. Formate a mensagem de modo escaneável e agradável para leitura rápida no celular (títulos em negrito, bullets objetivos, emojis pontuais e bem posicionados).",
     `5. Contexto do envio: ${periodoTitulo}.`,

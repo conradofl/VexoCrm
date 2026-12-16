@@ -520,3 +520,30 @@ describe("GET /api/gd/public/portal/:token (Consulta pública)", () => {
     expect(resSlug.json.suporte.google_review_url).toBeDefined();
   });
 });
+
+describe("Briefing aprovado pelo cliente, produção ainda não liberada", () => {
+  it("portal para de pedir aprovação e a equipe vê que falta o Caio; a etapa do cliente não muda", async () => {
+    const r = await chamar("POST", "/api/gd/clientes", {
+      perfil: "equipeGd",
+      body: { nome: `Cliente Liberação ${Math.random().toString(36).slice(2, 8)}`, estado: "BRIEFING_APROVACAO_CLIENTE" },
+    });
+    expect(r.status).toBe(201);
+    const id = r.json.cliente.id;
+    const token = (await chamar("POST", `/api/gd/clientes/${id}/portal-token`, { perfil: "equipeGd" })).json.token;
+    const etapa = async () =>
+      (await chamar("GET", `/api/gd/public/portal/${token}`)).json.estados.find((e) => e.codigo === "BRIEFING_APROVACAO_CLIENTE");
+
+    const antes = await etapa();
+    expect(antes.acao_do_cliente).toBe(true);
+    expect(antes.rotulo_portal).toBe("Briefing para sua aprovação");
+
+    await db.query(`UPDATE public.gd_clientes SET briefing_aprovacao_cliente_status = 'APROVADO' WHERE id = $1`, [id]);
+
+    const depois = await etapa();
+    expect(depois.acao_do_cliente).toBe(false);
+    expect(depois.rotulo_portal).toBe("Briefing aprovado");
+    const interno = (await chamar("GET", `/api/gd/clientes/${id}`, { perfil: "equipeGd" })).json.cliente;
+    expect(interno.estado_atual).toBe("BRIEFING_APROVACAO_CLIENTE");
+    expect(interno.rotulo_interno).toBe("Briefing aprovado, aguardando liberação do Caio");
+  });
+});
