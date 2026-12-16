@@ -612,6 +612,9 @@ export async function createBriefingCalendarEvent({
   primaryCalendarId = GD_CALENDAR_AGENCIA,
   accessToken = null,
   strictAttendees = false,
+  // true: grava SÓ em primaryCalendarId. Sem isso, agenda sem permissão de escrita caía na 'primary' do próprio robô, que
+  // ninguém vê, e o pedido era dado como feito (20/11/2026, "Aula Vox" do Caio).
+  somenteAgendaAlvo = false,
 }) {
   const summary = title || `Briefing Inicial · ${clienteNome}`;
   const startIso = new Date(slotStart).toISOString();
@@ -655,8 +658,9 @@ export async function createBriefingCalendarEvent({
 
   const token = accessToken || (await getGoogleCalendarAccessToken());
   let lastCalendarError = null;
+  let lastHttpStatus = null;
 
-  const candidateCalendars = Array.from(
+  const candidateCalendars = somenteAgendaAlvo ? [primaryCalendarId] : Array.from(
     new Set(
       [
         primaryCalendarId,
@@ -706,11 +710,13 @@ export async function createBriefingCalendarEvent({
           const meetUrl =
             data.hangoutLink ||
             data.conferenceData?.entryPoints?.find((ep) => ep.entryPointType === "video")?.uri ||
-            `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
+            (somenteAgendaAlvo ? null : `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`);
 
           return {
             success: true,
             eventId: data.id,
+            calendarId: calId,
+            convitesEnviados: true,
             meetUrl,
             htmlLink: data.htmlLink,
             attendees: attendeesList.map((a) => a.email),
@@ -722,6 +728,7 @@ export async function createBriefingCalendarEvent({
         }
 
         const errText = await res.text();
+        lastHttpStatus = res.status;
         console.warn(`[gd-calendar] Falha na agenda '${calId}' (HTTP ${res.status}): ${errText}`);
         lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${res.status}: ${errText})`;
 
@@ -730,12 +737,13 @@ export async function createBriefingCalendarEvent({
         if (res.status === 400 || res.status === 403) {
           console.warn(`[gd-calendar] Tentativa inicial na agenda '${calId}' retornou HTTP ${res.status}: ${errText}. Realizando retry limpo sem attendees/conferência...`);
 
-          const mockMeetUrl = `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
+          // Conta de serviço não cria Meet nem convida: com somenteAgendaAlvo, nada de link inventado no evento.
+          const mockMeetUrl = somenteAgendaAlvo ? null : `https://meet.google.com/vexo-${(clienteId || "briefing").replace(/[^a-zA-Z0-9]/g, "").slice(0, 10)}`;
           const simpleEndpoint = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`;
           const simpleRequestBody = {
             summary,
-            description: `${description || summary}\n\nGoogle Meet: ${mockMeetUrl}\nParticipantes: ${attendeesList.map((a) => a.email).join(", ")}`,
-            location: mockMeetUrl,
+            description: `${description || summary}${mockMeetUrl ? `\n\nGoogle Meet: ${mockMeetUrl}` : ""}\nParticipantes: ${attendeesList.map((a) => a.email).join(", ")}`,
+            ...(mockMeetUrl ? { location: mockMeetUrl } : {}),
             start: { dateTime: startIso, timeZone: TIMEZONE_SAO_PAULO },
             end: { dateTime: endIso, timeZone: TIMEZONE_SAO_PAULO },
           };
@@ -754,6 +762,8 @@ export async function createBriefingCalendarEvent({
             return {
               success: true,
               eventId: dataRetry.id,
+              calendarId: calId,
+              convitesEnviados: false,
               meetUrl: dataRetry.hangoutLink || mockMeetUrl,
               htmlLink: dataRetry.htmlLink,
               attendees: attendeesList.map((a) => a.email),
@@ -765,12 +775,9 @@ export async function createBriefingCalendarEvent({
           }
 
           const retryErrText = await retryRes.text();
+          lastHttpStatus = retryRes.status;
           console.warn(`[gd-calendar] Retry limpo na agenda '${calId}' falhou (HTTP ${retryRes.status}): ${retryErrText}`);
           lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${retryRes.status}: ${retryErrText})`;
-        } else {
-          const errText = await res.text();
-          console.warn(`[gd-calendar] Falha na agenda '${calId}' (HTTP ${res.status}): ${errText}`);
-          lastCalendarError = `Google Calendar não sincronizado: permissão pendente na agenda '${calId}' (HTTP ${res.status}: ${errText})`;
         }
       } catch (err) {
         console.warn(`[gd-calendar] Erro ao chamar agenda '${calId}':`, err.message);
@@ -799,6 +806,7 @@ export async function createBriefingCalendarEvent({
     end: endIso,
     title: summary,
     isMock: true,
+    httpStatus: lastHttpStatus,
     calendarError: lastCalendarError || "Google Calendar não sincronizado: permissão pendente na agenda",
   };
 }
@@ -859,18 +867,42 @@ export function calculateReminderTimes({ slotStart, timeZone = TIMEZONE_SAO_PAUL
 }
 
 /**
+ * Lê o evento de volta na agenda. É a prova de que ele existe: só depois disso a Wandinha diz que marcou.
+ */
+export async function conferirEventoNoCalendar({ calendarId, eventId, accessToken = null } = {}) {
+  if (!accessToken && (process.env.NODE_ENV === "test" || process.env.VITEST || process.env.CI) && process.env.ALLOW_LIVE_GOOGLE_CALENDAR !== "true") {
+    return { existe: true, simulado: true };
+  }
+  if (!calendarId || !eventId) return { existe: false, erro: "agenda ou evento não informado" };
+  const token = accessToken || (await getGoogleCalendarAccessToken());
+  if (!token) return { existe: false, erro: "sem acesso ao Google Agenda" };
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000) }
+    );
+    if (!res.ok) return { existe: false, erro: `HTTP ${res.status}` };
+    const ev = await res.json();
+    return { existe: ev.status !== "cancelled", inicio: ev.start?.dateTime || null, fim: ev.end?.dateTime || null };
+  } catch (err) {
+    return { existe: false, erro: err.message };
+  }
+}
+
+/**
  * Exclui um compromisso/reunião do Google Calendar oficial.
  */
 export async function deleteBriefingCalendarEvent({
   eventId,
   calendarId = null,
   accessToken = null,
+  somenteAgendaAlvo = false,
 } = {}) {
   if (!eventId) return { success: false, error: "eventId é obrigatório" };
   const token = accessToken || (await getGoogleCalendarAccessToken());
   if (!token) return { success: true, mock: true, message: "Token indisponível, simulado" };
 
-  const candidateCalendars = Array.from(
+  const candidateCalendars = somenteAgendaAlvo && calendarId ? [calendarId] : Array.from(
     new Set(
       [
         calendarId,
@@ -891,11 +923,12 @@ export async function deleteBriefingCalendarEvent({
       if (res.ok || res.status === 204 || res.status === 404) {
         return { success: true, calendarId: calId, status: res.status };
       }
+      if (somenteAgendaAlvo) return { success: res.status === 410, calendarId: calId, status: res.status };
     } catch (err) {
       console.warn(`[gd-calendar] Erro ao deletar evento ${eventId} na agenda ${calId}:`, err.message);
     }
   }
-  return { success: true, fallback: true };
+  return { success: !somenteAgendaAlvo, fallback: true };
 }
 
 /**
@@ -909,6 +942,7 @@ export async function updateBriefingCalendarEvent({
   title = null,
   description = null,
   accessToken = null,
+  somenteAgendaAlvo = false,
 } = {}) {
   if (!eventId) return { success: false, error: "eventId é obrigatório" };
   const token =
@@ -918,7 +952,7 @@ export async function updateBriefingCalendarEvent({
       : await getGoogleCalendarAccessToken());
   if (!token) return { success: true, mock: true, message: "Token indisponível, simulado" };
 
-  const candidateCalendars = Array.from(
+  const candidateCalendars = somenteAgendaAlvo && calendarId ? [calendarId] : Array.from(
     new Set(
       [
         calendarId,
@@ -955,5 +989,5 @@ export async function updateBriefingCalendarEvent({
       console.warn(`[gd-calendar] Erro ao atualizar evento ${eventId} na agenda ${calId}:`, err.message);
     }
   }
-  return { success: true, fallback: true };
+  return { success: !somenteAgendaAlvo, fallback: true };
 }

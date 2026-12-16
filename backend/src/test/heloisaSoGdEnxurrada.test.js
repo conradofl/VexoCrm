@@ -17,6 +17,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { registerChatbotRoutes } from "../domains/chatbot/routes.js";
 import { countTenantMutedToday, recordAgentMute, resolveAgentPauseExpiryDays } from "../services/agentMuteGuard.js";
 import { _resetInboundGuard } from "../services/inboundGuard.js";
+import { definirEsperasWandinha } from "../domains/goclaw/wandinhaConversa.js";
 import {
   _resetSystemSentMessagesForTesting,
   _setDeviceReplyRecheckMsForTesting,
@@ -210,6 +211,36 @@ async function estado(clientId, phone) {
 
 beforeEach(() => {
   processarMensagemHeloisa.mockClear();
+  // Sem espera: aqui o que se testa é QUEM atende. O agrupamento tem teste próprio (e o caso de ponta a ponta abaixo).
+  definirEsperasWandinha({ curta: 0, longa: 0 });
+});
+afterEach(() => definirEsperasWandinha());
+
+describe("Mensagens em sequência no chip da Wandinha", () => {
+  const CAIO = "5534997719779";
+  const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  it("[CASO CAIO 15/12] contato digitado e, em seguida, a explicação: um pedido só, com as duas partes", async () => {
+    definirEsperasWandinha({ curta: 60, longa: 1500 });
+    const t = setup({ tenant: "vexo-adm" });
+    await t.webhook(mensagem({ clientId: "vexo-adm", phone: CAIO, text: "Empresa Exemplo\n34900001111", instance: "vexo-adm-wandinha-gd" }));
+    await espera(120);
+    expect(processarMensagemHeloisa).not.toHaveBeenCalled();
+    await t.webhook(mensagem({ clientId: "vexo-adm", phone: CAIO, text: "coloca na minha agenda para eu entrar em contato com esse cliente amanhã 10 horas", instance: "vexo-adm-wandinha-gd" }));
+    await espera(200);
+    expect(processarMensagemHeloisa).toHaveBeenCalledTimes(1);
+    expect(processarMensagemHeloisa.mock.calls[0][0].texto).toBe(
+      "Empresa Exemplo\n34900001111\ncoloca na minha agenda para eu entrar em contato com esse cliente amanhã 10 horas"
+    );
+  });
+
+  it("reação não é pedido: não aciona a Wandinha", async () => {
+    const t = setup({ tenant: "vexo-adm" });
+    const m = mensagem({ clientId: "vexo-adm", phone: CAIO, instance: "vexo-adm-wandinha-gd" });
+    m.data.message = { reactionMessage: { text: "👍", key: { id: "X" } } };
+    await t.webhook(m);
+    expect(processarMensagemHeloisa).not.toHaveBeenCalled();
+  });
 });
 
 describe("Heloísa só atende e responde pelos chips da Geração Digital", () => {

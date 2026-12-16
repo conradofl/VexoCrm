@@ -333,8 +333,14 @@ describe("chamarLlmHeloisa — degrau da Groq", () => {
     const resposta = await chamarLlmHeloisa({ systemPrompt: "s", messages: [] });
 
     expect(resposta.content).toBe("do goclaw");
-    expect(chamadas.map((c) => c.url.includes("api.groq.com"))).toEqual([true, false]);
-    expect(console.warn).toHaveBeenCalledWith("[Heloísa] Groq recusou a chamada, tentando GoClaw runtime:", { status: 404 });
+    // Todos os modelos da Groq na escada são tentados antes do GoClaw, e cada recusa deixa rastro com modelo e status.
+    const naGroq = chamadas.filter((c) => c.url.includes("api.groq.com"));
+    expect(naGroq.length).toBeGreaterThan(1);
+    expect(chamadas.at(-1).url).toContain("/v1/chat/completions");
+    expect(chamadas.at(-1).url).not.toContain("api.groq.com");
+    for (const c of naGroq) {
+      expect(console.warn).toHaveBeenCalledWith("[Heloísa] IA recusou a chamada, tentando o próximo modelo:", { model: c.body.model, status: 404 });
+    }
   });
 });
 

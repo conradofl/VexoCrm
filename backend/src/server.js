@@ -316,6 +316,7 @@ import { aguardarEnviosPararem, iniciarDesligamento } from "./services/shutdownS
 import { startChipDiarySampler } from "./services/chipDiary.js";
 import { startAgentRecoverySweeper, stopAgentRecoverySweeper } from "./services/agentInboundRecovery.js";
 import { drenarBuffersDoAgente } from "./chatbot-ai-engine.js";
+import { drenarPedidosWandinha } from "./domains/goclaw/wandinhaConversa.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: join(__dirname, "..", ".env") });
@@ -903,9 +904,10 @@ async function gracefulShutdown(signal) {
       // Antes o buffer (3 s) e a chamada da IA morriam com o processo (Container LED, 17/11/2026). O que não couber no
       // prazo a varredura de órfãs pega depois do boot.
       drenarAgente: async (prazoMs) => {
-        const drenagem = await drenarBuffersDoAgente({ timeoutMs: prazoMs });
+        const [drenagem, wandinha] = await Promise.all([drenarBuffersDoAgente({ timeoutMs: prazoMs }), drenarPedidosWandinha(prazoMs)]);
+        if (wandinha.emAndamento > 0) console.log(`[server] [etapa 3] Wandinha: ${wandinha.emAndamento} pedido(s) em andamento, terminou no prazo: ${wandinha.terminou}.`);
         console.log(`[server] [etapa 3] agente: ${drenagem.buffers} buffer(s) adiantado(s), ${drenagem.emAndamento} resposta(s) em andamento, terminou no prazo: ${drenagem.terminou}.`);
-        return drenagem.terminou;
+        return drenagem.terminou && wandinha.terminou;
       },
       // ── ETAPA 4: fechar o HTTP (o /health respondeu "desligando" até aqui)
       fecharHttp: async (prazoMs) => {

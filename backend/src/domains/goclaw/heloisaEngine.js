@@ -11,7 +11,7 @@
 
 import { pgDatabasePool } from "../../services/database.js";
 import { criarRascunhoVex } from "../../services/vexCampanha.js";
-import { phoneDigits } from "../../services/canonicalPhone.js";
+import { phoneDigits, toWhatsappNumberBr } from "../../services/canonicalPhone.js";
 import {
   sendTextMessageViaEvolution,
   createEvolutionGroup,
@@ -24,14 +24,16 @@ import {
   createBriefingCalendarEvent,
   deleteBriefingCalendarEvent,
   updateBriefingCalendarEvent,
+  conferirEventoNoCalendar,
 } from "../../services/gdCalendarService.js";
 import { obterTelefonesEquipeGd } from "../gdClientes/gdColaboradoresMemoria.js";
 import { extractMediaBase64, extractMediaMimetype, transcribeAudio } from "../../chatbot-ai-engine.js";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import { resolveGoclawDir } from "./routes.js";
-import { defaultGroqModel } from "../../services/llmModels.js";
+import { llmModelLadder, providerOfModelId } from "../../services/llmModels.js";
 import { generateSpeechAudio } from "../../services/voiceService.js";
 import { getFollowupQueue } from "../../followup/queue.js";
 import {
@@ -41,8 +43,24 @@ import {
   formatarPrazoAmigavel,
   registrarRespostaNoCardTrello,
 } from "../../services/trelloService.js";
+import { dormirInterrompivel } from "../../services/shutdownSignal.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 import { aplicarAjusteDoCaio } from "../geracaoDigitalContracts/contratoDoAceite.js";
+import {
+  REGRAS_DE_ACAO,
+  afirmaQueFez,
+  carregarHistorico,
+  contatoSolto,
+  encerrarConfirmacao,
+  falhasReais,
+  interpretarConfirmacao,
+  obterConfirmacaoPendente,
+  perguntaDoContato,
+  resumoDasFerramentas,
+  telefoneLegivel,
+  temOrdemDeEnvio,
+  textoDeConfirmacao,
+} from "./wandinhaConversa.js";
 
 export const DIRETORES_AUTORIZADOS = {
   conrado: {
@@ -69,7 +87,12 @@ export function normalizarTelefoneHeloisa(rawPhone) {
  * não sejam interpretados erroneamente como UTC puro.
  */
 export function parseDataHoraBrasilia(dataHoraStr) {
-  if (!dataHoraStr) return new Date().toISOString();
+  return interpretarDataHora(dataHoraStr) || new Date().toISOString();
+}
+
+/** Como parseDataHoraBrasilia, mas devolve null quando não entende (em vez de virar "agora"). */
+export function interpretarDataHora(dataHoraStr) {
+  if (!dataHoraStr) return null;
   let str = String(dataHoraStr).trim();
 
   // Suporta formato brasileiro DD/MM/YYYY HH:mm ou DD/MM/YYYY
@@ -93,7 +116,7 @@ export function parseDataHoraBrasilia(dataHoraStr) {
   }
 
   const parsed = new Date(str);
-  return !isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+  return !isNaN(parsed.getTime()) ? parsed.toISOString() : null;
 }
 
 let _cachedStatusAtivo = null;
@@ -129,15 +152,6 @@ export async function isHeloisaActive(pool = pgDatabasePool) {
 export function invalidateHeloisaActiveCache() {
   _cachedStatusAtivo = null;
   _cachedStatusExpires = 0;
-}
-
-export function gerarLinkGoogleMeet(titulo = "", dataIso = "") {
-  const seed = `${titulo}-${dataIso}-${Date.now()}-${Math.random()}`;
-  const hash = crypto.createHash("md5").update(seed).digest("hex").toLowerCase();
-  const p1 = (hash.slice(0, 3).replace(/[^a-z]/g, "a") + "abc").slice(0, 3);
-  const p2 = (hash.slice(3, 7).replace(/[^a-z]/g, "m") + "meet").slice(0, 4);
-  const p3 = (hash.slice(7, 10).replace(/[^a-z]/g, "z") + "xyz").slice(0, 3);
-  return `https://meet.google.com/${p1}-${p2}-${p3}`;
 }
 
 export function gerarLinkGoogleCalendarTemplate({
@@ -208,7 +222,8 @@ export async function registrarExecucaoHeloisa({
         clientId,
         textoEntrada,
         tipoEntrada,
-        ferramentaExecutada,
+        // A coluna tem 100 caracteres: cinco compromissos no mesmo pedido estouravam e o registro inteiro se perdia.
+        ferramentaExecutada ? [...new Set(String(ferramentaExecutada).split(", "))].join(", ").slice(0, 100) : null,
         JSON.stringify(parametros || {}),
         JSON.stringify(resultado || {}),
         respostaSaida,
@@ -578,6 +593,7 @@ export async function enviarMensagemWhatsAppComFallback({
   tenantId = "vexo-adm",
   pool = pgDatabasePool,
 }) {
+  if (!String(texto || "").trim()) throw new Error("Mensagem vazia: nada foi enviado.");
   const isEvolutionMocked = typeof sendTextMessageViaEvolution?.mock === "object";
   if ((process.env.NODE_ENV === "test" || process.env.VITEST || process.env.CI) && process.env.ALLOW_LIVE_WHATSAPP !== "true") {
     if (!isEvolutionMocked) {
@@ -726,84 +742,89 @@ export async function enviarMensagemWhatsAppComFallback({
   throw lastError || new Error("Nenhuma instância autorizada da Vexo disponível para envio.");
 }
 
+/** Quem vai receber: { numero, nome } ou { erro }. Usado para mostrar na confirmação e para enviar. */
+export async function resolverDestinatarioWhatsApp({ destinatario, telefone = null }, pool = pgDatabasePool) {
+  const dest = String(destinatario || "").trim();
+  let numeroNormalizado = null;
+  let nomeFinal = dest || "Destinatário";
+
+  // 1. Telefone explícito ou se destinatário já for número
+  const rawNumber = String(telefone || dest).replace(/\D/g, "");
+  if (rawNumber.length >= 10 && rawNumber.length <= 13) {
+    numeroNormalizado = rawNumber.startsWith("55") ? rawNumber : `55${rawNumber}`;
+  }
+
+  // 2. Busca por nome conhecido
+  if (!numeroNormalizado) {
+    const destLower = dest.toLowerCase();
+
+    if (destLower.includes("conrado")) {
+      numeroNormalizado = "5534997817660";
+      nomeFinal = "Conrado Finzi";
+    } else if (destLower.includes("caio")) {
+      numeroNormalizado = "5534997719779";
+      nomeFinal = "Caio Almeida";
+    }
+
+    // Busca em heloisa_usuarios_autorizados
+    if (!numeroNormalizado && pool && typeof pool.query === "function") {
+      const { rows: diretores } = await pool.query(
+        `SELECT nome, telefone FROM public.heloisa_usuarios_autorizados WHERE ativo = true AND LOWER(nome) LIKE $1 LIMIT 1`,
+        [`%${destLower}%`]
+      ).catch(() => ({ rows: [] }));
+      if (diretores.length > 0) {
+        numeroNormalizado = String(diretores[0].telefone).replace(/\D/g, "");
+        nomeFinal = diretores[0].nome;
+      }
+    }
+
+    // Busca em gd_colaboradores
+    if (!numeroNormalizado && pool && typeof pool.query === "function") {
+      const { rows: colabs } = await pool.query(
+        `SELECT nome, telefone FROM public.gd_colaboradores WHERE ativo = true AND (LOWER(nome) LIKE $1 OR LOWER(funcao) LIKE $1) LIMIT 1`,
+        [`%${destLower}%`]
+      ).catch(() => ({ rows: [] }));
+      if (colabs.length > 0) {
+        numeroNormalizado = String(colabs[0].telefone).replace(/\D/g, "");
+        nomeFinal = colabs[0].nome;
+      }
+    }
+
+    // Busca em gd_clientes ou leads
+    if (!numeroNormalizado && pool && typeof pool.query === "function") {
+      const { rows: clientes } = await pool.query(
+        `SELECT nome, telefone FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 LIMIT 1`,
+        [`%${destLower}%`]
+      ).catch(() => ({ rows: [] }));
+      if (clientes.length > 0 && clientes[0].telefone) {
+        numeroNormalizado = String(clientes[0].telefone).replace(/\D/g, "");
+        nomeFinal = clientes[0].nome;
+      }
+    }
+  }
+
+  if (!numeroNormalizado) {
+    return { erro: `Não encontrei o telefone de "${dest}". Por favor, especifique o número com DDD.` };
+  }
+
+  if (!numeroNormalizado.startsWith("55") && (numeroNormalizado.length === 10 || numeroNormalizado.length === 11)) {
+    numeroNormalizado = `55${numeroNormalizado}`;
+  }
+  return { numero: numeroNormalizado, nome: nomeFinal };
+}
+
 export async function executarEnviarMensagemWhatsApp(
   { destinatario, mensagem, telefone = null, tenant_id = null },
   pool = pgDatabasePool,
   instanceName = null
 ) {
   try {
-    const dest = String(destinatario || "").trim();
     const msg = String(mensagem || "").trim();
     if (!msg) return { sucesso: false, erro: "O texto da mensagem é obrigatório." };
 
-    let numeroNormalizado = null;
-    let nomeFinal = dest || "Destinatário";
-
-    // 1. Telefone explícito ou se destinatário já for número
-    const rawNumber = String(telefone || dest).replace(/\D/g, "");
-    if (rawNumber.length >= 10 && rawNumber.length <= 13) {
-      numeroNormalizado = rawNumber.startsWith("55") ? rawNumber : `55${rawNumber}`;
-    }
-
-    // 2. Busca por nome conhecido
-    if (!numeroNormalizado) {
-      const destLower = dest.toLowerCase();
-
-      if (destLower.includes("conrado")) {
-        numeroNormalizado = "5534997817660";
-        nomeFinal = "Conrado Finzi";
-      } else if (destLower.includes("caio")) {
-        numeroNormalizado = "5534997719779";
-        nomeFinal = "Caio Almeida";
-      }
-
-      // Busca em heloisa_usuarios_autorizados
-      if (!numeroNormalizado && pool && typeof pool.query === "function") {
-        const { rows: diretores } = await pool.query(
-          `SELECT nome, telefone FROM public.heloisa_usuarios_autorizados WHERE ativo = true AND LOWER(nome) LIKE $1 LIMIT 1`,
-          [`%${destLower}%`]
-        ).catch(() => ({ rows: [] }));
-        if (diretores.length > 0) {
-          numeroNormalizado = String(diretores[0].telefone).replace(/\D/g, "");
-          nomeFinal = diretores[0].nome;
-        }
-      }
-
-      // Busca em gd_colaboradores
-      if (!numeroNormalizado && pool && typeof pool.query === "function") {
-        const { rows: colabs } = await pool.query(
-          `SELECT nome, telefone FROM public.gd_colaboradores WHERE ativo = true AND (LOWER(nome) LIKE $1 OR LOWER(funcao) LIKE $1) LIMIT 1`,
-          [`%${destLower}%`]
-        ).catch(() => ({ rows: [] }));
-        if (colabs.length > 0) {
-          numeroNormalizado = String(colabs[0].telefone).replace(/\D/g, "");
-          nomeFinal = colabs[0].nome;
-        }
-      }
-
-      // Busca em gd_clientes ou leads
-      if (!numeroNormalizado && pool && typeof pool.query === "function") {
-        const { rows: clientes } = await pool.query(
-          `SELECT nome, telefone FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 LIMIT 1`,
-          [`%${destLower}%`]
-        ).catch(() => ({ rows: [] }));
-        if (clientes.length > 0 && clientes[0].telefone) {
-          numeroNormalizado = String(clientes[0].telefone).replace(/\D/g, "");
-          nomeFinal = clientes[0].nome;
-        }
-      }
-    }
-
-    if (!numeroNormalizado) {
-      return {
-        sucesso: false,
-        erro: `Não encontrei o telefone de "${dest}". Por favor, especifique o número com DDD.`,
-      };
-    }
-
-    if (!numeroNormalizado.startsWith("55") && (numeroNormalizado.length === 10 || numeroNormalizado.length === 11)) {
-      numeroNormalizado = `55${numeroNormalizado}`;
-    }
+    const quem = await resolverDestinatarioWhatsApp({ destinatario, telefone }, pool);
+    if (quem.erro) return { sucesso: false, erro: quem.erro };
+    const { numero: numeroNormalizado, nome: nomeFinal } = quem;
 
     console.log(`[Heloísa] Disparando WhatsApp para ${nomeFinal} (${numeroNormalizado})`);
 
@@ -833,41 +854,46 @@ export async function executarEnviarMensagemWhatsApp(
   }
 }
 
+/** { nome, funcao, telefone } do colaborador ativo, ou { erro }. */
+export async function resolverColaborador(colaborador, pool = pgDatabasePool) {
+  const termo = String(colaborador || "").trim().toLowerCase();
+  if (!termo) return { erro: "Nome ou função do colaborador não informada." };
+
+  let colab = null;
+
+  if (termo.includes("conrado")) {
+    colab = { nome: "Conrado Finzi", funcao: "Diretor / Sócio", telefone: "5534997817660" };
+  } else if (termo.includes("caio")) {
+    colab = { nome: "Caio Almeida", funcao: "Diretor / Sócio", telefone: "5534997719779" };
+  } else {
+    // Busca o colaborador no banco
+    const { rows } = await pool.query(
+      `SELECT id, nome, funcao, telefone, recebe_cobranca_whatsapp, ativo
+       FROM public.gd_colaboradores
+       WHERE ativo = true AND (LOWER(nome) LIKE $1 OR LOWER(funcao) LIKE $1)
+       LIMIT 1`,
+      [`%${termo}%`]
+    );
+
+    if (rows.length === 0) {
+      return { erro: `Não encontrei nenhum colaborador ativo na equipe com o termo "${colaborador}".` };
+    }
+
+    colab = rows[0];
+  }
+
+  let telCanonico = String(colab.telefone).replace(/\D/g, "");
+  if (!telCanonico.startsWith("55") && (telCanonico.length === 10 || telCanonico.length === 11)) {
+    telCanonico = `55${telCanonico}`;
+  }
+  return { nome: colab.nome, funcao: colab.funcao, telefone: telCanonico };
+}
+
 export async function executarCobrarColaborador({ colaborador, mensagem }, pool = pgDatabasePool, instanceName = null) {
   try {
-    const termo = String(colaborador || "").trim().toLowerCase();
-    if (!termo) return { sucesso: false, erro: "Nome ou função do colaborador não informada." };
-
-    let colab = null;
-
-    if (termo.includes("conrado")) {
-      colab = { nome: "Conrado Finzi", funcao: "Diretor / Sócio", telefone: "5534997817660" };
-    } else if (termo.includes("caio")) {
-      colab = { nome: "Caio Almeida", funcao: "Diretor / Sócio", telefone: "5534997719779" };
-    } else {
-      // Busca o colaborador no banco
-      const { rows } = await pool.query(
-        `SELECT id, nome, funcao, telefone, recebe_cobranca_whatsapp, ativo
-         FROM public.gd_colaboradores
-         WHERE ativo = true AND (LOWER(nome) LIKE $1 OR LOWER(funcao) LIKE $1)
-         LIMIT 1`,
-        [`%${termo}%`]
-      );
-
-      if (rows.length === 0) {
-        return {
-          sucesso: false,
-          erro: `Não encontrei nenhum colaborador ativo na equipe com o termo "${colaborador}".`,
-        };
-      }
-
-      colab = rows[0];
-    }
-
-    let telCanonico = String(colab.telefone).replace(/\D/g, "");
-    if (!telCanonico.startsWith("55") && (telCanonico.length === 10 || telCanonico.length === 11)) {
-      telCanonico = `55${telCanonico}`;
-    }
+    const colab = await resolverColaborador(colaborador, pool);
+    if (colab.erro) return { sucesso: false, erro: colab.erro };
+    const telCanonico = colab.telefone;
 
     const textoMensagem = `Olá ${colab.nome}! Aqui é a *Wandinha* (Secretária Executiva da Diretoria).\n\n${mensagem}\n\n_Mensagem enviada sob orientação da diretoria da Geração Digital._`;
 
@@ -897,6 +923,15 @@ export async function executarCobrarColaborador({ colaborador, mensagem }, pool 
   }
 }
 
+// O id do evento no Google mora na descrição de public.events (a tabela não tem coluna para ele). Sem isso, remarcar e
+// cancelar usavam o id interno do Vexo, que o Google não conhece, e diziam "com sucesso" sem mexer na agenda.
+const refDoGoogle = (calendarId, eventId) => `Ref. Google: ${calendarId} ${eventId}`;
+
+export function lerRefDoGoogle(descricao) {
+  const m = String(descricao || "").match(/Ref\. Google: (\S+) (\S+)/);
+  return m ? { calendarId: m[1], eventId: m[2] } : null;
+}
+
 export async function executarAgendarCompromisso(
   {
     titulo,
@@ -922,7 +957,14 @@ export async function executarAgendarCompromisso(
     }
 
     // 1. Interpreta data/hora sempre no fuso horário de Brasília (America/Sao_Paulo / -03:00)
-    const dataIso = parseDataHoraBrasilia(data_hora);
+    const dataIso = interpretarDataHora(data_hora);
+    if (!dataIso || !/\d{1,2}:\d{2}/.test(String(data_hora))) {
+      return {
+        sucesso: false,
+        corrigivel: true,
+        erro: `Não marquei "${tit}": não entendi o dia e o horário ("${data_hora || "vazio"}"). Formato: AAAA-MM-DD HH:mm.`,
+      };
+    }
 
     // Duração real e cálculo do slot de término
     let duracaoMinutosFinal = null;
@@ -1156,19 +1198,48 @@ export async function executarAgendarCompromisso(
         attendees: listaParticipantesFinal,
         strictAttendees,
         primaryCalendarId: emailAlvo, // GRAVA DIRETO NA AGENDA DA PESSOA!
+        somenteAgendaAlvo: true,
+        description: "Agendado pela Wandinha (Vexo OS).",
       });
       if (calResult?.meetUrl) {
         meetUrl = calResult.meetUrl;
       }
     } catch (errCal) {
       console.warn("[Heloísa] Erro ao criar evento no Google Calendar:", errCal.message);
+      calResult = { calendarError: errCal.message };
     }
 
-    if (!meetUrl || !/^https?:\/\//i.test(meetUrl) || /google meet/i.test(meetUrl)) {
-      meetUrl = gerarLinkGoogleMeet(tit, dataIso);
+    // Só link de verdade: antes, sem Meet, era inventado um endereço que não abre.
+    if (!/^https?:\/\//i.test(meetUrl)) meetUrl = "";
+
+    // Prova: lê o evento de volta na agenda certa. Sem isso, não diz que marcou.
+    const calendarioUsado = calResult?.calendarId || emailAlvo;
+    const conferencia = calResult && !calResult.calendarError
+      ? await conferirEventoNoCalendar({ calendarId: calendarioUsado, eventId: calResult.eventId })
+      : { existe: false, erro: calResult?.calendarError || "sem resposta do Google Agenda" };
+
+    if (!conferencia.existe) {
+      const dono = agendasAtivas.find((a) => String(a.email || "").toLowerCase() === emailAlvo)?.nome || emailAlvo;
+      const linkManual = gerarLinkGoogleCalendarTemplate({ titulo: tit, dataIso, duracaoMinutos: duracaoMinutosFinal });
+      const quando = new Date(dataIso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const semPermissao = calResult?.httpStatus === 403 || calResult?.httpStatus === 404;
+      console.error("[Heloísa] Compromisso NÃO gravado na agenda:", { agenda: emailAlvo, motivo: conferencia.erro });
+      return {
+        sucesso: false,
+        erro:
+          `NÃO consegui marcar "${tit}" (${quando}) na agenda de ${dono}. ` +
+          (semPermissao
+            ? `O Google só me deixa ler essa agenda. Para eu gravar sozinha, ela precisa ser compartilhada com ${process.env.FIREBASE_CLIENT_EMAIL || "a conta do Vexo"} na opção "Fazer alterações nos eventos". `
+            : "O Google Agenda não confirmou o evento. ") +
+          `Para marcar agora com um toque: ${linkManual}`,
+        calendarError: conferencia.erro,
+        googleCalendarSincronizado: false,
+        googleCalendarLink: linkManual,
+      };
     }
 
-    const desc = `Reunião agendada pela Wandinha.\nLink do Meet: ${meetUrl}\nParticipantes: ${listaParticipantesFinal.join(", ")}`;
+    const linhaMeet = meetUrl ? `\nLink do Meet: ${meetUrl}` : "";
+    const desc = `Reunião agendada pela Wandinha.${linhaMeet}\nParticipantes: ${listaParticipantesFinal.join(", ")}\n${refDoGoogle(calendarioUsado, calResult.eventId)}`;
 
     // 4. Salva no banco de dados na tabela events
     let eventoId = calResult?.eventId || null;
@@ -1179,7 +1250,7 @@ export async function executarAgendarCompromisso(
           `INSERT INTO public.events (client_id, name, date, location, description, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
            RETURNING id, name, date, location`,
-          ["geracao-digital", tit, dataIso, meetUrl, desc]
+          ["geracao-digital", tit, dataIso, meetUrl || null, desc]
         );
         compromissoRow = rows[0];
         eventoId = rows[0]?.id || eventoId;
@@ -1189,7 +1260,7 @@ export async function executarAgendarCompromisso(
             `INSERT INTO public.events (name, date, location, created_at, updated_at)
              VALUES ($1, $2, $3, NOW(), NOW())
              RETURNING id, name, date, location`,
-            [tit, dataIso, meetUrl]
+            [tit, dataIso, meetUrl || null]
           );
           compromissoRow = rows[0];
           eventoId = rows[0]?.id || eventoId;
@@ -1254,7 +1325,7 @@ export async function executarAgendarCompromisso(
       dataIso,
       duracaoMinutos: duracaoMinutosFinal,
       meetUrl,
-      descricao: `Reunião agendada pela Wandinha.\nLink do Meet: ${meetUrl}\nParticipantes: ${listaParticipantesFinal.join(", ")}`,
+      descricao: `Reunião agendada pela Wandinha.${linhaMeet}\nParticipantes: ${listaParticipantesFinal.join(", ")}`,
     });
 
     const participantesFormatados = listaParticipantesFinal.map((email) => {
@@ -1265,13 +1336,12 @@ export async function executarAgendarCompromisso(
     const msgNotif = `📅 *Novo Compromisso Agendado pela Wandinha!*
 
 📌 *Título:* ${tit}
-⏰ *Data/Hora:* ${dataFormatada}
-🔗 *Google Meet:* ${meetUrl}
+⏰ *Data/Hora:* ${dataFormatada}${meetUrl ? `\n🔗 *Google Meet:* ${meetUrl}` : ""}
 📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}
 👥 *Participantes Cadastrados:*
 ${participantesFormatados}
 
-_Reunião registrada no Vexo OS e link gerado automaticamente._`;
+_Reunião registrada no Vexo OS._`;
 
     for (const dest of destinatariosNotif) {
       try {
@@ -1296,11 +1366,11 @@ _Reunião registrada no Vexo OS e link gerado automaticamente._`;
       }
     }
 
-    const sincronizado = !calResult?.isMock && !calResult?.calendarError;
-    let avisoSincronizacao = "";
-    if (calResult?.calendarError) {
-      avisoSincronizacao = `\n\n⚠️ *Aviso do Google Calendar:* O evento foi salvo no sistema, mas a agenda oficial aguarda permissão de compartilhamento com a service account \`firebase-adminsdk-fbsvc@vexocrm.iam.gserviceaccount.com\` (${calResult.calendarError}).`;
-    }
+    const sincronizado = !calResult?.isMock;
+    const convidados = listaParticipantesFinal.filter((e) => e !== emailAlvo);
+    const avisoConvite = convidados.length > 0 && calResult?.convitesEnviados === false
+      ? `\n⚠️ O convite por e-mail não saiu para: ${convidados.join(", ")}.`
+      : "";
 
     return {
       sucesso: true,
@@ -1317,10 +1387,16 @@ _Reunião registrada no Vexo OS e link gerado automaticamente._`;
       attendees: listaParticipantesFinal,
       participantes: listaParticipantesFinal,
       googleCalendarSincronizado: sincronizado,
-      calendarError: calResult?.calendarError || null,
+      calendarError: null,
       mensagem_notificacao_broadcast: msgNotif,
       notificacoes_whatsapp: notificacoes,
-      mensagem: `Compromisso "${tit}" agendado com sucesso para ${dataFormatada}.\n🔗 *Google Meet:* ${meetUrl}\n👥 *Participantes:* ${listaParticipantesFinal.join(", ")}\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}${avisoSincronizacao}`,
+      // Já está na agenda e conferido: o link de 1 toque criaria um evento repetido.
+      mensagem:
+        `Compromisso "${tit}" agendado com sucesso para ${dataFormatada} (${duracaoMinutosFinal} min).` +
+        (meetUrl ? `\n🔗 *Google Meet:* ${meetUrl}` : "") +
+        `\n👥 *Participantes:* ${listaParticipantesFinal.join(", ")}` +
+        (sincronizado ? "" : `\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}`) +
+        avisoConvite,
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao agendar compromisso:", err);
@@ -1336,20 +1412,20 @@ export async function executarCancelarCompromisso(
 ) {
   try {
     const termo = String(termo_ou_titulo || "").trim().toLowerCase();
-    let dataFiltroIso = null;
-    if (data_hora) {
-      try {
-        dataFiltroIso = parseDataHoraBrasilia(data_hora);
-      } catch {
-        dataFiltroIso = null;
-      }
+    const dataFiltroIso = interpretarDataHora(data_hora);
+    if (data_hora && !dataFiltroIso) {
+      return { sucesso: false, corrigivel: true, erro: `Não cancelei nada: não entendi a data "${data_hora}". Formato: AAAA-MM-DD HH:mm.` };
+    }
+    // Sem filtro, a busca pegaria (e apagaria) até 50 compromissos quaisquer.
+    if (!termo && !dataFiltroIso) {
+      return { sucesso: false, erro: "Não cancelei nada: me diz o nome ou o dia do compromisso." };
     }
 
     let eventosEncontrados = [];
 
     if (pool && typeof pool.query === "function") {
       try {
-        let sql = `SELECT id, client_id, name, date, location, description FROM public.events WHERE 1=1`;
+        let sql = `SELECT id, client_id, name, date, location, description FROM public.events WHERE (client_id = 'geracao-digital' OR client_id IS NULL)`;
         const params = [];
 
         if (termo) {
@@ -1393,15 +1469,21 @@ export async function executarCancelarCompromisso(
 
     let totalCancelados = 0;
     const nomesCancelados = [];
+    const foraDoGoogle = [];
+    const falhasNoGoogle = [];
 
     for (const evt of eventosEncontrados) {
-      // 1. Exclui do Google Calendar caso haja ID
-      try {
-        if (evt.id) {
-          await deleteBriefingCalendarEvent({ eventId: evt.id });
+      // 1. Exclui do Google Agenda pelo id de lá. Se o Google recusar, o compromisso continua no Vexo.
+      const ref = lerRefDoGoogle(evt.description);
+      if (ref) {
+        const apagado = await deleteBriefingCalendarEvent({ ...ref, somenteAgendaAlvo: true }).catch((e) => ({ success: false, error: e.message }));
+        if (!apagado?.success) {
+          console.warn("[Heloísa] Google não excluiu o evento:", apagado?.status || apagado?.error);
+          falhasNoGoogle.push(evt.name);
+          continue;
         }
-      } catch (eCal) {
-        console.warn("[Heloísa] Falha ao excluir evento no Google Calendar:", eCal.message);
+      } else {
+        foraDoGoogle.push(evt.name);
       }
 
       // 2. Exclui de public.events
@@ -1419,11 +1501,20 @@ export async function executarCancelarCompromisso(
       }
     }
 
+    if (falhasNoGoogle.length > 0 || totalCancelados === 0) {
+      return {
+        sucesso: false,
+        cancelados: totalCancelados,
+        erro: `Não consegui cancelar na agenda do Google: ${falhasNoGoogle.join(", ") || "nenhum compromisso removido"}.${totalCancelados ? ` Cancelei só: ${nomesCancelados.join(", ")}.` : ""}`,
+      };
+    }
     return {
       sucesso: true,
       cancelados: totalCancelados,
       eventos: nomesCancelados,
-      mensagem: `Reunião cancelada com sucesso na sua agenda e no sistema (${totalCancelados} compromisso(s) removido(s)).`,
+      mensagem: foraDoGoogle.length
+        ? `Reunião cancelada com sucesso no Vexo (${totalCancelados} compromisso(s)). ⚠️ Não achei a ligação com o Google Agenda de: ${foraDoGoogle.join(", ")}. Confere lá se ainda aparece.`
+        : `Reunião cancelada com sucesso na sua agenda e no sistema (${totalCancelados} compromisso(s) removido(s)).`,
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao cancelar compromisso:", err);
@@ -1461,7 +1552,7 @@ export async function executarAtualizarCompromisso(
 
     let eventos = [];
     if (pool && typeof pool.query === "function") {
-      let querySql = "SELECT id, name, date, description FROM public.events WHERE 1=1";
+      let querySql = "SELECT id, name, date, description FROM public.events WHERE (client_id = 'geracao-digital' OR client_id IS NULL)";
       const queryParams = [];
 
       if (evento_id) {
@@ -1474,7 +1565,7 @@ export async function executarAtualizarCompromisso(
 
       if (data) {
         queryParams.push(`%${data}%`);
-        querySql += ` AND date::text ILIKE $${queryParams.length}`;
+        querySql += ` AND (date AT TIME ZONE 'America/Sao_Paulo')::text ILIKE $${queryParams.length}`;
       }
 
       const resSelect = await pool.query(querySql, queryParams);
@@ -1482,62 +1573,69 @@ export async function executarAtualizarCompromisso(
     }
 
     if (eventos.length === 0) {
-      eventos = [{ id: evento_id || "evt-update-fallback", name: termo_busca || "Compromisso", date: new Date().toISOString() }];
+      return { sucesso: false, erro: `Não achei o compromisso "${termo_busca || data || evento_id || ""}" para mudar. Nada foi alterado.` };
+    }
+    if (!evento_id && !termo_busca && !data) {
+      return { sucesso: false, erro: "Não mudei nada: me diz qual compromisso (nome ou dia)." };
     }
 
-    let dataReferencia = data || nova_data;
-    if (!dataReferencia && eventos[0]?.date) {
-      dataReferencia = eventos[0].date.split("T")[0];
+    // Vários compromissos num dia novo só: cairiam todos no mesmo horário.
+    if (nova_data && eventos.length > 1) {
+      return { sucesso: false, erro: `Achei ${eventos.length} compromissos com esse nome. Nada foi alterado: me diz o dia de qual deles.` };
     }
-    if (!dataReferencia) dataReferencia = new Date().toISOString().split("T")[0];
-
-    let startIso = null;
-    let endIso = null;
-
-    if (nova_hora_inicio) {
-      const dataHoraStr = `${dataReferencia} ${nova_hora_inicio}`;
-      startIso = parseDataHoraBrasilia(dataHoraStr);
-    }
-
-    if (nova_hora_fim) {
-      const dataHoraFimStr = `${dataReferencia} ${nova_hora_fim}`;
-      endIso = parseDataHoraBrasilia(dataHoraFimStr);
-    } else if (nova_duracao_minutos && startIso) {
-      endIso = new Date(new Date(startIso).getTime() + Number(nova_duracao_minutos) * 60000).toISOString();
-    }
+    const horaDe = (d) => new Date(d).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+    const diaDe = (d) => new Date(d).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
 
     let atualizados = 0;
+    const falharam = [];
     for (const evt of eventos) {
-      try {
-        await updateBriefingCalendarEvent({
-          eventId: evt.id,
-          calendarId: emailAlvo,
-          startIso: startIso || evt.date,
-          endIso: endIso,
-          title: novo_titulo || evt.name,
-        });
-      } catch (errCal) {
-        console.warn("[Heloísa] Erro ao atualizar no Google Calendar:", errCal.message);
+      const ref = lerRefDoGoogle(evt.description);
+      // Cada compromisso fica no seu próprio dia, a não ser que o pedido traga um dia novo.
+      const dia = nova_data || diaDe(evt.date);
+      const startIso = nova_hora_inicio || nova_data ? interpretarDataHora(`${dia} ${nova_hora_inicio || horaDe(evt.date)}`) : null;
+      let fim = nova_hora_fim ? interpretarDataHora(`${dia} ${nova_hora_fim}`) : null;
+      if ((nova_hora_inicio || nova_data) && !startIso) {
+        return { sucesso: false, corrigivel: true, atualizados, erro: "Não mudei: não entendi o novo dia ou horário. Formato: AAAA-MM-DD e HH:mm." };
+      }
+      if (!fim && startIso) {
+        // Só o início mudou: usa a duração pedida ou mantém a que o evento já tinha.
+        const atual = ref && !nova_duracao_minutos ? await conferirEventoNoCalendar(ref) : {};
+        const duracao = nova_duracao_minutos ? Number(nova_duracao_minutos) * 60000
+          : atual.inicio && atual.fim ? new Date(atual.fim) - new Date(atual.inicio) : 60 * 60000;
+        fim = new Date(new Date(startIso).getTime() + duracao).toISOString();
+      }
+      const r = await updateBriefingCalendarEvent({
+        eventId: ref?.eventId || evt.id,
+        calendarId: ref?.calendarId || emailAlvo,
+        somenteAgendaAlvo: Boolean(ref),
+        startIso,
+        endIso: fim,
+        title: novo_titulo || evt.name,
+      }).catch((errCal) => ({ success: false, error: errCal.message }));
+      if (!r?.success || r.fallback) {
+        falharam.push(evt.name);
+        continue;
       }
 
       if (pool && typeof pool.query === "function") {
-        try {
-          await pool.query(
-            `UPDATE public.events SET date = COALESCE($1, date), name = COALESCE($2, name), updated_at = NOW() WHERE id = $3`,
-            [startIso, novo_titulo, evt.id]
-          );
-          atualizados++;
-        } catch (eUp) {
-          console.warn("[Heloísa] Erro ao atualizar compromisso em public.events:", eUp.message);
-        }
-      } else {
-        atualizados++;
+        await pool.query(
+          `UPDATE public.events SET date = COALESCE($1, date), name = COALESCE($2, name), updated_at = NOW() WHERE id = $3`,
+          [startIso, novo_titulo, evt.id]
+        );
       }
+      atualizados++;
     }
 
+    if (falharam.length > 0) {
+      return {
+        sucesso: false,
+        atualizados,
+        erro: `Não consegui mudar na agenda do Google: ${falharam.join(", ")}.${atualizados ? ` Mudei ${atualizados} outro(s).` : " Nada foi alterado."}`,
+      };
+    }
     return {
       sucesso: true,
-      atualizados: atualizados || eventos.length,
+      atualizados,
       mensagem: `Compromisso(s) localizado(s) e horário ajustado com sucesso para ${nova_hora_inicio || ""}${nova_hora_fim ? " às " + nova_hora_fim : ""}.`,
       eventos,
     };
@@ -1965,6 +2063,10 @@ export async function executarCriarFollowup(
 ) {
   try {
     const tit = String(titulo || "Lembrete").trim();
+    // "amanhã às 15h" era lido como "daqui a 15 horas".
+    if (/amanh|hoje|segunda|ter[cç]a|quarta-|quinta|sexta|s[aá]bado|domingo|\b[aà]s\b/i.test(String(data_lembrete || ""))) {
+      return { sucesso: false, corrigivel: true, erro: `Não criei o lembrete "${tit}": use a data no formato AAAA-MM-DD HH:mm ou "daqui N minutos".` };
+    }
     const { dataIso, delayMs, minutos } = parseDataLembrete(data_lembrete);
 
     const telDestino = normalizarTelefoneHeloisa(
@@ -2031,6 +2133,10 @@ export async function executarCriarFollowup(
       minute: "2-digit",
     });
 
+    if (deveEnviarWhatsapp && !jobAgendado) {
+      return { sucesso: false, erro: `Não consegui programar a mensagem do lembrete "${tit}" no WhatsApp. Ela não vai sair.`, followup: reminderRow };
+    }
+
     let mensagemRetorno = `Lembrete "${tit}" criado para ${dataIso}.`;
     if (deveEnviarWhatsapp) {
       mensagemRetorno = `Lembrete de follow-up agendado com sucesso! A mensagem será enviada no seu WhatsApp às ${horaFormatada} (daqui a ${minutos} minutos).`;
@@ -2042,7 +2148,7 @@ export async function executarCriarFollowup(
       data_iso: dataIso,
       delay_ms: delayMs,
       minutos,
-      whatsapp_agendado: Boolean(jobAgendado || deveEnviarWhatsapp),
+      whatsapp_agendado: Boolean(jobAgendado),
       mensagem: mensagemRetorno,
     };
   } catch (err) {
@@ -2624,7 +2730,7 @@ function termoDeBusca(v) {
  * Wandinha manda ao cliente o link da proposta (pedido do Caio ou do Conrado).
  * Proposta "[TESTE] ..." não envia nada: devolve o texto e o link.
  */
-export async function executarEnviarLinkProposta({ cliente, telefone }, pool = pgDatabasePool, instanceName = null) {
+export async function executarEnviarLinkProposta({ cliente, telefone }, pool = pgDatabasePool, instanceName = null, { soPrevia = false } = {}) {
   const termo = termoDeBusca(cliente);
   if (!termo) return { sucesso: false, erro: "Diga o nome do cliente da proposta." };
   const { rows } = await pool.query(
@@ -2659,6 +2765,8 @@ export async function executarEnviarLinkProposta({ cliente, telefone }, pool = p
   }
   const digitos = String(telefone || "").replace(/\D/g, "");
   if (digitos.length < 10) return { sucesso: false, erro: `Qual o WhatsApp do cliente ${nomeCliente} (com DDD)?` };
+
+  if (soPrevia) return { sucesso: true, previa: true, nome: nomeCliente, telefone: digitos, mensagem: texto };
 
   const envio = await executarEnviarMensagemWhatsApp({ destinatario: nomeCliente, telefone: digitos, mensagem: texto }, pool, instanceName);
   if (!envio?.sucesso) return { sucesso: false, erro: envio?.erro || "Falha ao enviar o link no WhatsApp." };
@@ -3272,7 +3380,7 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "enviar_mensagem_whatsapp",
-      description: "Envia uma mensagem real e direta no WhatsApp para qualquer pessoa: diretores (Conrado Finzi, Caio Almeida), colaboradores (Santana, Duda, Éflen, Humberto, etc.), clientes ou qualquer número de telefone (com DDD). Use SEMPRE que o usuário pedir para enviar mensagem, mandar WhatsApp, cobrar, avisar ou fazer follow-up por WhatsApp.",
+      description: "Envia uma mensagem real e direta no WhatsApp para qualquer pessoa: diretores (Conrado Finzi, Caio Almeida), colaboradores (Santana, Duda, Éflen, Humberto, etc.), clientes ou qualquer número de telefone (com DDD). Use SÓ quando o pedido mandar enviar, avisar ou cobrar alguém. Nome com telefone, sem ordem de envio, não é pedido de mensagem: pergunte o que fazer. O envio só sai depois que a pessoa confirmar.",
       parameters: {
         type: "object",
         properties: {
@@ -3316,12 +3424,12 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "agendar_compromisso",
-      description: "Agenda uma reunião ou compromisso na agenda do Vexo OS e no Google Calendar, gerando link do Google Meet automaticamente e notificando os participantes convidados.",
+      description: "Agenda uma reunião ou compromisso na agenda do Vexo OS e no Google Calendar. Serve para reunião e para tarefa pessoal com horário (ex: 'entrar em contato com o cliente X, telefone Y'). Uma chamada para cada compromisso.",
       parameters: {
         type: "object",
         properties: {
           titulo: { type: "string", description: "Título do compromisso ou reunião" },
-          data_hora: { type: "string", description: "Data e horário (ex: 2026-11-17 15:00 ou amanhã às 15h)" },
+          data_hora: { type: "string", description: "Data e horário sempre em AAAA-MM-DD HH:mm (ex: 2026-11-17 15:00)" },
           hora_fim: { type: "string", description: "Horário de término opcional (ex: '12:00', '18h', '22h')" },
           data_hora_fim: { type: "string", description: "Data e hora de término completa opcional (ex: '2026-11-21 12:00')" },
           duracao_minutos: { type: "number", description: "Duração do compromisso em minutos (ex: 60, 120, 180)" },
@@ -3367,7 +3475,7 @@ export const HELOISA_TOOLS = [
           },
           data_hora: {
             type: "string",
-            description: "Data ou data/hora do compromisso a cancelar (ex: 2026-11-18, amanhã, 14:00).",
+            description: "Data ou data/hora do compromisso a cancelar em AAAA-MM-DD ou AAAA-MM-DD HH:mm.",
           },
           cancelar_todos_posteriores: {
             type: "boolean",
@@ -3387,7 +3495,7 @@ export const HELOISA_TOOLS = [
         properties: {
           titulo: { type: "string", description: "Assunto ou resumo do lembrete/follow-up" },
           cliente_nome: { type: "string", description: "Nome do cliente ou destinatário" },
-          data_lembrete: { type: "string", description: "Data/hora ou tempo relativo (ex: 'daqui 10 minutos', 'amanhã às 15h', '2026-11-18 10:00')" },
+          data_lembrete: { type: "string", description: "Data/hora ou tempo relativo (ex: 'daqui 10 minutos' ou '2026-11-18 10:00')" },
           mensagem_whatsapp: { type: "string", description: "Texto da mensagem a ser disparada no WhatsApp" },
           enviar_whatsapp: { type: "boolean", description: "Se true, programa o envio automático da mensagem no WhatsApp quando o horário chegar" },
           telefone_destino: { type: "string", description: "Telefone do destinatário (se não informado, usa o do solicitante)" },
@@ -3598,81 +3706,88 @@ export const HELOISA_TOOLS = [
   },
 ];
 
-// ─── Chamada ao LLM com Fallback (Gemini -> Groq -> GoClaw) ──────────────────
+// ─── Chamada ao LLM: escada do Vexo (Gemini → Groq) e GoClaw por último ──────
 
-export async function chamarLlmHeloisa({ systemPrompt, messages, tools = HELOISA_TOOLS }) {
-  const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  const groqKey = process.env.GROQ_API_KEY;
+const PROVEDORES_LLM = {
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    chave: () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY,
+  },
+  groq: { url: "https://api.groq.com/openai/v1/chat/completions", chave: () => process.env.GROQ_API_KEY },
+};
+
+/**
+ * Cada provedor recebe só os campos que conhece. O Gemini 3 exige a assinatura de raciocínio na 1ª chamada de ferramenta
+ * de cada turno; quando a chamada nasceu em outro provedor, vai o valor que ele aceita para pular a checagem.
+ */
+function mensagensParaProvedor(messages, provedor) {
+  return messages.filter(Boolean).map((m) => {
+    const limpa = { role: m.role, content: m.content ?? (m.tool_calls?.length ? null : "") };
+    if (m.tool_call_id) limpa.tool_call_id = m.tool_call_id;
+    if (m.name) limpa.name = m.name;
+    if (m.tool_calls?.length) {
+      limpa.tool_calls = m.tool_calls.map((tc, i) => {
+        const chamada = { id: tc.id, type: "function", function: tc.function };
+        if (provedor === "gemini") {
+          const extra = tc.extra_content || (i === 0 ? { google: { thought_signature: "skip_thought_signature_validator" } } : null);
+          if (extra) chamada.extra_content = extra;
+        }
+        return chamada;
+      });
+    }
+    return limpa;
+  });
+}
+
+/**
+ * Percorre a escada de modelos do sistema (services/llmModels.js). Até 16/12/2026 o Gemini daqui estava fixo em
+ * gemini-2.5-flash, que o Google aposentou: respondia 404 sem nenhum aviso no log e toda conversa caía na Groq, que
+ * aguenta 8.000 tokens por minuto. Dois pedidos seguidos estouravam a cota e a Wandinha ficava muda.
+ *
+ * `historico` é a conversa recente; na Groq vai só a última troca, por causa desse teto.
+ */
+export async function chamarLlmHeloisa({ systemPrompt, systemPromptCurto = null, historico = [], messages, tools = HELOISA_TOOLS }) {
+  const degraus = llmModelLadder()
+    .map((model) => ({ model, provedor: providerOfModelId(model) }))
+    .filter((d) => PROVEDORES_LLM[d.provedor]?.chave());
+
+  for (const { model, provedor } of degraus) {
+    const naGroq = provedor === "groq";
+    try {
+      const resp = await fetch(PROVEDORES_LLM[provedor].url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${PROVEDORES_LLM[provedor].chave()}` },
+        body: JSON.stringify({
+          model,
+          messages: mensagensParaProvedor(
+            [
+              { role: "system", content: (naGroq && systemPromptCurto) || systemPrompt },
+              ...(naGroq ? historico.slice(-2) : historico),
+              ...messages,
+            ],
+            provedor
+          ),
+          tools,
+          tool_choice: "auto",
+          temperature: 0.2,
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        const msg = data.choices?.[0]?.message;
+        if (msg && (msg.tool_calls?.length || String(msg.content || "").trim())) return msg;
+        console.warn("[Heloísa] IA respondeu vazio, tentando o próximo modelo:", { model, fim: data.choices?.[0]?.finish_reason || null });
+        continue;
+      }
+      // Recusa (404 de modelo, 429 de cota, 413 de tamanho) não lança: sem este aviso o degrau falha calado.
+      console.warn("[Heloísa] IA recusou a chamada, tentando o próximo modelo:", { model, status: resp.status });
+    } catch (e) {
+      console.warn("[Heloísa] Falha ao chamar a IA, tentando o próximo modelo:", { model, erro: e.message });
+    }
+  }
+
   const goclawUrl = (process.env.GOCLAW_URL || "http://vexo_goclaw:1337").replace(/\/+$/, "");
-
-  const fullMessages = [
-    { role: "system", content: systemPrompt },
-    ...messages,
-  ];
-
-  // 1. Tentar Gemini Flash
-  if (geminiKey) {
-    try {
-      const resp = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${geminiKey}`,
-        },
-        body: JSON.stringify({
-          model: "gemini-2.5-flash",
-          messages: fullMessages,
-          tools,
-          tool_choice: "auto",
-          temperature: 0.2,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        return data.choices?.[0]?.message;
-      }
-    } catch (e) {
-      console.warn("[Heloísa] Falha ao chamar Gemini, tentando fallback:", e.message);
-    }
-  }
-
-  // 2. Tentar Groq (Fallback)
-  if (groqKey) {
-    try {
-      const resp = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify({
-          // Modelo da Groq vem da escada (services/llmModels.js), nunca fixo
-          // aqui: o id que estava chumbado foi descontinuado pela Groq e este
-          // degrau respondia 404 em silêncio, sobrando só o GoClaw de reserva.
-          model: defaultGroqModel(),
-          messages: fullMessages,
-          tools,
-          tool_choice: "auto",
-          temperature: 0.2,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
-
-      if (resp.ok) {
-        const data = await resp.json();
-        return data.choices?.[0]?.message;
-      }
-      // Recusa do provedor (404 de modelo, 429 de cota, 413 de tamanho) não
-      // lança: sem este aviso o degrau falhava sem deixar rastro no log.
-      console.warn("[Heloísa] Groq recusou a chamada, tentando GoClaw runtime:", { status: resp.status });
-    } catch (e) {
-      console.warn("[Heloísa] Falha ao chamar Groq, tentando GoClaw runtime:", e.message);
-    }
-  }
-
-  // 3. Tentar GoClaw Local Runtime
   try {
     const resp = await fetch(`${goclawUrl}/v1/chat/completions`, {
       method: "POST",
@@ -3682,23 +3797,212 @@ export async function chamarLlmHeloisa({ systemPrompt, messages, tools = HELOISA
       },
       body: JSON.stringify({
         model: "gemini/gemini-3-flash-preview",
-        messages: fullMessages,
+        messages: mensagensParaProvedor([{ role: "system", content: systemPrompt }, ...historico, ...messages], "goclaw"),
         tools,
         tool_choice: "auto",
         temperature: 0.2,
       }),
       signal: AbortSignal.timeout(15000),
     });
-
     if (resp.ok) {
       const data = await resp.json();
-      return data.choices?.[0]?.message;
+      const msg = data.choices?.[0]?.message;
+      if (msg) return msg;
     }
+    console.warn("[Heloísa] GoClaw recusou a chamada:", { status: resp.status });
   } catch (e) {
     console.warn("[Heloísa] Falha ao chamar GoClaw runtime:", e.message);
   }
 
   throw new Error("Nenhum provedor de IA (Gemini / Groq / GoClaw) respondeu com sucesso.");
+}
+
+// ─── Ferramentas: um só lugar para texto e voz ───────────────────────────────
+
+const mesmoTelefone = (a, b) => {
+  const x = phoneDigits(a).slice(-8);
+  return x.length === 8 && x === phoneDigits(b).slice(-8);
+};
+
+/**
+ * Ferramenta que fala com outra pessoa: monta a prévia e congela os dados que serão usados depois do "sim".
+ * Devolve null (pode executar já), { recusa } ou { envio: { ferramenta, args, previa } }.
+ */
+async function prepararEnvioATerceiro(fnName, args, { pool, diretor, pedido }) {
+  const semOrdem = () => ({
+    recusa: {
+      sucesso: false,
+      corrigivel: true,
+      erro: "Nada foi enviado: o pedido não manda falar com ninguém. O que você quer que eu faça com esse contato?",
+    },
+  });
+
+  if (fnName === "enviar_mensagem_whatsapp") {
+    const quem = await resolverDestinatarioWhatsApp(args, pool);
+    if (!quem.erro && mesmoTelefone(quem.numero, diretor?.telefone)) return null;
+    if (!temOrdemDeEnvio(pedido)) return semOrdem();
+    if (quem.erro) return { recusa: { sucesso: false, erro: quem.erro } };
+    if (!String(args.mensagem || "").trim()) return { recusa: { sucesso: false, erro: "Qual é o texto da mensagem?" } };
+    return {
+      envio: {
+        ferramenta: fnName,
+        args: { destinatario: quem.nome, telefone: quem.numero, mensagem: String(args.mensagem).trim() },
+        previa: `Vou mandar para *${quem.nome}* (${telefoneLegivel(quem.numero)}):\n“${String(args.mensagem).trim()}”`,
+      },
+    };
+  }
+
+  if (fnName === "cobrar_colaborador") {
+    const quem = await resolverColaborador(args.colaborador, pool);
+    if (!temOrdemDeEnvio(pedido)) return semOrdem();
+    if (quem.erro) return { recusa: { sucesso: false, erro: quem.erro } };
+    if (!String(args.mensagem || "").trim()) return { recusa: { sucesso: false, erro: "Qual é o texto da cobrança?" } };
+    return {
+      envio: {
+        ferramenta: fnName,
+        args: { colaborador: quem.nome, mensagem: String(args.mensagem).trim() },
+        previa: `Vou mandar para *${quem.nome}* (${telefoneLegivel(quem.telefone)}), em nome da diretoria:\n“${String(args.mensagem).trim()}”`,
+      },
+    };
+  }
+
+  if (fnName === "enviar_link_proposta") {
+    const previa = await executarEnviarLinkProposta(args, pool, null, { soPrevia: true });
+    if (!previa?.previa) return { recusa: previa };
+    return {
+      envio: {
+        ferramenta: fnName,
+        args: { cliente: args.cliente, telefone: previa.telefone },
+        previa: `Vou mandar a proposta para *${previa.nome}* (${telefoneLegivel(toWhatsappNumberBr(previa.telefone))}):\n“${previa.mensagem}”`,
+      },
+    };
+  }
+
+  if (fnName === "criar_followup" && args.telefone_destino && !mesmoTelefone(args.telefone_destino, diretor?.telefone)) {
+    if (!temOrdemDeEnvio(pedido)) return semOrdem();
+    return {
+      envio: {
+        ferramenta: fnName,
+        args,
+        previa: `Vou programar uma mensagem para ${telefoneLegivel(toWhatsappNumberBr(args.telefone_destino))} (${args.data_lembrete || "em 24 horas"}):\n“${args.mensagem_whatsapp || args.notas || args.titulo}”`,
+      },
+    };
+  }
+
+  if (fnName === "executar_onboarding_cliente") {
+    return {
+      envio: {
+        ferramenta: fnName,
+        args,
+        previa: `Vou fazer a entrada do cliente *${args.cliente_nome}*: criar as pastas no Drive e os 2 grupos no WhatsApp, com mensagem de boas-vindas para o cliente.`,
+      },
+    };
+  }
+  return null;
+}
+
+async function executarFerramentaHeloisa(fnName, args, { pool, instanceName, diretor }) {
+  switch (fnName) {
+    case "vex_criar_rascunho_campanha": return criarRascunhoVex(args, { pool, pedidoPor: diretor?.nome || null });
+    case "executar_onboarding_cliente": return executarOnboardingCliente(args, pool, instanceName, diretor);
+    case "cadastrar_cliente": return executarCadastrarCliente(args, pool);
+    case "enviar_mensagem_whatsapp": return executarEnviarMensagemWhatsApp(args, pool, instanceName);
+    case "cobrar_colaborador": return executarCobrarColaborador(args, pool, instanceName);
+    case "agendar_compromisso": return executarAgendarCompromisso(args, pool, instanceName, diretor);
+    case "atualizar_compromisso": return executarAtualizarCompromisso(args, pool, instanceName, diretor);
+    case "cancelar_compromisso": return executarCancelarCompromisso(args, pool, instanceName, diretor);
+    case "criar_followup": return executarCriarFollowup(args, pool, instanceName, diretor);
+    case "consultar_operacao": return executarConsultarOperacao(args, pool);
+    case "auditar_geral_vexo": return executarAuditarGeralVexo(args, pool);
+    case "consultar_campanhas_vexo": return executarConsultarCampanhasVexo(args, pool);
+    case "consultar_dashboard_vexo": return executarConsultarDashboardVexo(args, pool);
+    case "consultar_chips_whatsapp": return executarConsultarChipsWhatsapp(args, pool);
+    case "consultar_cliente_ou_lead": return executarConsultarClienteOuLead(args, pool);
+    case "abrir_card_trello": return executarAbrirCardTrello(args, pool, instanceName, diretor);
+    case "gerar_contrato_gomes": return executarGerarContratoGomes(args, pool, instanceName, diretor);
+    case "enviar_link_proposta": return executarEnviarLinkProposta(args, pool, instanceName);
+    case "ajustar_contrato": return executarAjustarContrato(args, pool, diretor);
+    default: return { sucesso: false, erro: `Não sei fazer "${fnName}".` };
+  }
+}
+
+/** Executa, ou deixa aguardando o "sim", uma chamada de ferramenta pedida pela IA. Nunca lança. */
+async function rodarFerramenta(tc, ctx) {
+  const fnName = tc.function?.name;
+  let args;
+  try {
+    args = JSON.parse(tc.function?.arguments || "{}") || {};
+  } catch {
+    return { name: fnName, args: {}, resultado: { sucesso: false, corrigivel: true, erro: "Argumentos inválidos na chamada da ferramenta." } };
+  }
+  console.log(`[Heloísa] Executando tool "${fnName}"`);
+  try {
+    const preparo = await prepararEnvioATerceiro(fnName, args, ctx);
+    if (preparo?.recusa) return { name: fnName, args, resultado: preparo.recusa };
+    if (preparo?.envio) {
+      ctx.aguardando.push(preparo.envio);
+      return { name: fnName, args, resultado: { enviado: false, aguardando_confirmacao: true, aviso: "NÃO foi enviado. O sistema vai pedir a confirmação." } };
+    }
+    return { name: fnName, args, resultado: await executarFerramentaHeloisa(fnName, args, ctx) };
+  } catch (err) {
+    console.error(`[Heloísa] Ferramenta "${fnName}" falhou:`, err);
+    return { name: fnName, args, resultado: { sucesso: false, erro: `Deu erro ao executar "${String(fnName).replace(/_/g, " ")}": ${err.message}` } };
+  }
+}
+
+/** Executa o que a pessoa acabou de confirmar. A posse é pega antes: dois "sim" não enviam duas vezes. */
+async function executarConfirmados(pendente, ctx) {
+  if (!(await encerrarConfirmacao(ctx.pool, pendente.id, "confirmada"))) {
+    return { toolResults: [], resposta: "Esse envio já tinha sido resolvido. Não mandei de novo." };
+  }
+  const toolResults = [];
+  for (const envio of pendente.envios) {
+    let resultado;
+    try {
+      resultado = await executarFerramentaHeloisa(envio.ferramenta, envio.args, ctx);
+    } catch (err) {
+      resultado = { sucesso: false, erro: err.message };
+    }
+    toolResults.push({ name: envio.ferramenta, args: envio.args, resultado });
+  }
+  const resposta = toolResults
+    .map(({ name, args, resultado: r }) => {
+      const quem = r?.destinatario || r?.colaborador || args.cliente || args.cliente_nome || "o destinatário";
+      if (!r?.sucesso) return `⚠️ Não consegui concluir para ${quem}: ${r?.erro || "falha sem detalhe"}`;
+      if (name === "criar_followup") return `✅ ${r.mensagem}`;
+      return name === "executar_onboarding_cliente" ? `✅ ${r.mensagem || `Entrada de ${quem} feita.`}` : `✅ Mensagem enviada para ${quem}.`;
+    })
+    .join("\n");
+  return { toolResults, resposta };
+}
+
+/** Várias chamadas da mesma ferramenta cabem no registro: antes a segunda apagava a primeira. */
+function porNome(toolResults, campo) {
+  const saida = {};
+  for (const t of toolResults) {
+    let nome = t.name || "desconhecida";
+    for (let n = 2; nome in saida; n++) nome = `${t.name}#${n}`;
+    saida[nome] = t[campo];
+  }
+  return saida;
+}
+
+function carregarPromptWandinha(dir) {
+  // O contêiner de produção só leva backend/: a pasta goclaw/ não existe lá e, até 16/12/2026, a Wandinha rodava só com
+  // a frase de reserva. A cópia ao lado deste arquivo vai na imagem (teste garante que as duas são iguais).
+  const candidatos = [
+    path.join(dir, "prompts", "wandinha_executiva.md"),
+    path.join(dir, "prompts", "heloisa_executiva.md"),
+    fileURLToPath(new URL("./prompts/wandinha_executiva.md", import.meta.url)),
+  ];
+  for (const arquivo of candidatos) {
+    try {
+      if (fs.existsSync(arquivo)) return fs.readFileSync(arquivo, "utf-8");
+    } catch (e) {
+      console.warn("[Wandinha] Aviso ao ler prompt:", e.message);
+    }
+  }
+  return "";
 }
 
 // ─── Processamento Principal da Mensagem da Heloísa ──────────────────────────
@@ -3792,6 +4096,135 @@ export async function tratarRespostaCobrancaTrello({ phone, texto, pool = pgData
   };
 }
 
+const FRASE_DE_RESERVA = `Você é Wandinha, secretária executiva e copiloto de Conrado e Caio na Geração Digital e Vexo OS (+55 34 8837-0439). ZERO SLACK, tudo WhatsApp.`;
+const MAX_RODADAS = 10;
+const emTeste = () => process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+// A cota da Groq é por minuto: uma segunda tentativa logo depois costuma passar.
+const esperaNovaTentativaMs = () => (emTeste() ? 0 : 20000);
+
+/** "Gera o contrato do cliente X no valor de Y" vira chamada de ferramenta mesmo se a IA não chamou (ou caiu). */
+function chamadaDeContrato(texto) {
+  if (!/(?:gomes|gerar|gera|emita|emitir|criar|cria)\s+(?:o\s+)?(?:contrato|minuta)|minuta\s+de\s+contrato/i.test(texto)) return null;
+  const valorMatch = texto.match(/(?:valor\s+(?:de\s+)?(?:r\$\s*)?|r\$\s*)(\d+(?:[.,]\d+)?)/i);
+  const valor = valorMatch ? parseFloat(valorMatch[1].replace(",", ".")) : null;
+  const clienteMatch = texto.match(/(?:(?:contrato|minuta)\s+(?:do|da|de)\s+(?:cliente\s+)?|cliente\s+)([a-zA-Z0-9À-ÿ\s&]+?)(?:\s+(?:no\s+valor|com\s+valor|valor|para|com|\.|$))/i);
+  const cliente = clienteMatch?.[1].replace(/^(?:do\s+|da\s+|de\s+|o\s+|a\s+|cliente\s+)+/i, "").trim();
+  if (!cliente) return null;
+  return {
+    id: `call_gomes_${Date.now()}`,
+    type: "function",
+    function: { name: "gerar_contrato_gomes", arguments: JSON.stringify({ cliente_nome: cliente, valor }) },
+  };
+}
+
+/**
+ * Conversa com a IA até ela terminar o pedido: cada rodada pode pedir mais ferramentas. Antes só a primeira rodada era
+ * executada; quem pedia 4 compromissos ganhava 1 e um "Já resolvi tudo" (Caio, 18 e 20/11/2026).
+ */
+async function atenderPedido({ systemPrompt, systemPromptCurto, historico, pedido, ctx }) {
+  const messages = [{ role: "user", content: pedido }];
+  const toolResults = [];
+  const jaFeitas = new Map();
+  let texto = "";
+  let falha = null;
+  let cobrouVerdade = false;
+
+  for (let rodada = 0; rodada < MAX_RODADAS; rodada++) {
+    let msg = null;
+    try {
+      msg = await chamarLlmHeloisa({ systemPrompt, systemPromptCurto, historico, messages });
+    } catch (err) {
+      console.warn("[Heloísa] IA fora do ar nesta rodada:", err.message);
+      falha = err;
+    }
+    let chamadas = msg?.tool_calls || [];
+    if (rodada === 0 && chamadas.length === 0) {
+      const contrato = chamadaDeContrato(pedido);
+      if (contrato) {
+        chamadas = [contrato];
+        msg = { role: "assistant", content: null, tool_calls: chamadas };
+        falha = null;
+      }
+    }
+    if (!msg) break;
+
+    if (chamadas.length === 0) {
+      texto = String(msg.content || "").trim();
+      // Disse que fez sem ter chamado ferramenta nenhuma: uma chance de fazer de verdade.
+      if (toolResults.length === 0 && afirmaQueFez(texto)) {
+        if (cobrouVerdade) {
+          texto = "";
+          falha = new Error("a IA afirmou ter feito sem executar nada");
+          break;
+        }
+        cobrouVerdade = true;
+        messages.push({ role: "assistant", content: texto }, {
+          role: "user",
+          content: "[SISTEMA] Nenhuma ferramenta foi executada, então nada foi feito. Se o pedido exige uma ação, chame a ferramenta agora. Se não exige, responda sem dizer que fez algo.",
+        });
+        continue;
+      }
+      break;
+    }
+
+    messages.push({ ...msg, role: "assistant" });
+    for (const tc of chamadas) {
+      const assinatura = `${tc.function?.name}:${tc.function?.arguments}`;
+      let feito = jaFeitas.get(assinatura);
+      if (!feito) {
+        feito = await rodarFerramenta(tc, ctx);
+        jaFeitas.set(assinatura, feito);
+        toolResults.push({ tool_call_id: tc.id, ...feito });
+      }
+      messages.push({ role: "tool", tool_call_id: tc.id, name: feito.name, content: JSON.stringify(feito.resultado ?? null) });
+    }
+    if (rodada === MAX_RODADAS - 1) falha = new Error("pedido com etapas demais");
+  }
+  return { texto, toolResults, falha };
+}
+
+/** A resposta sai dos fatos: falha aparece como falha, envio pendente aparece como pergunta, silêncio não existe. */
+function montarResposta({ texto, toolResults, falha, aguardando, pedido }) {
+  const resumo = resumoDasFerramentas(toolResults);
+  if (aguardando.length > 0) return [resumo, textoDeConfirmacao(aguardando)].filter(Boolean).join("\n\n");
+  if (falha && toolResults.length > 0) {
+    return `${resumo || "Comecei o pedido, mas parei no meio."}\n\nTive uma falha no meio do caminho e pode ter ficado algo de fora. Confere acima e me diz o que faltou.`;
+  }
+  if (falha) {
+    const trecho = pedido.length > 160 ? `${pedido.slice(0, 160)}…` : pedido;
+    return `Recebi o seu pedido (“${trecho}”), mas tive uma falha aqui e NÃO fiz nada ainda. Me manda de novo em alguns minutos, por favor.`;
+  }
+  if (falhasReais(toolResults).length > 0) return resumo;
+  return texto || resumo || "Recebi sua mensagem, mas não entendi o que você quer que eu faça. Pode me explicar?";
+}
+
+async function responderNoWhatsApp({ diretor, texto, instanceName, pool }) {
+  try {
+    await enviarMensagemWhatsAppComFallback({ numero: diretor.telefone, texto, instanceName, pool });
+    console.log(`[Heloísa] Resposta enviada com sucesso para ${diretor.nome}`);
+    return null;
+  } catch (err) {
+    console.error(`[Heloísa] Falha ao enviar resposta WhatsApp para ${diretor.nome}:`, err);
+    return `resposta não entregue: ${err.message}`;
+  }
+}
+
+const avisosDeAtraso = new Map();
+
+/** Pedido que chegou mais de 30 min atrasado não é executado, mas a pessoa fica sabendo (uma vez a cada 30 min). */
+export async function avisarPedidoAtrasado({ phone, instanceName = null, pool = pgDatabasePool }) {
+  const diretor = await identificarUsuarioAutorizado(phone, pool);
+  if (!diretor || Date.now() - (avisosDeAtraso.get(diretor.telefone) || 0) < 30 * 60 * 1000) return false;
+  avisosDeAtraso.set(diretor.telefone, Date.now());
+  await responderNoWhatsApp({
+    diretor,
+    texto: "Chegou aqui agora mensagem sua que ficou presa no WhatsApp por mais de 30 minutos. Não executei nada dela. Se ainda valer, me manda de novo.",
+    instanceName,
+    pool,
+  });
+  return true;
+}
+
 export async function processarMensagemHeloisa({
   phone,
   telefoneRemetente,
@@ -3799,6 +4232,7 @@ export async function processarMensagemHeloisa({
   promptUsuario: promptAlias,
   audioBase64 = null,
   audioMimetype = "audio/ogg",
+  audioFalhou = false,
   instanceName = "heloisa",
   pool = pgDatabasePool,
 }) {
@@ -3817,272 +4251,128 @@ export async function processarMensagemHeloisa({
 
   const diretor = await identificarUsuarioAutorizado(phoneEfetivo, pool);
   if (!diretor) {
-    console.warn(`[Heloísa] Mensagem recebida de remetente não autorizado: ${phoneEfetivo}`);
+    console.warn(`[Heloísa] Mensagem recebida de remetente não autorizado.`);
     return {
       autorizado: false,
       resposta: "Acesso restrito. Este canal é exclusivo para a diretoria da Geração Digital & Vexo OS.",
     };
   }
 
-  let promptUsuario = (textoEfetivo || "").trim();
-  if (/^\[[áa]udio\]$/i.test(promptUsuario)) {
-    promptUsuario = "";
-  }
+  let pedido = (textoEfetivo || "").trim();
+  if (/^\[[áa]udio\]$/i.test(pedido)) pedido = "";
 
-  // Transcrição de áudio se recebido
-  if (!promptUsuario && audioBase64) {
-    try {
-      console.log(`[Heloísa] Transcrevendo áudio recebido de ${diretor.nome}...`);
-      const transcrito = await transcribeAudio(audioBase64, audioMimetype);
-      if (transcrito) {
-        promptUsuario = transcrito;
-        console.log(`[Heloísa] Áudio de ${diretor.nome} transcrito com sucesso: "${promptUsuario}"`);
-      }
-    } catch (e) {
-      console.error("[Heloísa] Erro na transcrição de áudio:", e);
-    }
-  }
-
-  if (!promptUsuario) {
-    const msgAviso = `Olá ${diretor.nome}! Sou a Wandinha. Recebi seu áudio, mas não consegui ouvir com clareza. Pode reenviar ou me mandar por texto?`;
-    try {
-      await enviarMensagemWhatsAppComFallback({
-        numero: diretor.telefone,
-        texto: msgAviso,
-        instanceName,
-        pool,
-      });
-      console.log(`[Wandinha] Aviso de áudio não compreendido enviado para ${diretor.nome} (${diretor.telefone})`);
-    } catch (errEnvio) {
-      console.error(`[Wandinha] Falha ao enviar aviso de áudio para ${diretor.nome}:`, errEnvio);
-    }
-
-    return {
-      autorizado: true,
-      resposta: msgAviso,
-    };
-  }
-
-  // Resposta à cobrança de card (D-2, D-1, D-0): registra no Trello sem passar pela IA.
-  const respostaCobranca = await tratarRespostaCobrancaTrello({ phone: phoneEfetivo, texto: promptUsuario, pool });
-  if (respostaCobranca?.tratado) {
-    try {
-      await enviarMensagemWhatsAppComFallback({
-        numero: diretor.telefone,
-        texto: respostaCobranca.resposta,
-        instanceName,
-        pool,
-      });
-    } catch (errEnvio) {
-      console.error("[Wandinha/cobranca] Falha ao confirmar no WhatsApp:", errEnvio);
-    }
-    return { autorizado: true, resposta: respostaCobranca.resposta, cobranca: respostaCobranca };
-  }
-
-  // Carrega prompt da Wandinha (com fallback de compatibilidade)
-  let systemPrompt = "";
-  try {
-    const dirPrompts = path.join(resolveGoclawDir(), "prompts");
-    const wandinhaPath = path.join(dirPrompts, "wandinha_executiva.md");
-    const legacyPath = path.join(dirPrompts, "heloisa_executiva.md");
-    if (fs.existsSync(wandinhaPath)) {
-      systemPrompt = fs.readFileSync(wandinhaPath, "utf-8");
-    } else if (fs.existsSync(legacyPath)) {
-      systemPrompt = fs.readFileSync(legacyPath, "utf-8");
-    }
-  } catch (e) {
-    console.warn("[Wandinha] Aviso ao ler prompt:", e.message);
-  }
-
-  if (!systemPrompt) {
-    systemPrompt = `Você é Wandinha, secretária executiva e copiloto de Conrado e Caio na Geração Digital e Vexo OS (+55 34 8837-0439). ZERO SLACK, tudo WhatsApp.`;
-  }
-
-  systemPrompt += `\n\n=== CONTEXTO DO DIRETOR ATUAL ===\nVocê está conversando diretamente com: ${diretor.nome} (${diretor.papel}). Telefone: ${diretor.telefone}.\nData e Hora Atual: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}.`;
-
-  // 1ª Chamada: Determinar intenção e tool calling
-  let assistantMessage = null;
-  try {
-    assistantMessage = await chamarLlmHeloisa({
-      systemPrompt,
-      messages: [{ role: "user", content: promptUsuario }],
-      tools: HELOISA_TOOLS,
-    });
-  } catch (errLlm) {
-    console.warn("[Heloísa] Falha ao chamar provedor de IA, aplicando contingência determinística:", errLlm.message);
-    assistantMessage = { content: "" };
-  }
-
-  const toolCalls = assistantMessage?.tool_calls || [];
-
-  // Fallback determinístico de linguagem natural para Gomes / Contrato
-  // Era `typeof userText !== "undefined" ? userText : (typeof promptUsuario ...)` (copiado da voz): aqui só existe promptUsuario.
-  const textoParaAnalise = promptUsuario || "";
-  if (toolCalls.length === 0 && textoParaAnalise) {
-    const ehContrato =
-      /(?:gomes|gerar|gera|emita|emitir|criar|cria)\s+(?:o\s+)?(?:contrato|minuta)|minuta\s+de\s+contrato/i.test(textoParaAnalise);
-    if (ehContrato) {
-      const valorMatch = textoParaAnalise.match(/(?:valor\s+(?:de\s+)?(?:r\$\s*)?|r\$\s*)(\d+(?:[.,]\d+)?)/i);
-      const valor = valorMatch ? parseFloat(valorMatch[1].replace(",", ".")) : null;
-      let clienteNome = null;
-      const clienteMatch = textoParaAnalise.match(/(?:(?:contrato|minuta)\s+(?:do|da|de)\s+(?:cliente\s+)?|cliente\s+)([a-zA-Z0-9À-ÿ\s&]+?)(?:\s+(?:no\s+valor|com\s+valor|valor|para|com|\.|$))/i);
-      if (clienteMatch) {
-        clienteNome = clienteMatch[1].replace(/^(?:do\s+|da\s+|de\s+|o\s+|a\s+|cliente\s+)+/i, "").trim();
-      }
-      if (clienteNome) {
-        toolCalls.push({
-          id: `call_gomes_${Date.now()}`,
-          function: {
-            name: "gerar_contrato_gomes",
-            arguments: JSON.stringify({
-              cliente_nome: clienteNome,
-              valor,
-            }),
-          },
-        });
-      }
-    }
-  }
-
-  const toolResults = [];
-
-  // Executa as tools solicitadas pelo modelo
-  for (const tc of toolCalls) {
-    const fnName = tc.function?.name;
-    let args = {};
-    try {
-      args = JSON.parse(tc.function?.arguments || "{}");
-    } catch {
-      args = {};
-    }
-
-    console.log(`[Heloísa] Executando tool "${fnName}":`, args);
-
-    let resultado = null;
-    if (fnName === "vex_criar_rascunho_campanha") {
-      resultado = await criarRascunhoVex(args, { pool, pedidoPor: diretor?.nome || null });
-    } else if (fnName === "executar_onboarding_cliente") {
-      resultado = await executarOnboardingCliente(args, pool, instanceName, diretor);
-    } else if (fnName === "cadastrar_cliente") {
-      resultado = await executarCadastrarCliente(args, pool);
-    } else if (fnName === "enviar_mensagem_whatsapp") {
-      resultado = await executarEnviarMensagemWhatsApp(args, pool, instanceName);
-    } else if (fnName === "cobrar_colaborador") {
-      resultado = await executarCobrarColaborador(args, pool, instanceName);
-    } else if (fnName === "agendar_compromisso") {
-      resultado = await executarAgendarCompromisso(args, pool, instanceName, diretor);
-    } else if (fnName === "atualizar_compromisso") {
-      resultado = await executarAtualizarCompromisso(args, pool, instanceName, diretor);
-    } else if (fnName === "cancelar_compromisso") {
-      resultado = await executarCancelarCompromisso(args, pool, instanceName, diretor);
-    } else if (fnName === "criar_followup") {
-      resultado = await executarCriarFollowup(args, pool, instanceName, diretor);
-    } else if (fnName === "consultar_operacao") {
-      resultado = await executarConsultarOperacao(args, pool);
-    } else if (fnName === "auditar_geral_vexo") {
-      resultado = await executarAuditarGeralVexo(args, pool);
-    } else if (fnName === "consultar_campanhas_vexo") {
-      resultado = await executarConsultarCampanhasVexo(args, pool);
-    } else if (fnName === "consultar_dashboard_vexo") {
-      resultado = await executarConsultarDashboardVexo(args, pool);
-    } else if (fnName === "consultar_chips_whatsapp") {
-      resultado = await executarConsultarChipsWhatsapp(args, pool);
-    } else if (fnName === "consultar_cliente_ou_lead") {
-      resultado = await executarConsultarClienteOuLead(args, pool);
-    } else if (fnName === "abrir_card_trello") {
-      resultado = await executarAbrirCardTrello(args, pool, instanceName, diretor);
-    } else if (fnName === "gerar_contrato_gomes") {
-      resultado = await executarGerarContratoGomes(args, pool, instanceName, diretor);
-    } else if (fnName === "enviar_link_proposta") {
-      resultado = await executarEnviarLinkProposta(args, pool, instanceName);
-    } else if (fnName === "ajustar_contrato") {
-      resultado = await executarAjustarContrato(args, pool, diretor);
-    }
-
-    toolResults.push({
-      tool_call_id: tc.id,
-      name: fnName,
+  const concluir = async ({ resposta, toolResults = [], aguardando = [], erro = null, extra = {} }) => {
+    const erroEnvio = await responderNoWhatsApp({ diretor, texto: resposta, instanceName, pool });
+    const erros = [erro, erroEnvio].filter(Boolean).join(" | ") || null;
+    const resultado = porNome(toolResults, "resultado");
+    if (aguardando.length > 0) resultado._confirmacao = { estado: "aguardando", envios: aguardando };
+    await registrarExecucaoHeloisa({
+      canal: "whatsapp",
+      solicitanteNome: diretor.nome,
+      solicitanteTelefone: diretor.telefone,
+      solicitantePapel: diretor.papel,
+      clientId: "geracao-digital",
+      textoEntrada: pedido || "[áudio]",
+      tipoEntrada: audioBase64 ? "audio" : "text",
+      ferramentaExecutada: toolResults.map((t) => t.name).join(", ") || null,
+      parametros: porNome(toolResults, "args"),
       resultado,
-    });
-  }
+      respostaSaida: resposta,
+      status: erros ? "erro" : falhasReais(toolResults).length > 0 ? "aviso" : "sucesso",
+      erroDetalhes: erros,
+      tempoExecucaoMs: Date.now() - inicioMs,
+    }, pool).catch(() => {});
+    return { autorizado: true, diretor: diretor.nome, textoOriginal: pedido, toolResults, resposta, ...extra };
+  };
 
-  // 2ª Chamada: Formatar resposta executiva final para o WhatsApp
-  let respostaFinal = assistantMessage?.content || "";
+  try {
+    // Áudio que o webhook não conseguiu transcrever: mais uma tentativa aqui.
+    if (audioBase64 && (!pedido || audioFalhou)) {
+      const transcrito = await transcribeAudio(audioBase64, audioMimetype).catch((e) => {
+        console.error("[Heloísa] Erro na transcrição de áudio:", e);
+        return null;
+      });
+      if (transcrito) {
+        pedido = [pedido, transcrito.trim()].filter(Boolean).join("\n");
+        audioFalhou = false;
+      }
+    }
+    // Com um áudio perdido no meio, o resto do pedido pode querer dizer outra coisa: não executa nada.
+    if (!pedido || audioFalhou) {
+      return await concluir({
+        resposta: pedido
+          ? `Recebi “${pedido.slice(0, 160)}” e também um áudio que não consegui ouvir com clareza. Não fiz nada ainda. Pode reenviar o áudio ou me mandar por texto?`
+          : `Olá ${diretor.nome}! Sou a Wandinha. Recebi seu áudio, mas não consegui ouvir com clareza. Pode reenviar ou me mandar por texto?`,
+        erro: "áudio não transcrito",
+      });
+    }
 
-  if (toolResults.length > 0) {
-    const synthesisMessages = [
-      { role: "user", content: promptUsuario },
-      assistantMessage,
-      ...toolResults.map((tr) => ({
-        role: "tool",
-        tool_call_id: tr.tool_call_id,
-        name: tr.name,
-        content: JSON.stringify(tr.resultado),
-      })),
-    ];
+    const conversa = { canal: "whatsapp", telefone: diretor.telefone };
+    const aguardando = [];
 
-    try {
-      const finalResponse = await chamarLlmHeloisa({
-        systemPrompt,
-        messages: synthesisMessages,
-        tools: HELOISA_TOOLS,
+    // "Sim" ou "não" ao envio que ela acabou de mostrar.
+    const pendente = await obterConfirmacaoPendente(pool, conversa);
+    const decisao = pendente ? interpretarConfirmacao(pedido) : null;
+    if (decisao === "sim") {
+      return await concluir(await executarConfirmados(pendente, { pool, instanceName, diretor }));
+    }
+    if (decisao === "nao") {
+      await encerrarConfirmacao(pool, pendente.id, "recusada");
+      return await concluir({ resposta: "Certo, não mandei nada." });
+    }
+
+    // Resposta à cobrança de card (D-2, D-1, D-0): registra no Trello sem passar pela IA.
+    const respostaCobranca = await tratarRespostaCobrancaTrello({ phone: phoneEfetivo, texto: pedido, pool });
+    if (respostaCobranca?.tratado) {
+      return await concluir({ resposta: respostaCobranca.resposta, extra: { cobranca: respostaCobranca } });
+    }
+
+    const { mensagens: historico, perguntaAberta } = await carregarHistorico(pool, conversa);
+
+    // Nome + telefone e mais nada: pergunta. Se ela tinha acabado de pedir esses dados, a IA continua a conversa.
+    const contato = contatoSolto(pedido);
+    if (contato && !perguntaAberta) {
+      return await concluir({ resposta: perguntaDoContato(contato) });
+    }
+
+    const contexto = `\n\n=== CONTEXTO DO DIRETOR ATUAL ===\nVocê está conversando diretamente com: ${diretor.nome} (${diretor.papel}). Telefone: ${diretor.telefone}.\nData e Hora Atual: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}.`;
+    const prompt = carregarPromptWandinha(resolveGoclawDir()) || FRASE_DE_RESERVA;
+    // A ordem de envio pode estar na fala anterior ("manda mensagem pro cliente" → "qual número?" → número).
+    const falasRecentes = historico.filter((m) => m.role === "user").slice(-1).map((m) => m.content);
+    const ctx = {
+      pool,
+      instanceName,
+      diretor,
+      aguardando,
+      pedido: perguntaAberta ? [...falasRecentes, pedido].join("\n") : pedido,
+    };
+    const tentar = () =>
+      atenderPedido({
+        systemPrompt: `${prompt}\n\n${REGRAS_DE_ACAO}${contexto}`,
+        systemPromptCurto: `${FRASE_DE_RESERVA}\n\n${REGRAS_DE_ACAO}${contexto}`,
+        historico,
+        pedido,
+        ctx,
       });
 
-      respostaFinal = finalResponse?.content || toolResults[0]?.resultado?.mensagem || "Prontinho! Já resolvi tudo por aqui.";
-    } catch {
-      respostaFinal = toolResults[0]?.resultado?.mensagem || "Prontinho! Já resolvi tudo por aqui.";
+    let r = await tentar();
+    if (r.falha && r.toolResults.length === 0) {
+      await dormirInterrompivel(esperaNovaTentativaMs());
+      r = await tentar();
     }
-  }
-
-  // Disparo de volta no WhatsApp do Diretor com contingência de instância
-  try {
-    await enviarMensagemWhatsAppComFallback({
-      numero: diretor.telefone,
-      texto: respostaFinal,
-      instanceName,
-      pool,
+    return await concluir({
+      resposta: montarResposta({ ...r, aguardando, pedido }),
+      toolResults: r.toolResults,
+      aguardando,
+      erro: r.falha?.message || null,
     });
-    console.log(`[Heloísa] Resposta enviada com sucesso para ${diretor.nome} (${diretor.telefone})`);
   } catch (err) {
-    console.error(`[Heloísa] Falha ao enviar resposta WhatsApp para ${diretor.nome}:`, err);
+    console.error("[Wandinha] Pedido falhou:", err);
+    return concluir({
+      resposta: montarResposta({ texto: "", toolResults: [], falha: err, aguardando: [], pedido: pedido || "áudio" }),
+      erro: err.message,
+    });
   }
-
-  // Registra no painel de auditoria e execuções da Heloísa
-  const duracaoMs = Date.now() - inicioMs;
-  const ferramentasChamadas = toolResults.map((t) => t.name).join(", ");
-  await registrarExecucaoHeloisa({
-    canal: "whatsapp",
-    solicitanteNome: diretor.nome,
-    solicitanteTelefone: diretor.telefone,
-    solicitantePapel: diretor.papel,
-    clientId: "geracao-digital",
-    textoEntrada: promptUsuario,
-    tipoEntrada: audioBase64 ? "audio" : "text",
-    ferramentaExecutada: ferramentasChamadas || null,
-    parametros: toolCalls.reduce((acc, tc) => {
-      try {
-        acc[tc.function?.name] = JSON.parse(tc.function?.arguments || "{}");
-      } catch {
-        acc[tc.function?.name] = tc.function?.arguments;
-      }
-      return acc;
-    }, {}),
-    resultado: toolResults.reduce((acc, tr) => {
-      acc[tr.name] = tr.resultado;
-      return acc;
-    }, {}),
-    respostaSaida: respostaFinal,
-    status: toolResults.some((t) => t.resultado?.sucesso === false) ? "aviso" : "sucesso",
-    tempoExecucaoMs: duracaoMs,
-  }, pool).catch(() => {});
-
-  return {
-    autorizado: true,
-    diretor: diretor.nome,
-    textoOriginal: promptUsuario,
-    toolResults,
-    resposta: respostaFinal,
-  };
 }
 
 export const processarComandoHeloisa = processarMensagemHeloisa;
@@ -4255,18 +4545,7 @@ export async function processarVozHeloisa({
     : "Nenhum compromisso agendado para hoje ou amanhã.";
 
   // Etapa 3 (Inteligência & Tools): Carrega prompt da Wandinha
-  let systemPrompt = "";
-  try {
-    const wandinhaPath = path.join(goclawDir, "prompts", "wandinha_executiva.md");
-    const legacyPath = path.join(goclawDir, "prompts", "heloisa_executiva.md");
-    if (fs.existsSync(wandinhaPath)) {
-      systemPrompt = fs.readFileSync(wandinhaPath, "utf-8");
-    } else if (fs.existsSync(legacyPath)) {
-      systemPrompt = fs.readFileSync(legacyPath, "utf-8");
-    }
-  } catch (e) {
-    console.warn("[Wandinha Voz] Aviso ao carregar prompt wandinha_executiva.md:", e.message);
-  }
+  let systemPrompt = carregarPromptWandinha(goclawDir);
 
   const previousMessages = Array.isArray(history)
     ? history
@@ -4316,170 +4595,37 @@ ${compromissosTexto}
 5. RESPOSTA FALADA EM ÁUDIO (1 a 3 frases):
    - Mantenha respostas curtas, fluidas e bem pontuadas para o sintetizador de voz. NUNCA use markdown (sem asteriscos **, sem hashtags, sem listas numeradas).
 6. EXECUÇÃO DE TAREFAS:
-   - Se o usuário pedir para mandar WhatsApp, cobrar colaborador, cadastrar cliente, agendar reunião, cancelar compromisso, criar demanda no Trello, criar follow-up ou auditar a operação, execute a ferramenta necessária em HELOISA_TOOLS e confirme de forma direta e natural.`;
+   - Se o usuário pedir para mandar WhatsApp, cobrar colaborador, cadastrar cliente, agendar reunião, cancelar compromisso, criar demanda no Trello, criar follow-up ou auditar a operação, execute a ferramenta necessária em HELOISA_TOOLS e confirme de forma direta e natural.
 
-  let assistantMessage = null;
-  const executedTools = [];
+${REGRAS_DE_ACAO}`;
 
-  try {
-    assistantMessage = await chamarLlmHeloisa({
-      systemPrompt,
-      messages: [...previousMessages, { role: "user", content: userText }],
-      tools: HELOISA_TOOLS,
-    });
-  } catch (err) {
-    console.warn("[Heloísa Voz] Falha no provedor LLM principal, aplicando contingência:", err.message);
-    assistantMessage = {
-      content: `Tive uma oscilação momentânea na conexão, mas anotei sua solicitação: "${userText}". O que deseja fazer?`,
-    };
+  // Quem fala pelo CRM: só Conrado e Caio têm telefone conhecido aqui.
+  const socio = /caio/i.test(userName || "") ? DIRETORES_AUTORIZADOS.caio : cleanUserName === "Conrado" ? DIRETORES_AUTORIZADOS.conrado : null;
+  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null };
+  const perguntou = previousMessages.at(-1)?.role === "assistant" && previousMessages.at(-1).content.includes("?");
+  const falaAnterior = perguntou ? previousMessages.filter((m) => m.role === "user").at(-1)?.content : null;
+  const ctxVoz = { pool, instanceName, diretor: diretorVoz, aguardando: [], pedido: [falaAnterior, userText].filter(Boolean).join("\n") };
+
+  let executedTools = [];
+  let responseText = "";
+  let erroVoz = null;
+  const pendente = await obterConfirmacaoPendente(pool, { canal: "voice_web", nome: cleanUserName });
+  const decisao = pendente ? interpretarConfirmacao(userText) : null;
+  if (decisao === "sim") {
+    const feito = await executarConfirmados(pendente, ctxVoz);
+    executedTools = feito.toolResults;
+    responseText = feito.resposta;
+  } else if (decisao === "nao") {
+    await encerrarConfirmacao(pool, pendente.id, "recusada");
+    responseText = "Certo, não mandei nada.";
+  } else {
+    const r = await atenderPedido({ systemPrompt, systemPromptCurto: null, historico: previousMessages, pedido: userText, ctx: ctxVoz });
+    executedTools = r.toolResults;
+    erroVoz = r.falha?.message || null;
+    responseText = montarResposta({ ...r, aguardando: ctxVoz.aguardando, pedido: userText });
   }
-
-  const toolCalls = assistantMessage?.tool_calls || [];
-
-  // Fallback determinístico de linguagem natural para Gomes / Contrato
-  // Mesma regra do texto: na voz, o que o diretor disse é userText.
-  const textoParaAnalise = userText || "";
-  if (toolCalls.length === 0 && textoParaAnalise) {
-    const ehContrato =
-      /(?:gomes|gerar|gera|emita|emitir|criar|cria)\s+(?:o\s+)?(?:contrato|minuta)|minuta\s+de\s+contrato/i.test(textoParaAnalise);
-    if (ehContrato) {
-      const valorMatch = textoParaAnalise.match(/(?:valor\s+(?:de\s+)?(?:r\$\s*)?|r\$\s*)(\d+(?:[.,]\d+)?)/i);
-      const valor = valorMatch ? parseFloat(valorMatch[1].replace(",", ".")) : null;
-      let clienteNome = null;
-      const clienteMatch = textoParaAnalise.match(/(?:(?:contrato|minuta)\s+(?:do|da|de)\s+(?:cliente\s+)?|cliente\s+)([a-zA-Z0-9À-ÿ\s&]+?)(?:\s+(?:no\s+valor|com\s+valor|valor|para|com|\.|$))/i);
-      if (clienteMatch) {
-        clienteNome = clienteMatch[1].replace(/^(?:do\s+|da\s+|de\s+|o\s+|a\s+|cliente\s+)+/i, "").trim();
-      }
-      if (clienteNome) {
-        toolCalls.push({
-          id: `call_gomes_${Date.now()}`,
-          function: {
-            name: "gerar_contrato_gomes",
-            arguments: JSON.stringify({
-              cliente_nome: clienteNome,
-              valor,
-            }),
-          },
-        });
-      }
-    }
-  }
-
-  const toolResults = [];
-  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: "5534997817660" };
-
-  for (const tc of toolCalls) {
-    const fnName = tc.function?.name;
-    let args = {};
-    try {
-      args = JSON.parse(tc.function?.arguments || "{}");
-    } catch {
-      args = {};
-    }
-
-    console.log(`[Heloísa Voz] Executando ferramenta "${fnName}":`, args);
-    let resultado = null;
-
-    if (fnName === "vex_criar_rascunho_campanha") {
-      resultado = await criarRascunhoVex(args, { pool, pedidoPor: diretorVoz?.nome || null });
-    } else if (fnName === "executar_onboarding_cliente") {
-      resultado = await executarOnboardingCliente(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "cadastrar_cliente") {
-      resultado = await executarCadastrarCliente(args, pool);
-    } else if (fnName === "enviar_mensagem_whatsapp") {
-      resultado = await executarEnviarMensagemWhatsApp(args, pool);
-    } else if (fnName === "cobrar_colaborador") {
-      resultado = await executarCobrarColaborador(args, pool);
-    } else if (fnName === "agendar_compromisso") {
-      resultado = await executarAgendarCompromisso(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "atualizar_compromisso") {
-      resultado = await executarAtualizarCompromisso(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "cancelar_compromisso") {
-      resultado = await executarCancelarCompromisso(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "criar_followup") {
-      resultado = await executarCriarFollowup(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "consultar_operacao") {
-      resultado = await executarConsultarOperacao(args, pool);
-    } else if (fnName === "auditar_geral_vexo") {
-      resultado = await executarAuditarGeralVexo(args, pool);
-    } else if (fnName === "consultar_campanhas_vexo") {
-      resultado = await executarConsultarCampanhasVexo(args, pool);
-    } else if (fnName === "consultar_dashboard_vexo") {
-      resultado = await executarConsultarDashboardVexo(args, pool);
-    } else if (fnName === "consultar_chips_whatsapp") {
-      resultado = await executarConsultarChipsWhatsapp(args, pool);
-    } else if (fnName === "consultar_cliente_ou_lead") {
-      resultado = await executarConsultarClienteOuLead(args, pool);
-    } else if (fnName === "abrir_card_trello") {
-      resultado = await executarAbrirCardTrello(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "gerar_contrato_gomes") {
-      resultado = await executarGerarContratoGomes(args, pool, instanceName, diretorVoz);
-    } else if (fnName === "enviar_link_proposta") {
-      resultado = await executarEnviarLinkProposta(args, pool);
-    } else if (fnName === "ajustar_contrato") {
-      resultado = await executarAjustarContrato(args, pool, diretorVoz);
-    }
-
-    toolResults.push({
-      tool_call_id: tc.id,
-      name: fnName,
-      resultado,
-    });
-
-    executedTools.push({
-      name: fnName,
-      args,
-      resultado,
-    });
-  }
-
-  let responseText = assistantMessage?.content || "";
-
-  if (toolResults.length > 0) {
-    const synthesisMessages = [
-      ...previousMessages,
-      { role: "user", content: userText },
-      assistantMessage,
-      ...toolResults.map((tr) => ({
-        role: "tool",
-        tool_call_id: tr.tool_call_id,
-        name: tr.name,
-        content: JSON.stringify(tr.resultado),
-      })),
-    ];
-
-    try {
-      const finalAssistantMessage = await chamarLlmHeloisa({
-        systemPrompt,
-        messages: synthesisMessages,
-        tools: HELOISA_TOOLS,
-      });
-
-      const primeiroErro = toolResults.find((tr) => tr.resultado && tr.resultado.sucesso === false)?.resultado?.erro;
-
-      if (primeiroErro && (!finalAssistantMessage?.content || finalAssistantMessage.content.toLowerCase().includes("sucesso"))) {
-        responseText = `Houve uma oscilação no WhatsApp ao tentar enviar: ${primeiroErro}. Quer que eu tente de novo?`;
-      } else {
-        responseText =
-          finalAssistantMessage?.content ||
-          (primeiroErro
-            ? `Deu um problema no envio: ${primeiroErro}`
-            : `Prontinho, ação executada com sucesso.`);
-      }
-    } catch (err) {
-      console.warn("[Heloísa Voz] Falha ao sintetizar resposta de tools, usando fallback:", err.message);
-      const primeiroErro = toolResults.find((tr) => tr.resultado && tr.resultado.sucesso === false)?.resultado?.erro;
-      if (primeiroErro) {
-        responseText = `Houve uma oscilação momentânea: ${primeiroErro}. Quer que eu tente de novo?`;
-      } else {
-        responseText = `Prontinho, ação executada com sucesso.`;
-      }
-    }
-  }
-
-  if (!responseText) {
-    responseText = `Tô por aqui, pode falar o que precisa.`;
-  }
+  // Vai para o sintetizador de voz: sem marcação.
+  responseText = responseText.replace(/[*“”]/g, "");
 
   // Etapa 4 (TTS - Voz da Heloísa): Sintetiza resposta em áudio via generateSpeechAudio
   let audioRespostaBase64 = null;
@@ -4509,16 +4655,14 @@ ${compromissosTexto}
     textoEntrada: userText,
     tipoEntrada: audioBase64 ? "audio" : "text",
     ferramentaExecutada: ferramentasChamadas || null,
-    parametros: executedTools.reduce((acc, t) => {
-      acc[t.name] = t.args;
-      return acc;
-    }, {}),
-    resultado: executedTools.reduce((acc, t) => {
-      acc[t.name] = t.resultado;
-      return acc;
-    }, {}),
+    parametros: porNome(executedTools, "args"),
+    resultado: {
+      ...porNome(executedTools, "resultado"),
+      ...(ctxVoz.aguardando.length > 0 ? { _confirmacao: { estado: "aguardando", envios: ctxVoz.aguardando } } : {}),
+    },
     respostaSaida: responseText,
-    status: executedTools.some((t) => t.resultado?.sucesso === false) ? "aviso" : "sucesso",
+    status: erroVoz ? "erro" : falhasReais(executedTools).length > 0 ? "aviso" : "sucesso",
+    erroDetalhes: erroVoz,
     tempoExecucaoMs: duracaoMs,
   }, pool).catch(() => {});
 
