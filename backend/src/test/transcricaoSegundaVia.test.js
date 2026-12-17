@@ -21,6 +21,28 @@ describe("transcribeAudio: segunda via", () => {
     preparar(" marca reunião amanhã ");
     expect(await transcribeAudio("AAAA", "audio/ogg; codecs=opus", { reserva: true })).toBe("marca reunião amanhã");
   });
+  it("[CASO REAL 17/12 16:32] a primeira reserva estoura o tempo: a segunda transcreve", async () => {
+    const corpos = [];
+    vi.stubGlobal("fetch", vi.fn(async (u, i) => {
+      if (String(u).includes("groq")) return new Response("Rate limit", { status: 429 });
+      corpos.push([String(u), JSON.parse(i.body).generationConfig]);
+      if (corpos.length === 1) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "validade de 60 dias" }] } }] }), { status: 200 });
+    }));
+    const aoFalhar = vi.fn();
+    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, aoFalhar })).toBe("validade de 60 dias");
+    expect(aoFalhar).not.toHaveBeenCalled();
+    expect(corpos[0][1].thinkingConfig).toEqual({ thinkingLevel: "low" });
+    expect(corpos[1][0]).toContain("gemini-flash-lite-latest");
+  });
+
+  it("todas as vias no limite: o motivo chega a quem pediu", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("cota", { status: 429 })));
+    const aoFalhar = vi.fn();
+    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, aoFalhar })).toBeNull();
+    expect(aoFalhar).toHaveBeenCalledWith("limite");
+  });
+
   it("sem reserva, nada muda para as outras empresas", async () => {
     preparar("x");
     expect(await transcribeAudio("AAAA")).toBeNull();
