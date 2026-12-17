@@ -579,6 +579,14 @@ describe("Só o código conta o que foi feito", () => {
     expect(r.resposta).not.toContain("três reuniões");
   });
 
+  it("'Diretor de arte' é cargo da equipe: não lê a agenda dos sócios", async () => {
+    await db.query("INSERT INTO public.gd_colaboradores (nome, funcao, telefone) VALUES ('Beltrano Arte', 'Diretor de arte', '5534900003333')");
+    ia = [chama(["consultar_agenda", { data_inicio: "2026-12-17", agenda_alvo: "Caio" }]), fala("x")];
+    const r = await processarMensagemHeloisa({ phone: "5534900003333", texto: "o que tem na agenda do Caio amanhã?", pool });
+    expect(r.resposta).toContain("Só posso mostrar a sua própria agenda");
+    expect(google.chamadas).toHaveLength(0);
+  });
+
   it("card no Trello: erro do Trello aparece como falha, mesmo com a IA dizendo que criou", async () => {
     ia = [chama(["abrir_card_trello", { titulo: "Arte de Natal", responsavel: "Fulano" }]), fala("Card criado!")];
     const r = await pedir("abre um card no Trello pro Fulano: arte de Natal");

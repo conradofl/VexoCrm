@@ -933,6 +933,9 @@ export async function executarCobrarColaborador({ colaborador, mensagem }, pool 
 // cancelar usavam o id interno do Vexo, que o Google não conhece, e diziam "com sucesso" sem mexer na agenda.
 const refDoGoogle = (calendarId, eventId) => `Ref. Google: ${calendarId} ${eventId}`;
 
+/** Conrado ou Caio. Só "sócio" conta: "Diretor de arte" é cargo da equipe. Na voz do CRM, quem diz é a sessão. */
+const ehSocio = (pessoa) => pessoa?.socio === true || /s[oó]cio/i.test(pessoa?.papel || "");
+
 /** Um compromisso pode ter cópia na agenda de cada participante da casa: uma ref por agenda. */
 export function lerRefsDoGoogle(descricao) {
   return [...String(descricao || "").matchAll(/Ref\. Google: (\S+) (\S+)/g)].map((m) => ({ calendarId: m[1], eventId: m[2] }));
@@ -2952,7 +2955,7 @@ async function consultarUmaAgenda({ data_inicio, data_fim = null, agenda_alvo = 
   const propria = rows.find((a) => a.telefone && matchTelefoneHeloisa(a.telefone, diretor?.telefone));
   const pedida = agenda_alvo ? rows.find((a) => normalizarNome(a.email) === normalizarNome(agenda_alvo) || agendaCitada(a, agenda_alvo)) : propria;
   if (!pedida) return { sucesso: false, erro: agenda_alvo ? `Não achei a agenda "${agenda_alvo}" no cadastro.` : "Você não tem agenda cadastrada comigo." };
-  if (pedida !== propria && !/s[oó]cio|diretor/i.test(diretor?.papel || "")) return { sucesso: false, erro: "Só posso mostrar a sua própria agenda." };
+  if (pedida !== propria && !ehSocio(diretor)) return { sucesso: false, erro: "Só posso mostrar a sua própria agenda." };
 
   let eventos;
   try {
@@ -4844,7 +4847,7 @@ ${REGRAS_DE_ACAO}`;
 
   // Quem fala pelo CRM: só Conrado e Caio têm telefone conhecido aqui.
   const socio = /caio/i.test(userName || "") ? DIRETORES_AUTORIZADOS.caio : cleanUserName === "Conrado" ? DIRETORES_AUTORIZADOS.conrado : null;
-  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null };
+  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null, socio: Boolean(socio) };
   const falasAbertas = [];
   for (let i = previousMessages.length - 1; i > 0 && previousMessages[i].role === "assistant" && temPergunta(previousMessages[i].content); i -= 2) {
     if (previousMessages[i - 1].role === "user") falasAbertas.unshift(previousMessages[i - 1].content);
