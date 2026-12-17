@@ -26,6 +26,7 @@ import {
   GD_DONO,
 } from "./gdClientes/campos.js";
 import { buildCronograma } from "./geracaoDigitalContracts/contractMerge.js";
+import { configAssinatura } from "./geracaoDigitalContracts/assinaturaConfig.js";
 import { dadosDoContratoDaProposta, ehPropostaDeTeste, mensagemDoContrato } from "./geracaoDigitalContracts/contratoDoAceite.js";
 import { sendTextMessageViaEvolution, sendTextViaEvolutionUrl } from "../services/evolution.js";
 import { toWhatsappNumberBr } from "../services/canonicalPhone.js";
@@ -3741,6 +3742,7 @@ Condições: ${condicoes}`;
       await client.query("COMMIT");
       inTransaction = false;
 
+      const pelaAssinaturaEletronica = configAssinatura().modo === "ligada";
       // Modo teste: proposta "[TESTE] ..." grava tudo, mas não avisa ninguém (nem Slack nem WhatsApp).
       if (ehPropostaDeTeste(updatedProposal)) {
         console.log(`[Cartorio GD] [TESTE] aceite de ${id} sem avisos; contrato ${contract?.id || "não gerado"}`);
@@ -3782,7 +3784,11 @@ Condições: ${condicoes}`;
         `O aceite do cliente está gravado e nada foi enviado a ele. Confira a proposta e monte o contrato na tela de contratos:\n` +
         `https://crm.vexoia.com/crm/contratos-gd`;
       // Quadro de pagamento igual ao do PDF (contratoDoAceite.js).
-      const mensagemDiretoria = contract ? mensagemDoContrato(contract) : mensagemContratoPendente;
+      const mensagemDiretoria = !contract ? mensagemContratoPendente :
+        mensagemDoContrato(contract) +
+        (pelaAssinaturaEletronica
+          ? `\n\nPara decidir, abra https://crm.vexoia.com/crm/contratos-gd e escolha *Aprovar e assinar* ou *Devolver para correção*. O cliente só recebe depois da sua assinatura.`
+          : "");
 
       // Busca a instância ativa configurada no tenant ou padrão no banco
       let evolutionInstance =

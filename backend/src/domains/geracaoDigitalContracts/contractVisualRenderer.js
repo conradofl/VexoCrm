@@ -568,7 +568,16 @@ export function drawSignaturesAndWitnesses(doc, dados = {}) {
   const contratanteNome = dados.razao_social || dados.assinatura_contratante || "CONTRATANTE";
   const contratanteRep = dados.representante_nome || dados.responsavel_nome || dados.representante || "";
 
-  const sigY = Math.max(doc.y + 45, 410);
+  let sigY = Math.max(doc.y + 45, 410);
+  // O bloco (linhas + testemunhas) precisa caber acima do rodapé; contrato com muita linha passava por cima dele.
+  if (sigY + 114 > 735) {
+    doc.addPage();
+    sigY = PAGE_METRICS.margins.top + 60;
+  }
+  // Onde a assinatura eletrônica entra: logo acima de cada linha, em % da página (formato do Autentique).
+  const pagina = doc.bufferedPageRange().count;
+  const emPct = (x, y) => ({ x: +((x / doc.page.width) * 100).toFixed(2), y: +((y / doc.page.height) * 100).toFixed(2), z: pagina });
+  doc.assinaturasNoPdf = { contratada: emPct(col1X + 60, sigY - 38), contratante: emPct(col2X + 60, sigY - 38) };
 
   // Assinatura Contratada
   doc.moveTo(col1X, sigY).lineTo(col1X + colW, sigY)
@@ -715,6 +724,7 @@ export async function renderContractPdf(templateConteudo, dados = {}) {
     doc.on("end", () => {
       const pdfData = Buffer.concat(buffers);
       pdfData.pageCount = finalPageCount;
+      pdfData.assinaturas = doc.assinaturasNoPdf || null;
       resolve(pdfData);
     });
   });

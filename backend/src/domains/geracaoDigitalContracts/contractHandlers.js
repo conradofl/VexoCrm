@@ -326,6 +326,27 @@ export async function updateContract(req, res) {
     const { id } = req.params;
     const { dados, status, arquivado, template_id } = req.body;
 
+    let dadosNovos = dados;
+    // Contrato enviado ao Autentique: o texto que está sendo assinado não pode mudar aqui, e "assinado" só com a
+    // confirmação do Autentique (assinaturaService.js), nunca por edição.
+    if (dados !== undefined || status !== undefined || template_id !== undefined) {
+      const { rows: atual } = await db.query(`SELECT status, provider_name, provider_id, dados->'assinatura' AS assinatura, dados->'teste' AS teste, dados->'aprovacao' AS aprovacao FROM gd_contracts WHERE id = $1 AND tenant_id = $2`, [id, tenantId]);
+      if (atual[0]?.provider_name === "autentique" && atual[0].provider_id) {
+        return sendError(res, 409, "CONTRATO_EM_ASSINATURA", "Este contrato já foi enviado para assinatura e não pode ser alterado.");
+      }
+      if (atual[0]?.aprovacao && atual[0].status !== "em_correcao" && (dados !== undefined || template_id !== undefined)) {
+        return sendError(res, 409, "CONTRATO_APROVADO", "Esta versão já foi aprovada pelo Caio e não pode ser alterada. Para mudar, use Devolver para correção.");
+      }
+      // Histórico da assinatura e marca de teste são do servidor: a tela não apaga nem inventa.
+      if (dados && typeof dados === "object" && (atual[0]?.assinatura || atual[0]?.teste != null || dados.assinatura || dados.teste !== undefined)) {
+        dadosNovos = { ...dados };
+        delete dadosNovos.assinatura;
+        delete dadosNovos.teste;
+        if (atual[0]?.assinatura) dadosNovos.assinatura = atual[0].assinatura;
+        if (atual[0]?.teste != null) dadosNovos.teste = atual[0].teste;
+      }
+    }
+
     const { rows } = await db.query(
       `UPDATE gd_contracts
        SET dados = COALESCE($1, dados),
@@ -336,7 +357,7 @@ export async function updateContract(req, res) {
        WHERE id = $5 AND tenant_id = $6
        RETURNING *`,
       [
-        dados,
+        dadosNovos,
         status,
         typeof arquivado === "boolean" ? arquivado : null,
         template_id !== undefined ? template_id : null,
@@ -497,7 +518,7 @@ async function finalizeContractPdfResponse(res, tenantId, id, dados, pdfData) {
   // devolve o PDF direto para download/visualização no navegador.
   await db.query(
     `UPDATE gd_contracts
-     SET status = CASE WHEN status = 'assinado' THEN status ELSE 'gerado' END,
+     SET status = CASE WHEN status IN ('assinado', 'aguardando_assinatura', 'em_correcao') THEN status ELSE 'gerado' END,
          updated_at = NOW()
      WHERE id = $1 AND (tenant_id = $2 OR tenant_id = '00000000-0000-0000-0000-000000000000')`,
     [id, tenantId]
@@ -546,7 +567,7 @@ export async function uploadSignedContract(req, res) {
     }
 
     const { rows: contractRows } = await db.query(
-      "SELECT id, tenant_id, empresa, dados, status, signed_file_path, signed_file_name, signed_uploaded_at, signed_uploaded_by, signed_file_history FROM public.gd_contracts WHERE id = $1 AND tenant_id = $2",
+      "SELECT id, tenant_id, dados, status, provider_name, provider_id, signed_file_path, signed_file_name, signed_uploaded_at, signed_uploaded_by, signed_file_history FROM public.gd_contracts WHERE id = $1 AND tenant_id = $2",
       [id, tenantId]
     );
 
@@ -555,6 +576,10 @@ export async function uploadSignedContract(req, res) {
     }
 
     const contract = contractRows[0];
+
+    if (contract.provider_name === "autentique" && contract.provider_id) {
+      return sendError(res, 409, "CONTRATO_EM_ASSINATURA", "Este contrato está no Autentique: o PDF assinado entra sozinho quando todos assinarem.");
+    }
 
     const rawFileName = req.headers["x-file-name"] || req.query.filename || "contrato-assinado.pdf";
     let originalFileName = "contrato-assinado.pdf";
@@ -615,34 +640,8 @@ export async function uploadSignedContract(req, res) {
       ]
     );
 
-    // Dispara criação automática de pastas e grupos se houver cliente GD correspondente
-    (async () => {
-      try {
-        const dadosObj = typeof contract.dados === "string" ? JSON.parse(contract.dados) : (contract.dados || {});
-        const cnpjLimpo = String(dadosObj?.contratante_cnpj || "").replace(/\D/g, "");
-        const nomeEmpresa = String(contract.empresa || dadosObj?.contratante_razao_social || dadosObj?.empresa || "").trim();
-        if (cnpjLimpo || nomeEmpresa) {
-          const { rows: clientes } = await db.query(
-            `SELECT id, nome, grupo_cliente_jid FROM public.gd_clientes
-             WHERE ($1 <> '' AND cnpj = $1) OR ($2 <> '' AND nome ILIKE $3)
-             LIMIT 1`,
-            [cnpjLimpo, nomeEmpresa, `%${nomeEmpresa}%`]
-          );
-          if (clientes.length > 0 && !clientes[0].grupo_cliente_jid) {
-            console.log(`[Contrato Assinado] Disparando onboarding de Drive e Grupos para ${clientes[0].nome}...`);
-            const baseUrl = process.env.INTERNAL_API_URL || process.env.VITE_API_BASE_URL || "http://127.0.0.1:3001";
-            fetch(`${baseUrl}/api/gd/clientes/${clientes[0].id}/onboarding/whatsapp-groups`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json", Authorization: req.headers.authorization || "" },
-              body: JSON.stringify({ force: false }),
-            }).catch((e) => console.warn("[Onboarding Auto] Erro ao chamar webhook:", e.message));
-          }
-        }
-      } catch (err) {
-        console.warn("[Onboarding Auto] Falha ao verificar cliente para grupos:", err.message);
-      }
-    })();
-
+    // Subir o PDF só guarda o contrato. Pasta, grupos e mensagens nunca saem daqui: só com a confirmação de um diretor
+    // (Conrado, 17/12/2026). A criação automática que existia aqui falava com o cliente sem ninguém ver o texto.
     res.status(200).json(updatedRows[0]);
   } catch (error) {
     console.error("[uploadSignedContract] Error:", error);

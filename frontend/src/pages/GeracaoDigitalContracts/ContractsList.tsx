@@ -35,6 +35,7 @@ import { useViewMode } from "@/hooks/useViewMode";
 import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { RecordView, type RecordCardState, type RecordField } from "@/components/records/RecordView";
 import { useSendContractToJuridico } from "@/hooks/useJuridico";
+import { AssinaturaContrato, useConfigAssinatura } from "./AssinaturaContrato";
 
 const PAGE_SIZE = 20;
 
@@ -46,6 +47,8 @@ function getStatusConfig(status: string) {
       return { label: "Gerado", color: "bg-purple-100 text-purple-800", icon: FileText };
     case "aguardando_assinatura":
       return { label: "Aguardando Assinatura", color: "bg-blue-100 text-blue-800", icon: Send };
+    case "em_correcao":
+      return { label: "Em correção", color: "bg-amber-100 text-amber-800", icon: Pencil };
     case "em_revisao_juridico":
       return { label: "No Jurídico", color: "bg-indigo-100 text-indigo-800", icon: Send };
     case "assinado":
@@ -79,6 +82,7 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
   const uploadSignedContract = useUploadSignedContract();
   const enviarJuridico = useSendContractToJuridico();
   const { getIdToken, clientId } = useAuth();
+  const { data: configAssinatura } = useConfigAssinatura();
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadingSignedId, setDownloadingSignedId] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
@@ -316,7 +320,10 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
 
   // Cada botão do contrato, separado, para a MESMA ação aparecer onde fizer sentido: no cartão aberto (todos),
   // na linha da lista (só as de uso diário) e na linha aberta (as demais).
-  const botoesAssinado = (contract: any, compact = false) => (
+  // No Autentique: o PDF assinado entra sozinho, então não há o que subir à mão.
+  const noAutentique = (contract: any) => contract.provider_name === "autentique" && Boolean(contract.provider_id);
+
+  const botoesAssinado = (contract: any, compact = false) => noAutentique(contract) && !contract.signed_file_path ? null : (
     <>
       {/* Botões do contrato assinado (upload, download, substituir) */}
       {contract.signed_file_path ? (
@@ -430,10 +437,11 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
   /** Cartão aberto: todas as ações, na ordem de sempre. */
   const acoes = (contract: any, compact = false) => (
     <>
+      <AssinaturaContrato contract={contract} config={configAssinatura} />
       {botoesAssinado(contract, compact)}
       {botaoJuridico(contract, compact)}
       {botaoNotificarDiretoria(contract, compact)}
-      {botaoEditar(contract, compact)}
+      {!noAutentique(contract) && botaoEditar(contract, compact)}
       {botaoPdf(contract, compact)}
       {botaoArquivar(contract, compact)}
     </>
@@ -450,9 +458,10 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
   /** O resto (assinado, notificar diretoria, editar, arquivar): ao expandir a linha. */
   const acoesSecundarias = (contract: any, compact = false) => (
     <>
+      <AssinaturaContrato contract={contract} config={configAssinatura} />
       {botoesAssinado(contract, compact)}
       {botaoNotificarDiretoria(contract, compact)}
-      {botaoEditar(contract, compact)}
+      {!noAutentique(contract) && botaoEditar(contract, compact)}
       {botaoArquivar(contract, compact)}
     </>
   );

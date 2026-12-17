@@ -474,38 +474,6 @@ describe("Peça 2 — Testes de Contrato Standalone e Reabertura de Proposta", (
     });
   });
 
-  describe("2.2 & 2.1 — Webhook ZapSign sem proposal_id", () => {
-    it("Webhook não quebra e não tenta atualizar proposta se proposal_id for null", async () => {
-      const queries = [];
-      const mockPool = {
-        query: vi.fn(async (sql, params) => {
-          queries.push({ sql, params });
-          if (sql.includes("UPDATE gd_contracts")) {
-            return { rows: [{ proposal_id: null, tenant_id: VALID_TENANT_UUID }] };
-          }
-          return { rows: [] };
-        }),
-      };
-      _setPgDatabasePoolForTesting(mockPool);
-
-      // Simulação do webhook zapsign
-      const providerId = "doc-zapsign-123";
-      const { rows } = await mockPool.query(
-        `UPDATE gd_contracts SET status = 'assinado' WHERE provider_id = $1 RETURNING proposal_id, tenant_id`,
-        [providerId]
-      );
-      const { proposal_id, tenant_id } = rows[0];
-      if (proposal_id) {
-        await mockPool.query(`UPDATE gd_proposals SET status = 'fechada' WHERE id = $1`, [proposal_id]);
-      }
-
-      expect(queries).toHaveLength(1);
-      expect(queries[0].sql).toContain("UPDATE gd_contracts");
-      // Nenhuma query em gd_proposals foi executada
-      expect(queries.some((q) => q.sql.includes("gd_proposals"))).toBe(false);
-    });
-  });
-
   describe("2.5 — Varredura de placeholders e geração de PDF sem marcadores vazios", () => {
     function extractPdfText(pdfBuffer) {
       let fullDecompressed = "";
