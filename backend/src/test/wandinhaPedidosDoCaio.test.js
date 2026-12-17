@@ -369,6 +369,113 @@ describe("Os dois diretores têm o mesmo comportamento", () => {
   });
 });
 
+// Regra do Conrado (17/12/2026): quem decide a agenda é a expressão usada, no código. A IA aqui sempre chuta errado de
+// propósito (agenda_alvo "Conrado"), e o resultado tem de ser o que a pessoa falou.
+describe("Em qual agenda: a expressão da pessoa decide", () => {
+  const GD = "mrkgeracaodigital@gmail.com"; // o nome real importa: já foi lido como "chama a diretoria toda"
+  const CADASTRO = [
+    { nome: "Conrado Teste", telefone: "5534911110001", email: "conrado@teste.com" },
+    { nome: "Caio Teste", telefone: "5534911110002", email: "caio@teste.com" },
+  ];
+  beforeEach(async () => {
+    await db.query("INSERT INTO public.heloisa_agendas (nome, email, telefone) VALUES ('Geração Digital', $1, NULL)", [GD]);
+    for (const d of CADASTRO) {
+      await db.query("INSERT INTO public.heloisa_usuarios_autorizados (client_id, nome, telefone, papel) VALUES ('geracao-digital', $1, $2, 'Diretor / Sócio')", [d.nome, d.telefone]);
+      await db.query("INSERT INTO public.heloisa_agendas (nome, email, telefone) VALUES ($1, $2, $3)", [d.nome, d.email, d.telefone]);
+    }
+    google.semConvite = true;
+  });
+  afterEach(() => db.exec("DELETE FROM public.heloisa_usuarios_autorizados; DELETE FROM public.heloisa_agendas;"));
+  const onde = () => [...google.eventos.values()].map((e) => e.agenda).sort();
+  const errada = () => chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-18 15:00", agenda_alvo: "Conrado", participantes_extras: "Conrado, Caio" }]);
+
+  describe.each(CADASTRO)("$nome", ({ telefone, email }) => {
+    const de = (texto, x = {}) => processarMensagemHeloisa({ phone: telefone, texto, instanceName: "vexo-adm-wandinha-gd", pool, ...x });
+    const casos = [
+      ["salva na minha agenda: dentista sexta 15h", [email]],
+      ["salva na agenda da GD: dentista sexta 15h", [GD]],
+      ["marca na agenda da agência dentista sexta 15h", [GD]],
+      ["coloca na agenda da Geração Digital dentista sexta 15h", [GD]],
+      ["agenda MRK, dentista sexta 15h", [GD]],
+      ["marca dentista sexta 15h nas duas", [email, GD]],
+      ["dentista sexta 15h na minha e na da GD", [email, GD]],
+      ["marca na agenda do Caio dentista sexta 15h", ["caio@teste.com"]],
+      ["marca na minha agenda da GD dentista sexta 15h", [GD]],
+    ];
+    it.each(casos)("texto: %s", async (frase, esperado) => {
+      ia = [errada(), fala("Marquei!")];
+      const r = await de(frase);
+      expect(onde()).toEqual([...esperado].sort());
+      // Diz em qual agenda ficou, com um link por agenda, lido de volta.
+      expect(r.resposta.match(/calendar\/event\?eid=/g)).toHaveLength(esperado.length);
+      expect(r.resposta).toContain("Marcado na agenda de");
+    });
+
+    it.each(casos)("áudio transcrito: %s", async (frase, esperado) => {
+      transcribeAudio.mockImplementation(async (_b, _m, o) => (o?.reserva ? `Oi, Vandinha, ${frase}.` : null));
+      ia = [errada(), fala("Marquei!")];
+      await de("[áudio]", { audioBase64: "AAAA", audioFalhou: true });
+      expect(onde()).toEqual([...esperado].sort());
+    });
+
+    it.each([["na minha", [email]], ["na da GD", [GD]], ["GD", [GD]], ["nas duas", [email, GD]]])("não disse qual: pergunta, espera e marca em %j", async (resposta, esperado) => {
+      ia = [errada(), fala("Marquei!")];
+      const r = await de("marca dentista sexta 15h");
+      expect(r.resposta).toBe("Na sua agenda ou na da GD?");
+      expect(google.eventos.size).toBe(0);
+      ia = [errada(), fala("Marquei!")];
+      await de(resposta);
+      expect(onde()).toEqual([...esperado].sort());
+    });
+
+    it("agenda desconhecida: pergunta, não chuta", async () => {
+      ia = [errada(), fala("Marquei!")];
+      const r = await de("marca na agenda do Roberto dentista sexta 15h");
+      expect(r.resposta).toContain('Não tenho a agenda "roberto"');
+      expect(google.eventos.size).toBe(0);
+    });
+
+    it("consultar, mudar e cancelar seguem a mesma regra", async () => {
+      ia = [errada(), fala("ok")];
+      await de("marca dentista sexta 15h nas duas");
+      ia = [chama(["consultar_agenda", { data_inicio: "2026-12-18" }]), fala("x")];
+      expect((await de("o que tem na sexta?")).resposta).toBe("Na sua agenda ou na da GD?");
+      ia = [chama(["consultar_agenda", { data_inicio: "2026-12-18", agenda_alvo: "Conrado" }]), fala("x")];
+      expect((await de("o que tem na agenda da GD na sexta?")).resposta).toMatch(/^Agenda de Geração Digital.*\n• .*15:00 às 16:00: Dentista$/);
+
+      ia = [chama(["atualizar_compromisso", { termo_busca: "Dentista", nova_hora_inicio: "16:00" }]), fala("x")];
+      const m = await de("muda o dentista da agenda da GD para 16h");
+      expect(m.resposta).toContain(GD);
+      const hora = (a) => [...google.eventos.values()].find((e) => e.agenda === a)?.start.dateTime;
+      expect(hora(GD)).toBe("2026-12-18T19:00:00.000Z");
+      expect(hora(email)).toBe("2026-12-18T18:00:00.000Z");
+
+      ia = [chama(["cancelar_compromisso", { termo_ou_titulo: "Dentista" }]), fala("x")];
+      expect((await de("cancela o dentista")).resposta).toBe("Na sua agenda ou na da GD?");
+      ia = [chama(["cancelar_compromisso", { termo_ou_titulo: "Dentista" }]), fala("x")];
+      const c = await de("cancela o dentista da agenda da GD, deixa o resto");
+      expect(onde()).toEqual([email]);
+      expect(c.resposta).toContain("Continua em outra agenda");
+      ia = [chama(["cancelar_compromisso", { termo_ou_titulo: "Dentista" }]), fala("x")];
+      await de("agora cancela o dentista da minha agenda");
+      expect(google.eventos.size).toBe(0);
+      expect((await db.query("SELECT 1 FROM public.events")).rows).toHaveLength(0);
+    });
+
+    it("dois compromissos, cada um numa agenda: não mistura", async () => {
+      ia = [
+        chama(
+          ["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-18 10:00", agenda_alvo: email.startsWith("caio") ? "Caio" : "Conrado" }],
+          ["agendar_compromisso", { titulo: "Reunião de pauta", data_hora: "2026-12-18 15:00", agenda_alvo: "GD" }]
+        ),
+        fala("ok"),
+      ];
+      await de("dentista sexta 10h na minha agenda e reunião de pauta 15h na agenda da GD");
+      expect([...google.eventos.values()].map((e) => [e.summary, e.agenda])).toEqual([["Dentista", email], ["Reunião de pauta", GD]]);
+    });
+  });
+});
+
 describe("Link do Meet nunca é inventado", () => {
   const reuniao = ["agendar_compromisso", { titulo: "Reunião com Conrado", data_hora: "2026-12-17 19:00", participantes_extras: "com o Conrado" }];
 
@@ -426,7 +533,7 @@ describe("Só o código conta o que foi feito", () => {
   it("[ÁUDIO 16/12 17:59] 'reunião com o Conrado': convite recusado, então grava na agenda dos dois; cancelar tira das duas", async () => {
     google.semConvite = true;
     ia = [chama(["agendar_compromisso", { titulo: "Reunião", data_hora: "2026-12-17 18:30", participantes_extras: "Conrado" }]), fala("ok")];
-    const r = await pedir("agenda uma reunião às 18h30 com o Conrado");
+    const r = await pedir("marca na minha agenda uma reunião às 18h30 com o Conrado");
     expect(agendas()).toEqual([AGENDA_CAIO, "conradofl@gmail.com"]);
     expect(r.resposta).toContain("Marcado na agenda de Caio Almeida e na de Conrado Finzi");
     expect(r.resposta).not.toContain("Não entrou na agenda");
@@ -446,9 +553,9 @@ describe("Só o código conta o que foi feito", () => {
 
   it("consulta de agenda responde com o que está no Google, não com o texto da IA", async () => {
     ia = [chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-17 10:00" }]), fala("ok")];
-    await pedir("marca dentista amanhã 10h");
+    await pedir("marca dentista na minha agenda amanhã 10h");
     ia = [chama(["consultar_agenda", { data_inicio: "2026-12-17" }]), fala("Você tem três reuniões amanhã.")];
-    const r = await pedir("o que eu tenho amanhã?");
+    const r = await pedir("o que eu tenho na minha agenda amanhã?");
     expect(r.resposta).toMatch(/Agenda de Caio Almeida.*\n• .*10:00 às 11:00: Dentista/);
     expect(r.resposta).not.toContain("três reuniões");
   });

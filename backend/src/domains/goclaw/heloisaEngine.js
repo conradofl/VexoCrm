@@ -49,8 +49,10 @@ import { dormirInterrompivel } from "../../services/shutdownSignal.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 import { aplicarAjusteDoCaio } from "../geracaoDigitalContracts/contratoDoAceite.js";
 import {
+  PERGUNTA_DA_AGENDA,
   REGRAS_DE_ACAO,
   afirmaQueFez,
+  agendasDoPedido,
   carregarHistorico,
   contatoSolto,
   encerrarConfirmacao,
@@ -61,6 +63,7 @@ import {
   respostaDosFatos,
   resumoDasFerramentas,
   telefoneLegivel,
+  temPergunta,
   temOrdemDeEnvio,
   textoDeConfirmacao,
 } from "./wandinhaConversa.js";
@@ -965,6 +968,7 @@ export async function executarAgendarCompromisso(
     local_ou_link,
     participantes_extras,
     agenda_alvo,
+    agendas = [],
   },
   pool = pgDatabasePool,
   instanceName = INSTANCIA_PADRAO_VEXO_ADM,
@@ -1075,7 +1079,8 @@ export async function executarAgendarCompromisso(
     const extrasStr = String(participantes_extras || "").trim();
     const tituloStr = String(titulo || "").trim();
     const targetHint = String(agenda_alvo || "").trim();
-    const textoCompleto = `${tituloStr} ${extrasStr} ${targetHint}`;
+    // Agenda já decidida pela fala: o e-mail dela (mrkgeracaodigital@...) não é pedido para convidar a diretoria toda.
+    const textoCompleto = `${tituloStr} ${extrasStr} ${agendas.length > 0 ? "" : targetHint}`;
     const emailsExtras = extrasStr.match(emailRegex) || [];
     const emailsNoTitulo = tituloStr.match(emailRegex) || [];
     const emailsNoAlvo = targetHint.match(emailRegex) || [];
@@ -1211,6 +1216,8 @@ export async function executarAgendarCompromisso(
       }
     }
 
+    for (const em of agendas) if (!listaParticipantesFinal.includes(em)) listaParticipantesFinal.push(em);
+
     // 3. Integração Real com Google Calendar (cria evento com Google Meet e convites)
     let meetUrl = (local_ou_link || "").trim();
     let calResult = null;
@@ -1255,7 +1262,7 @@ export async function executarAgendarCompromisso(
       return {
         sucesso: false,
         erro:
-          `NÃO consegui marcar "${tit}" (${quando}) na agenda de ${dono}. ` +
+          `NÃO consegui marcar "${tit}" (${quando}) na agenda de ${dono}${agendas.length > 1 ? " e também não marquei na outra" : ""}. ` +
           (semPermissao
             ? `O Google só me deixa ler essa agenda. Para eu gravar sozinha, ela precisa ser compartilhada com ${process.env.FIREBASE_CLIENT_EMAIL || "a conta do Vexo"} na opção "Fazer alterações nos eventos". `
             : "O Google Agenda não confirmou o evento. ") +
@@ -1270,8 +1277,9 @@ export async function executarAgendarCompromisso(
     const nomeDaAgenda = (email) => agendasAtivas.find((a) => String(a.email || "").toLowerCase() === String(email).toLowerCase())?.nome || email;
     const copias = [];
     const semCopia = [];
-    if (calResult.convitesEnviados === false) {
-      for (const email of listaParticipantesFinal.filter((e) => e !== emailAlvo)) {
+    {
+      const precisaDeCopia = (e) => e !== emailAlvo && (calResult.convitesEnviados === false || agendas.includes(e));
+      for (const email of listaParticipantesFinal.filter(precisaDeCopia)) {
         const daCasa = agendasAtivas.some((a) => String(a.email || "").toLowerCase() === email.toLowerCase());
         const copia = daCasa
           ? await createBriefingCalendarEvent({
@@ -1281,7 +1289,7 @@ export async function executarAgendarCompromisso(
             }).catch((e) => ({ calendarError: e.message }))
           : null;
         const provada = copia && !copia.calendarError && (await conferirEventoNoCalendar({ calendarId: email, eventId: copia.eventId })).existe;
-        if (provada) copias.push({ email, eventId: copia.eventId });
+        if (provada) copias.push({ email, eventId: copia.eventId, link: copia.htmlLink || null });
         else semCopia.push(email);
       }
     }
@@ -1449,7 +1457,8 @@ _Reunião registrada no Vexo OS._`;
       mensagem:
         `Marcado na agenda de ${[emailAlvo, ...copias.map((c) => c.email)].map(nomeDaAgenda).join(" e na de ")}: *${tit}*, ${dataFormatada} (${duracaoMinutosFinal} min).` +
         (meetUrl ? `\n🔗 *Google Meet:* ${meetUrl}` : "") +
-        (sincronizado ? `\nConferi no Google Agenda${conferencia.link ? `: ${conferencia.link}` : "."}` : `\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}`),
+        (sincronizado
+          ? [{ email: emailAlvo, link: conferencia.link }, ...copias].map((c) => `\nConferi na agenda de ${nomeDaAgenda(c.email)}${c.link ? `: ${c.link}` : "."}`).join("") : `\n📅 *Adicionar ao Google Agenda:* ${googleCalendarLink}`),
       aviso_usuario: avisoUsuario,
     };
   } catch (err) {
@@ -1459,7 +1468,7 @@ _Reunião registrada no Vexo OS._`;
 }
 
 export async function executarCancelarCompromisso(
-  { termo_ou_titulo, data_hora, cancelar_todos_posteriores = false },
+  { termo_ou_titulo, data_hora, cancelar_todos_posteriores = false, agendas = [] },
   pool = pgDatabasePool,
   instanceName = INSTANCIA_PADRAO_VEXO_ADM,
   diretorSolicitante = null
@@ -1492,14 +1501,8 @@ export async function executarCancelarCompromisso(
             params.push(dataFiltroIso);
             sql += ` AND date >= $${params.length}`;
           } else {
-            const dataBase = new Date(dataFiltroIso);
-            const diaInicio = new Date(dataBase);
-            diaInicio.setHours(0, 0, 0, 0);
-            const diaFim = new Date(dataBase);
-            diaFim.setHours(23, 59, 59, 999);
-
-            params.push(diaInicio.toISOString());
-            params.push(diaFim.toISOString());
+            const dia = new Date(dataFiltroIso).toLocaleDateString("en-CA", { timeZone: /^\d{4}-\d{2}-\d{2}$/.test(String(data_hora).trim()) ? "UTC" : "America/Sao_Paulo" });
+            params.push(`${dia}T00:00:00-03:00`, `${dia}T23:59:59-03:00`);
             sql += ` AND date >= $${params.length - 1} AND date <= $${params.length}`;
           }
         }
@@ -1512,12 +1515,16 @@ export async function executarCancelarCompromisso(
       }
     }
 
+    const naAgendaPedida = (ref) => agendas.length === 0 || agendas.includes(ref.calendarId.toLowerCase());
+    if (agendas.length > 0) eventosEncontrados = eventosEncontrados.filter((e) => lerRefsDoGoogle(e.description).some(naAgendaPedida));
+
     if (eventosEncontrados.length === 0) {
       return {
         sucesso: true,
         cancelados: 0,
         mensagem:
-          "Não encontrei nenhuma reunião agendada para esse horário na sua agenda oficial. Lembre-se que blocos de disponibilidade da 'Página de agendamento de horário' podem ser ocultados desmarcando a caixinha na barra lateral do Google Agenda.",
+          (agendas.length > 0 ? `Não encontrei nenhuma reunião agendada por mim com esse nome ou dia em ${agendas.join(" e ")}. ` : "Não encontrei nenhuma reunião agendada para esse horário na sua agenda oficial. ") +
+          "Lembre-se que blocos de disponibilidade da 'Página de agendamento de horário' podem ser ocultados desmarcando a caixinha na barra lateral do Google Agenda. Só consigo cancelar o que eu mesma marquei.",
       };
     }
 
@@ -1525,10 +1532,13 @@ export async function executarCancelarCompromisso(
     const nomesCancelados = [];
     const foraDoGoogle = [];
     const falhasNoGoogle = [];
+    const continuam = [];
 
     for (const evt of eventosEncontrados) {
       // 1. Exclui do Google Agenda pelo id de lá. Se o Google recusar, o compromisso continua no Vexo.
-      const refs = lerRefsDoGoogle(evt.description);
+      const todas = lerRefsDoGoogle(evt.description);
+      const refs = todas.filter(naAgendaPedida);
+      const ficam = todas.filter((ref) => !naAgendaPedida(ref));
       if (refs.length === 0) foraDoGoogle.push(evt.name);
       let recusou = false;
       for (const ref of refs) {
@@ -1546,7 +1556,14 @@ export async function executarCancelarCompromisso(
       // 2. Exclui de public.events
       if (pool && typeof pool.query === "function") {
         try {
-          await pool.query(`DELETE FROM public.events WHERE id = $1`, [evt.id]);
+          if (ficam.length > 0) {
+            // Saiu só da agenda pedida: o compromisso continua existindo na outra.
+            const descricao = refs.reduce((d, ref) => d.replace(refDoGoogle(ref.calendarId, ref.eventId), "").trim(), evt.description);
+            await pool.query("UPDATE public.events SET description = $1, updated_at = NOW() WHERE id = $2", [descricao, evt.id]);
+            continuam.push(`${evt.name} (${ficam.map((f) => f.calendarId).join(", ")})`);
+          } else {
+            await pool.query(`DELETE FROM public.events WHERE id = $1`, [evt.id]);
+          }
           totalCancelados++;
           nomesCancelados.push(evt.name);
         } catch (eDel) {
@@ -1571,7 +1588,8 @@ export async function executarCancelarCompromisso(
       eventos: nomesCancelados,
       mensagem: foraDoGoogle.length
         ? `Reunião cancelada com sucesso no Vexo (${totalCancelados} compromisso(s)). ⚠️ Não achei a ligação com o Google Agenda de: ${foraDoGoogle.join(", ")}. Confere lá se ainda aparece.`
-        : `Reunião cancelada com sucesso na sua agenda e no sistema (${totalCancelados} compromisso(s) removido(s)).`,
+        : `Reunião cancelada com sucesso ${agendas.length > 0 ? `na agenda ${agendas.join(" e ")}` : "na sua agenda e no sistema"}: ${nomesCancelados.join(", ")}.` +
+          (continuam.length > 0 ? `\nContinua em outra agenda: ${continuam.join("; ")}.` : ""),
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao cancelar compromisso:", err);
@@ -1594,6 +1612,7 @@ export async function executarAtualizarCompromisso(
     nova_duracao_minutos,
     agenda_alvo,
     evento_id,
+    agendas = [],
   },
   pool = pgDatabasePool,
   instanceName = INSTANCIA_PADRAO_VEXO_ADM,
@@ -1629,8 +1648,10 @@ export async function executarAtualizarCompromisso(
       eventos = resSelect.rows || [];
     }
 
+    const naAgendaPedida = (ref) => agendas.length === 0 || agendas.includes(ref.calendarId.toLowerCase());
+    if (agendas.length > 0) eventos = eventos.filter((e) => lerRefsDoGoogle(e.description).some(naAgendaPedida));
     if (eventos.length === 0) {
-      return { sucesso: false, erro: `Não achei o compromisso "${termo_busca || data || evento_id || ""}" para mudar. Nada foi alterado.` };
+      return { sucesso: false, erro: `Não achei entre os que eu marquei${agendas.length > 0 ? ` em ${agendas.join(" e ")}` : ""} o compromisso "${termo_busca || data || evento_id || ""}" para mudar. Nada foi alterado.` };
     }
     if (!evento_id && !termo_busca && !data) {
       return { sucesso: false, erro: "Não mudei nada: me diz qual compromisso (nome ou dia)." };
@@ -1644,9 +1665,10 @@ export async function executarAtualizarCompromisso(
     const diaDe = (d) => new Date(d).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
 
     let atualizados = 0;
+    const links = [];
     const falharam = [];
     for (const evt of eventos) {
-      const refs = lerRefsDoGoogle(evt.description);
+      const refs = lerRefsDoGoogle(evt.description).filter(naAgendaPedida);
       const ref = refs[0] || null;
       // Cada compromisso fica no seu próprio dia, a não ser que o pedido traga um dia novo.
       const dia = nova_data || diaDe(evt.date);
@@ -1672,6 +1694,11 @@ export async function executarAtualizarCompromisso(
           title: novo_titulo || evt.name,
         }).catch((errCal) => ({ success: false, error: errCal.message }));
         if (!um?.success || um.fallback) r = um || { success: false };
+        else if (refs.length > 0) {
+          const lido = await conferirEventoNoCalendar(destino);
+          if (!lido.existe || (startIso && lido.inicio && new Date(lido.inicio).getTime() !== new Date(startIso).getTime())) r = { success: false, error: "o Google não confirmou a mudança" };
+          else if (lido.link) links.push(lido.link);
+        }
       }
       if (!r?.success || r.fallback) {
         falharam.push(evt.name);
@@ -1697,7 +1724,10 @@ export async function executarAtualizarCompromisso(
     return {
       sucesso: true,
       atualizados,
-      mensagem: `Compromisso(s) localizado(s) e horário ajustado com sucesso para ${nova_hora_inicio || ""}${nova_hora_fim ? " às " + nova_hora_fim : ""}.`,
+      mensagem:
+        `Compromisso(s) localizado(s) e horário ajustado com sucesso para ${nova_hora_inicio || ""}${nova_hora_fim ? " às " + nova_hora_fim : ""}${nova_data ? ` em ${nova_data.split("-").reverse().join("/")}` : ""}` +
+        `${agendas.length > 0 ? ` na agenda ${agendas.join(" e ")}` : ""}.` +
+        links.map((l) => `\nConferi: ${l}`).join(""),
       eventos,
     };
   } catch (err) {
@@ -2884,7 +2914,16 @@ export async function executarAjustarContrato(args = {}, pool = pgDatabasePool, 
 }
 
 /** O que está marcado na agenda, lido do Google. Sócio consulta qualquer agenda da casa; os demais, só a própria. */
-export async function executarConsultarAgenda({ data_inicio, data_fim = null, agenda_alvo = null }, pool = pgDatabasePool, diretor = null) {
+export async function executarConsultarAgenda(args, pool = pgDatabasePool, diretor = null) {
+  if (args.agendas?.length > 1) {
+    const partes = [];
+    for (const email of args.agendas) partes.push(await consultarUmaAgenda({ ...args, agenda_alvo: email }, pool, diretor));
+    return { sucesso: partes.some((p) => p.sucesso), mensagem: partes.map((p) => p.mensagem || `⚠️ ${p.erro}`).join("\n\n"), erro: partes[0].erro };
+  }
+  return consultarUmaAgenda(args, pool, diretor);
+}
+
+async function consultarUmaAgenda({ data_inicio, data_fim = null, agenda_alvo = null }, pool, diretor) {
   const dia = String(data_inicio || "").match(/^\d{4}-\d{2}-\d{2}/)?.[0];
   const ultimo = String(data_fim || data_inicio || "").match(/^\d{4}-\d{2}-\d{2}/)?.[0];
   if (!dia || !ultimo || ultimo < dia) return { sucesso: false, corrigivel: true, erro: "Não consultei a agenda: informe o dia em AAAA-MM-DD." };
@@ -4045,6 +4084,48 @@ async function executarFerramentaHeloisa(fnName, args, { pool, instanceName, dir
   }
 }
 
+const FERRAMENTAS_DE_AGENDA = new Set(["agendar_compromisso", "atualizar_compromisso", "cancelar_compromisso", "consultar_agenda"]);
+
+async function lerAgendasDaCasa(pool) {
+  const { rows } = await pool.query("SELECT nome, email, telefone FROM public.heloisa_agendas WHERE ativo = true ORDER BY created_at ASC").catch(() => ({ rows: [] }));
+  return rows || [];
+}
+
+/**
+ * Agenda certa pela fala de quem pediu. Devolve { recusa } quando não dá para saber, ou completa os argumentos com
+ * `agendas` (e-mails). Sem cadastro de agendas não há o que decidir: segue como antes.
+ */
+async function escolherAgendas(fnName, args, ctx) {
+  const cadastro = await lerAgendasDaCasa(ctx.pool);
+  if (cadastro.length === 0) return {};
+  const propria = cadastro.find((a) => a.telefone && matchTelefoneHeloisa(a.telefone, ctx.diretor?.telefone));
+  const { emails, desconhecida } = agendasDoPedido(ctx.pedido, cadastro, propria?.email || null);
+  const perguntar = (pergunta) => ({ recusa: { sucesso: false, pergunta, erro: pergunta } });
+  if (desconhecida) return perguntar(`Não tenho a agenda "${desconhecida}" no cadastro. ${PERGUNTA_DA_AGENDA}`);
+  if (emails.length === 0) return perguntar(PERGUNTA_DA_AGENDA);
+
+  let agendas = emails;
+  // Dois compromissos no mesmo pedido, cada um numa agenda: aí vale a agenda que a IA ligou a cada um, se foi falada.
+  if (emails.length > 1 && ctx.compromissosNaRodada > 1 && args.agenda_alvo) {
+    const citadas = cadastro.filter((a) => emails.includes(String(a.email).toLowerCase()) && agendaCitada(a, args.agenda_alvo)).map((a) => a.email.toLowerCase());
+    if (citadas.length > 0) agendas = citadas;
+  }
+  if (fnName === "agendar_compromisso") {
+    // A IA às vezes chama uma vez por agenda; o compromisso é um só e o código já grava em todas.
+    const chave = `${args.data_hora}|${normalizarNome(args.titulo).slice(0, 12)}`;
+    ctx.marcados ??= new Set();
+    if (ctx.marcados.has(chave)) return { recusa: { sucesso: true, repetida: true } };
+    ctx.marcados.add(chave);
+  }
+  // Pessoa da casa só entra como participante se foi falada: em "nas duas", a IA punha o outro diretor por conta própria.
+  const participantes_extras = String(args.participantes_extras || "")
+    .split(/,|;/)
+    .filter((nome) => !cadastro.some((a) => agendaCitada(a, nome) && !agendaCitada(a, ctx.pedido)))
+    .join(",")
+    .trim();
+  return { args: { ...args, participantes_extras, agenda_alvo: agendas[0], agendas } };
+}
+
 /** Executa, ou deixa aguardando o "sim", uma chamada de ferramenta pedida pela IA. Nunca lança. */
 async function rodarFerramenta(tc, ctx) {
   const fnName = tc.function?.name;
@@ -4061,6 +4142,11 @@ async function rodarFerramenta(tc, ctx) {
     if (preparo?.envio) {
       ctx.aguardando.push(preparo.envio);
       return { name: fnName, args, resultado: { enviado: false, aguardando_confirmacao: true, aviso: "NÃO foi enviado. O sistema vai pedir a confirmação." } };
+    }
+    if (FERRAMENTAS_DE_AGENDA.has(fnName)) {
+      const escolha = await escolherAgendas(fnName, args, ctx);
+      if (escolha.recusa) return { name: fnName, args, resultado: escolha.recusa };
+      if (escolha.args) args = escolha.args;
     }
     return { name: fnName, args, resultado: await executarFerramentaHeloisa(fnName, args, ctx) };
   } catch (err) {
@@ -4287,6 +4373,9 @@ async function atenderPedido({ systemPrompt, systemPromptCurto, historico, pedid
     }
 
     messages.push({ ...msg, role: "assistant" });
+    ctx.compromissosNaRodada = new Set(
+      chamadas.filter((c) => c.function?.name === "agendar_compromisso").map((c) => String(c.function.arguments).match(/"data_hora"\s*:\s*"([^"]*)"/)?.[1])
+    ).size;
     for (const tc of chamadas) {
       const assinatura = `${tc.function?.name}:${tc.function?.arguments}`;
       let feito = jaFeitas.get(assinatura);
@@ -4455,7 +4544,7 @@ export async function processarMensagemHeloisa({
       return await concluir({ resposta: respostaCobranca.resposta, extra: { cobranca: respostaCobranca } });
     }
 
-    const { mensagens: historico, perguntaAberta } = await carregarHistorico(pool, conversa);
+    const { mensagens: historico, perguntaAberta, falasAbertas } = await carregarHistorico(pool, conversa);
 
     // Nome + telefone e mais nada: pergunta. Se ela tinha acabado de pedir esses dados, a IA continua a conversa.
     const contato = contatoSolto(pedido);
@@ -4466,13 +4555,12 @@ export async function processarMensagemHeloisa({
     const contexto = `\n\n=== CONTEXTO DO DIRETOR ATUAL ===\nVocê está conversando diretamente com: ${diretor.nome} (${diretor.papel}). Telefone: ${diretor.telefone}.\nData e Hora Atual: ${new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}.`;
     const prompt = carregarPromptWandinha(resolveGoclawDir()) || FRASE_DE_RESERVA;
     // A ordem de envio pode estar na fala anterior ("manda mensagem pro cliente" → "qual número?" → número).
-    const falasRecentes = historico.filter((m) => m.role === "user").slice(-1).map((m) => m.content);
     const ctx = {
       pool,
       instanceName,
       diretor,
       aguardando,
-      pedido: perguntaAberta ? [...falasRecentes, pedido].join("\n") : pedido,
+      pedido: [...falasAbertas, pedido].join("\n"),
     };
     const tentar = () =>
       atenderPedido({
@@ -4730,9 +4818,11 @@ ${REGRAS_DE_ACAO}`;
   // Quem fala pelo CRM: só Conrado e Caio têm telefone conhecido aqui.
   const socio = /caio/i.test(userName || "") ? DIRETORES_AUTORIZADOS.caio : cleanUserName === "Conrado" ? DIRETORES_AUTORIZADOS.conrado : null;
   const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null };
-  const perguntou = previousMessages.at(-1)?.role === "assistant" && previousMessages.at(-1).content.includes("?");
-  const falaAnterior = perguntou ? previousMessages.filter((m) => m.role === "user").at(-1)?.content : null;
-  const ctxVoz = { pool, instanceName, diretor: diretorVoz, aguardando: [], pedido: [falaAnterior, userText].filter(Boolean).join("\n") };
+  const falasAbertas = [];
+  for (let i = previousMessages.length - 1; i > 0 && previousMessages[i].role === "assistant" && temPergunta(previousMessages[i].content); i -= 2) {
+    if (previousMessages[i - 1].role === "user") falasAbertas.unshift(previousMessages[i - 1].content);
+  }
+  const ctxVoz = { pool, instanceName, diretor: diretorVoz, aguardando: [], pedido: [...falasAbertas, userText].join("\n") };
 
   let executedTools = [];
   let responseText = "";

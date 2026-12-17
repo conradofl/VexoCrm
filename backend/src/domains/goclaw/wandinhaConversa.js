@@ -75,6 +75,50 @@ export function afirmaQueFez(texto) {
   return FRASES_DE_FEITO.test(semAcento(texto));
 }
 
+// ─── Em qual agenda? Quem decide é o que a pessoa falou, não a IA ────────────
+
+export const PERGUNTA_DA_AGENDA = "Na sua agenda ou na da GD?";
+const CASA = "(?:gd|agencia|geracao digital|mrk)";
+
+/**
+ * Regra do Conrado (17/12/2026): "minha agenda" = a de quem pede; "agenda da GD / da agência" = a da casa; "nas duas" =
+ * as duas; sem dizer qual, pergunta. `agendas` vem do cadastro: { nome, email, telefone }, e a da casa não tem telefone.
+ * Devolve { emails, desconhecida }. Os dois vazios = a pessoa não disse.
+ */
+export function agendasDoPedido(texto, agendas, emailProprio) {
+  const t = semAcento(texto)
+    .replace(/\bg\s*\.\s*d\b\.?|\bge\s?de\b|\bg d\b/g, "gd")
+    .replace(/[*_"“”]/g, "");
+  const casa = agendas.find((a) => !a.telefone)?.email?.toLowerCase() || null;
+  const achadas = new Set();
+  const tem = (re) => new RegExp(re, "m").test(t);
+
+  const asDuas = tem("\\b(?:nas|as) duas\\b|\\bem ambas\\b|\\bambas\\b|\\bnos dois calendarios\\b");
+  // "minha agenda da GD" é a da GD: o "minha" ali é jeito de falar.
+  const minha = tem(`\\bminha agenda(?: pessoal| google| do google)*\\b(?! (?:da |de |do )?${CASA}\\b)`)
+    || tem("\\bagenda pessoal\\b|\\bmeu (?:pessoal|calendario|google agenda)\\b")
+    || tem("\\b(?:na|a) minha(?: pessoal| tambem| mesmo)?\\s*(?:$|[.,!]| e\\b)")
+    || tem("^\\s*(?:na |a )?minha[.!]?\\s*$");
+  const daCasa = tem(`\\bagendas?(?: google| do google)? (?:da |de |do )?(?:a )?${CASA}\\b`)
+    || tem(`\\b(?:na|pra|para|para a|e|e a|com a) da ${CASA}\\b`)
+    || tem(`^\\s*(?:(?:na|a|da|pra) )*${CASA}[.!]?\\s*$`);
+
+  if ((minha || asDuas) && emailProprio) achadas.add(emailProprio.toLowerCase());
+  if ((daCasa || asDuas) && casa) achadas.add(casa);
+  for (const a of agendas.filter((x) => x.email)) {
+    if (t.includes(a.email.toLowerCase())) achadas.add(a.email.toLowerCase());
+    if (!a.telefone) continue;
+    const nome = semAcento(a.nome).split(/\s+/)[0].replace(/[^a-z0-9]/g, "");
+    if (nome && (tem(`\\bagenda(?: pessoal| google)? d[oae]s? ${nome}\\b`) || tem(`\\b(?:na|e|e na|pra|para) d[oa] ${nome}\\b`))) achadas.add(a.email.toLowerCase());
+  }
+  let desconhecida = null;
+  if (achadas.size === 0) {
+    const m = t.match(/\bagenda d[oa] ([a-z0-9]{2,})/);
+    if (m && !/^(google|dia|semana|mes|hoje|amanha|empresa|reuniao|celular|whatsapp)$/.test(m[1])) desconhecida = m[1];
+  }
+  return { emails: [...achadas], desconhecida };
+}
+
 // ─── Mensagens em sequência viram um pedido só ───────────────────────────────
 
 // Caso real: 11 s entre o telefone digitado e o áudio de 9 s que explicava o pedido.
@@ -174,6 +218,11 @@ export async function drenarPedidosWandinha(prazoMs = 4500) {
 
 // ─── Conversa recente e confirmação pendente (tabela heloisa_execucoes) ──────
 
+/** A fala termina em pergunta de verdade? O "?" dentro de um link (o do evento, por exemplo) não conta. */
+export function temPergunta(texto) {
+  return String(texto || "").replace(/https?:\/\/\S+/g, "").includes("?");
+}
+
 const HISTORICO_MAX = 6;
 const CONFIRMACAO_VALE_MIN = 60;
 
@@ -184,7 +233,7 @@ const cortar = (t, n) => (String(t || "").length > n ? `${String(t).slice(0, n)}
  * perguntaAberta: a última resposta da Wandinha foi uma pergunta, feita há menos de 15 min.
  */
 export async function carregarHistorico(pool, { canal = "whatsapp", telefone }) {
-  const vazio = { mensagens: [], perguntaAberta: false };
+  const vazio = { mensagens: [], perguntaAberta: false, falasAbertas: [] };
   if (!pool || typeof pool.query !== "function" || !telefone) return vazio;
   try {
     const { rows } = await pool.query(
@@ -198,14 +247,20 @@ export async function carregarHistorico(pool, { canal = "whatsapp", telefone }) 
     const trocas = (rows || []).filter((r) => r && String(r.texto_entrada || "").trim());
     const ultima = trocas[0];
     const perguntaAberta =
-      Boolean(ultima) && String(ultima.resposta_saida || "").includes("?") && Date.now() - new Date(ultima.created_at).getTime() < 15 * 60 * 1000;
-    const mensagens = trocas
+      Boolean(ultima) && temPergunta(ultima.resposta_saida) && Date.now() - new Date(ultima.created_at).getTime() < 15 * 60 * 1000;
+    // A ordem, o contato ou a agenda podem ter vindo antes de uma ou mais perguntas dela: junta as falas desde então.
+    const falasAbertas = [];
+    for (const r of perguntaAberta ? trocas : []) {
+      if (!temPergunta(r.resposta_saida)) break;
+      falasAbertas.unshift(String(r.texto_entrada).trim());
+    }
+    const mensagens = [...trocas]
       .reverse()
       .flatMap((r) => [
         { role: "user", content: cortar(r.texto_entrada, 700) },
         { role: "assistant", content: cortar(r.resposta_saida, 700) || "(Falha técnica: este pedido não foi atendido e nada foi feito.)" },
       ]);
-    return { mensagens, perguntaAberta };
+    return { mensagens, perguntaAberta, falasAbertas };
   } catch (err) {
     console.warn("[Wandinha] Sem histórico da conversa:", err.message);
     return vazio;
@@ -272,19 +327,23 @@ export function falhasReais(toolResults) {
   });
 }
 
-export function resumoDasFerramentas(toolResults) {
+const EH_CONSULTA = /^(consultar|auditar)_/;
+
+export function resumoDasFerramentas(resultados) {
+  const toolResults = resultados.filter((r) => !r.resultado?.repetida);
+  // Só falta saber a agenda: a pergunta vai uma vez e limpa, sem cara de erro.
+  const perguntas = [...new Set(toolResults.map((r) => r.resultado?.pergunta).filter(Boolean))];
+  if (perguntas.length > 0 && toolResults.every((r) => r.resultado?.pergunta || EH_CONSULTA.test(r.name || ""))) return perguntas.join("\n");
   const falhas = new Set(falhasReais(toolResults));
   return toolResults
     .filter((r) => falhas.has(r) || r.resultado?.sucesso === true)
     .map((r) =>
       falhas.has(r)
         ? `⚠️ ${r.resultado?.erro || r.resultado?.mensagem || `Não consegui concluir (${r.name}).`}`
-        : `✅ ${r.resultado?.mensagem || `Feito: ${String(r.name).replace(/_/g, " ")}.`}`
+        : `${r.resultado?.cancelados === 0 ? "⚠️" : "✅"} ${r.resultado?.mensagem || `Feito: ${String(r.name).replace(/_/g, " ")}.`}`
     )
     .join("\n\n");
 }
-
-const EH_CONSULTA = /^(consultar|auditar)_/;
 
 /**
  * Quem conta o que foi feito é o código, com o retorno da ferramenta. O texto da IA só entra para responder consulta ou
@@ -313,6 +372,6 @@ export const REGRAS_DE_ACAO = `=== REGRAS DE AÇÃO (VALEM ACIMA DE TUDO) ===
 6. Datas sempre em AAAA-MM-DD HH:mm, calculadas a partir da data e hora atual.
 7. Só diga que fez o que a ferramenta devolveu como feito. Se falhou, diga que falhou. Nunca invente dado, horário, local ou participante.
 8. Para dizer o que tem na agenda, use consultar_agenda. Nunca responda de memória.
-9. "Na minha agenda e na da Geração Digital" = uma chamada para cada agenda. "Reunião com o Conrado" = participantes_extras "Conrado".
+9. Quem escolhe a agenda é o sistema, pelo que a pessoa falou. Faça UMA chamada por compromisso, mesmo que seja "nas duas". Chame a ferramenta mesmo sem saber a agenda: o sistema pergunta. "Reunião com o Conrado" = participantes_extras "Conrado".
 10. Hora sem "da manhã" ou "da tarde" é a próxima que ainda vai acontecer (às 17h59, "hoje às 6:30" é 18:30).
 11. Não refaça pedidos antigos do histórico; atenda só o pedido atual.`;
