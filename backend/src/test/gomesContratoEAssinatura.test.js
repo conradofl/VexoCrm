@@ -30,7 +30,7 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
   });
 
   describe("1. Persistência em public.gd_contracts e public.gd_clientes", () => {
-    it("insere contrato formal em gd_contracts e atualiza gd_clientes para 'em_contrato' com contract_id", async () => {
+    it("insere contrato formal em gd_contracts e liga o contrato ao cliente, sem mexer na etapa", async () => {
       const executedSqls = [];
       const executedParams = [];
 
@@ -111,12 +111,12 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
       // Verifica atualização em gd_clientes
       const updateClienteSql = executedSqls.find((s) => s.includes("UPDATE public.gd_clientes"));
       expect(updateClienteSql).toBeDefined();
-      expect(updateClienteSql).toContain("estado = 'em_contrato'");
+      // "estado" e "contrato_assinado" nunca existiram em gd_clientes; a etapa só muda por evento.
+      expect(updateClienteSql).not.toMatch(/estado|contrato_assinado/);
       expect(updateClienteSql).toMatch(/contract_id\s*=\s*\$1|contrato_id\s*=\s*\$1/);
-      expect(updateClienteSql).toContain("contrato_assinado = false");
     });
 
-    it("realiza pré-cadastro básico em gd_clientes se o cliente ainda não existir no CRM", async () => {
+    it("cliente que não está no CRM: gera o contrato e não tenta cadastrar (precisa da etapa)", async () => {
       const executedSqls = [];
       let insertClienteCalled = false;
 
@@ -169,7 +169,7 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
       );
 
       expect(res.sucesso).toBe(true);
-      expect(insertClienteCalled).toBe(true);
+      expect(insertClienteCalled).toBe(false);
       const insertClienteSql = executedSqls.find((s) => s.includes("INSERT INTO public.gd_clientes"));
       expect(insertClienteSql).toContain("nome");
       expect(insertClienteSql).toContain("valor");

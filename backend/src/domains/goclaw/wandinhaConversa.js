@@ -313,7 +313,7 @@ export function telefoneLegivel(numero) {
 
 export function perguntaDoContato({ nome, telefone }) {
   const quem = nome ? `*${nome}* (${telefoneLegivel(telefone)})` : telefoneLegivel(telefone);
-  return `Recebi o contato ${quem}. O que você quer que eu faça com ele: marcar na sua agenda, mandar uma mensagem (me diz o texto) ou cadastrar?`;
+  return `Recebi o contato ${quem}. O que você quer que eu faça com ele: marcar na agenda ou mandar uma mensagem (me diz o texto)?`;
 }
 
 // ─── Resposta que só diz o que aconteceu ─────────────────────────────────────

@@ -49,6 +49,7 @@ import {
 import { dormirInterrompivel } from "../../services/shutdownSignal.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
 import { aplicarAjusteDoCaio, mensagemDoContrato } from "../geracaoDigitalContracts/contratoDoAceite.js";
+import { buscarClientesGd, clientesComPrazoVencido } from "./wandinhaClientes.js";
 import { procurarContratos, reenviarContrato, revelarLinks } from "./wandinhaContratos.js";
 import {
   PERGUNTA_DA_AGENDA,
@@ -419,42 +420,16 @@ export async function isHeloisaAuthorizedSenderAsync(phone, pool = pgDatabasePoo
 
 // ─── Ferramentas de Execução da Heloísa ───────────────────────────────────────
 
-export async function executarCadastrarCliente({ nome, telefone, empresa, valor, escopo }, pool = pgDatabasePool) {
-  try {
-    const nomeFinal = nome?.trim();
-    if (!nomeFinal) return { sucesso: false, erro: "Nome do cliente é obrigatório." };
-
-    const telFinal = normalizarTelefoneHeloisa(telefone) || null;
-    const { rows } = await pool.query(
-      `INSERT INTO public.gd_clientes (nome, telefone, empresa, valor_mensal, escopo, estado, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'novo', NOW(), NOW())
-       ON CONFLICT (nome) DO UPDATE SET
-         telefone = COALESCE(EXCLUDED.telefone, public.gd_clientes.telefone),
-         empresa = COALESCE(EXCLUDED.empresa, public.gd_clientes.empresa),
-         valor_mensal = COALESCE(EXCLUDED.valor_mensal, public.gd_clientes.valor_mensal),
-         escopo = COALESCE(EXCLUDED.escopo, public.gd_clientes.escopo),
-         updated_at = NOW()
-       RETURNING id, nome, estado`,
-      [nomeFinal, telFinal, empresa || null, valor ? Number(valor) : null, escopo || "Completo"]
-    ).catch(async () => {
-      // Fallback para tabela leads se schema gd_clientes tiver restrições diferentes
-      return await pool.query(
-        `INSERT INTO public.leads (nome, telefone, empresa, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'novo', NOW(), NOW())
-         RETURNING id, nome, status as estado`,
-        [nomeFinal, telFinal, empresa || null]
-      );
-    });
-
-    return {
-      sucesso: true,
-      cliente: rows[0],
-      mensagem: `Cliente "${nomeFinal}" registrado com sucesso no CRM.`,
-    };
-  } catch (err) {
-    console.error("[Heloísa] Erro ao cadastrar cliente:", err);
-    return { sucesso: false, erro: err.message };
-  }
+/**
+ * Cliente da GD nasce com uma etapa (proposta, contrato, entrada...), que ela não tem como adivinhar. O INSERT que havia
+ * aqui usava colunas inexistentes e nunca gravou nada.
+ */
+export async function executarCadastrarCliente({ nome }) {
+  const quem = String(nome || "").trim();
+  return {
+    sucesso: false,
+    erro: `Ainda não consigo cadastrar cliente por aqui. Cadastra ${quem ? `*${quem}*` : "o cliente"} na tela de Clientes da GD, no Vexo, porque lá você escolhe a etapa.`,
+  };
 }
 
 export const WANDINHA_OFFICIAL_PHONE = "553488370439";
@@ -800,13 +775,10 @@ export async function resolverDestinatarioWhatsApp({ destinatario, telefone = nu
 
     // Busca em gd_clientes ou leads
     if (!numeroNormalizado && pool && typeof pool.query === "function") {
-      const { rows: clientes } = await pool.query(
-        `SELECT nome, telefone FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 LIMIT 1`,
-        [`%${destLower}%`]
-      ).catch(() => ({ rows: [] }));
-      if (clientes.length > 0 && clientes[0].telefone) {
-        numeroNormalizado = String(clientes[0].telefone).replace(/\D/g, "");
-        nomeFinal = clientes[0].nome;
+      const cliente = (await buscarClientesGd(dest, pool)).find((c) => c.aprovador_telefone);
+      if (cliente) {
+        numeroNormalizado = String(cliente.aprovador_telefone).replace(/\D/g, "");
+        nomeFinal = cliente.aprovador_nome ? `${cliente.aprovador_nome} (${cliente.nome})` : cliente.nome;
       }
     }
   }
@@ -2550,9 +2522,7 @@ export async function executarGerarContratoGomes(
     if (pool && typeof pool.query === "function") {
       try {
         const { rows } = await pool.query(
-          `SELECT * FROM public.gd_clientes 
-            WHERE nome ILIKE $1 OR empresa ILIKE $1 
-            ORDER BY created_at DESC LIMIT 1`,
+          "SELECT * FROM public.gd_clientes WHERE nome ILIKE $1 ORDER BY created_at DESC LIMIT 1",
           [`%${cliente_nome}%`]
         );
         if (rows && rows.length > 0) {
@@ -2629,60 +2599,10 @@ export async function executarGerarContratoGomes(
       };
     }
 
-    // 3. Atualização ou pré-cadastro em public.gd_clientes
-    if (cliente) {
-      if (pool && typeof pool.query === "function") {
-        try {
-          await pool.query(
-            `UPDATE public.gd_clientes
-                SET estado = 'em_contrato',
-                    contract_id = $1,
-                    contrato_assinado = false,
-                    updated_at = now()
-              WHERE id = $2`,
-            [contractId, cliente.id]
-          );
-        } catch (errUpd) {
-          console.warn("[Gomes] Aviso ao atualizar gd_clientes:", errUpd.message);
-        }
-      }
-    } else {
-      if (pool && typeof pool.query === "function") {
-        try {
-          const { rows: newCliRows } = await pool.query(
-            `INSERT INTO public.gd_clientes (
-               dono_client_id,
-               nome,
-               valor,
-               escopo,
-               contract_id,
-               estado,
-               contrato_assinado,
-               origem
-             )
-             VALUES ($1, $2, $3, $4, $5, 'em_contrato', false, 'fluxo')
-             RETURNING *`,
-            [tenantUuid, nomeFinal, valorNum, escopoFinal, contractId]
-          );
-          if (newCliRows && newCliRows.length > 0) {
-            cliente = newCliRows[0];
-          }
-        } catch (errIns1) {
-          try {
-            const { rows: newCliRows2 } = await pool.query(
-              `INSERT INTO public.gd_clientes (nome, valor, escopo, contract_id, estado, contrato_assinado)
-               VALUES ($1, $2, $3, $4, 'em_contrato', false)
-               RETURNING *`,
-              [nomeFinal, valorNum, escopoFinal, contractId]
-            );
-            if (newCliRows2 && newCliRows2.length > 0) {
-              cliente = newCliRows2[0];
-            }
-          } catch (errIns2) {
-            console.warn("[Gomes] Erro ao pré-cadastrar cliente em gd_clientes:", errIns2.message);
-          }
-        }
-      }
+    // 3. Liga o contrato ao cliente. A etapa muda por evento, na tela: o banco recusa mudança direta.
+    if (cliente && pool && typeof pool.query === "function") {
+      await pool.query("UPDATE public.gd_clientes SET contract_id = $1, updated_at = now() WHERE id = $2", [contractId, cliente.id])
+        .catch((err) => console.error("[Gomes] Contrato não foi ligado ao cliente:", err.message));
     }
 
     // 4. Monta o link oficial de assinatura do Vexo OS e a minuta contratual
@@ -2989,14 +2909,7 @@ export async function executarConsultarOperacao({ tipo }, pool = pgDatabasePool)
     }
 
     if (tipo === "clientes_atrasados") {
-      const { rows } = await pool.query(
-        `SELECT c.id, c.nome, c.estado, c.prazo_vence_em
-         FROM public.gd_clientes c
-         WHERE c.prazo_vence_em IS NOT NULL AND c.prazo_vence_em < NOW()
-         ORDER BY c.prazo_vence_em ASC
-         LIMIT 10`
-      ).catch(() => ({ rows: [] }));
-
+      const rows = await clientesComPrazoVencido(pool);
       return { sucesso: true, tipo, clientesAtrasados: rows };
     }
 
@@ -3125,16 +3038,10 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
       leadsParams.push(tid);
     }
     leadsSql += ` ORDER BY id DESC LIMIT 5`;
-    const { rows: leadsEncontrados } = await pool.query(leadsSql, leadsParams).catch(() => ({ rows: [] }));
+    const { rows: leadsEncontrados } = await pool.query(leadsSql, leadsParams);
 
-    // 2. Busca em public.gd_clientes
-    const { rows: clientesGd } = await pool.query(
-      `SELECT id, nome, empresa, COALESCE(telefone, '') as telefone, COALESCE(estado_atual, estado, '') as estado, valor_mensal, prazo_vence_em
-       FROM public.gd_clientes
-       WHERE nome ILIKE $1 OR empresa ILIKE $1 OR telefone ILIKE $1
-       ORDER BY id DESC LIMIT 5`,
-      [termoLike]
-    ).catch(() => ({ rows: [] }));
+    // 2. Clientes da GD
+    const clientesGd = await buscarClientesGd(termo, pool);
 
     const contratos = await procurarContratos(termo, pool).then((x) => [...x.certos, ...x.parecidos]).catch(() => null);
 
@@ -3152,7 +3059,7 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao consultar cliente/lead:", err);
-    return { sucesso: false, erro: err.message };
+    return { sucesso: false, erro: "Não consegui consultar o cadastro agora. Isso não quer dizer que o cliente não existe. Tenta de novo em alguns minutos." };
   }
 }
 
@@ -3196,7 +3103,7 @@ export async function executarOnboardingCliente(
       const termoLike = `%${String(cliente_nome).trim().toLowerCase()}%`;
       try {
         const { rows } = await pool.query(
-          `SELECT * FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 ORDER BY created_at DESC LIMIT 1`,
+          `SELECT * FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 ORDER BY created_at DESC LIMIT 1`,
           [termoLike]
         );
         if (rows && rows.length > 0) cliente = rows[0];
@@ -4110,12 +4017,13 @@ async function prepararEnvioATerceiro(fnName, args, { pool, diretor, pedido }) {
     };
   }
 
+  // Regra do Conrado (17/12/2026): ninguém cria grupo nem fala com o cliente sem um diretor ver participantes, textos e
+  // número. A prévia daqui não mostra isso; até existir, a entrada é feita na ficha do cliente.
   if (fnName === "executar_onboarding_cliente") {
     return {
-      envio: {
-        ferramenta: fnName,
-        args,
-        previa: `Vou fazer a entrada do cliente *${args.cliente_nome}*: criar as pastas no Drive e os 2 grupos no WhatsApp, com mensagem de boas-vindas para o cliente.`,
+      recusa: {
+        sucesso: false,
+        erro: `A entrada de ${args.cliente_nome ? `*${args.cliente_nome}*` : "cliente"} (pastas, grupos e boas-vindas) é feita na ficha do cliente, no Vexo, para você conferir participantes e textos antes. Não criei nada.`,
       },
     };
   }
@@ -4694,26 +4602,9 @@ export async function obterSnapshotOperacional(pool = pgDatabasePool) {
 
   // 1. Clientes GD com prazo vencido
   try {
-    const { rows } = await pool.query(
-      `SELECT id, nome, empresa, estado, prazo_vence_em
-       FROM public.gd_clientes
-       WHERE prazo_vence_em IS NOT NULL AND prazo_vence_em < NOW()
-       ORDER BY prazo_vence_em ASC
-       LIMIT 10`
-    );
-    clientesAtrasados = rows || [];
-  } catch {
-    // Fallback tolerante para outros esquemas
-    try {
-      const { rows } = await pool.query(
-        `SELECT id, nome, estado_atual as estado
-         FROM public.gd_clientes
-         LIMIT 5`
-      );
-      clientesAtrasados = rows || [];
-    } catch {
-      clientesAtrasados = [];
-    }
+    clientesAtrasados = await clientesComPrazoVencido(pool);
+  } catch (err) {
+    console.error("[Heloísa] Prazos dos clientes indisponíveis:", err.message);
   }
 
   // 2. Colaboradores ativos
