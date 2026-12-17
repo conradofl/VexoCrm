@@ -134,37 +134,51 @@ export function useEmitirGdPortalToken() {
   });
 }
 
+export interface GrupoDaPrevia { nome: string; ja_existe: boolean; pessoas: { nome: string; funcao: string | null; telefone: string; sugerida: boolean }[] }
+export interface PreviaDosGrupos {
+  cliente: { id: string; nome: string; aprovador_nome: string | null; telefone: string | null; telefone_ok: boolean; tem_pasta: boolean };
+  pode_criar: boolean;
+  chip_conectado: boolean;
+  segurado: boolean;
+  grupos: { interno: GrupoDaPrevia; cliente: GrupoDaPrevia };
+  textos: { interno: string; boas_vindas: string; horarios: string };
+}
+
+/** O que será criado e enviado. Só leitura, sempre fresco: telefone e chip mudam. */
+export function usePreviaGrupos(clienteId: string) {
+  const chamar = useChamar();
+  return useQuery({
+    queryKey: [...CHAVE_CLIENTES, "previa-grupos", clienteId],
+    queryFn: () => chamar<PreviaDosGrupos>(`/api/gd/clientes/${clienteId}/onboarding/previa`),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+}
+
 export function useCriarGruposWhatsapp() {
   const chamar = useChamar();
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({
-      clienteId,
-      instanceName,
-      force,
-    }: {
+    mutationFn: ({ clienteId, pedido }: {
       clienteId: string;
-      instanceName?: string;
-      force?: boolean;
+      pedido: {
+        confirmado: true; grupos: ("interno" | "cliente")[]; pessoas_interno: string[]; pessoas_cliente: string[];
+        cliente_telefone: string | null; textos: PreviaDosGrupos["textos"]; criar_pasta: boolean;
+      };
     }) =>
-      chamar<{
-        success: boolean;
-        status?: string;
-        message?: string;
-        cliente: GdCliente;
-        grupos: {
-          interno: { jid: string | null; url: string | null };
-          cliente: { jid: string | null; url: string | null };
-        };
-      }>(`/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
+      chamar<{ status: "created" | "already_created"; avisos: string[]; cliente: GdCliente }>(`/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
         method: "POST",
-        body: JSON.stringify({
-          ...(instanceName ? { instance_name: instanceName } : {}),
-          ...(force ? { force: true } : {}),
-        }),
+        body: JSON.stringify(pedido),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: CHAVE_CLIENTES }),
   });
+}
+
+/** Cliente GD do contrato, para oferecer os grupos depois de guardar o PDF assinado. */
+export function useClienteDoContrato() {
+  const chamar = useChamar();
+  return (contratoId: string) =>
+    chamar<{ cliente: { id: string; nome: string; falta_grupo: boolean } | null }>(`/api/gd/clientes/do-contrato/${contratoId}`).then((r) => r.cliente);
 }
 
 export function useOferecerHorariosBriefing() {
