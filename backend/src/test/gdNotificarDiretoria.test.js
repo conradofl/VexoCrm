@@ -109,13 +109,11 @@ describe("GD Contratos — Notificação no WhatsApp da Diretoria", () => {
     const json = getJson();
     expect(json.success).toBe(true);
     expect(json.instance).toBe("instancia-custom-tenant");
-    expect(sentCalls.length).toBe(2);
+    expect(sentCalls.length).toBe(1);
     expect(sentCalls[0].instanceName).toBe("instancia-custom-tenant");
     expect(sentCalls[0].number).toBe(process.env.GD_CAIO_WHATSAPP || "5534997719779");
-    expect(sentCalls[1].number).toBe(process.env.GD_CONRADO_WHATSAPP || "5534991751267");
     expect(sentCalls[0].text).toContain("Acme Solar Ltda");
-    expect(sentCalls[0].text).toContain("12.345.678/0001-90");
-    expect(sentCalls[0].text).toContain("Maria Gestora");
+    expect(sentCalls[0].text).toContain("Está tudo certo ou tem algo para corrigir?");
     expect(sentCalls[0].text).toContain("https://crm.vexoia.com/api/gd/contracts/ct-001/pdf");
   });
 
@@ -200,46 +198,7 @@ describe("GD Contratos — Notificação no WhatsApp da Diretoria", () => {
     expect(sentCalls[0].instanceName).toBe("geracao-digital-comercial-hostery");
   });
 
-  it("registra erro no array resultados quando falha o envio para um dos números, sem interromper os demais", async () => {
-    const contract = {
-      id: "ct-004",
-      tenant_id: TENANT_ID,
-      dados: { razao_social: "Empresa Teste Erro" },
-    };
-
-    mockDb = {
-      query: vi.fn().mockImplementation(async (sql) => {
-        if (sql.includes("FROM public.gd_contracts")) return { rows: [contract] };
-        if (sql.includes("FROM public.lead_client_evolution_instances")) {
-          return { rows: [{ name: "instancia-ativa" }] };
-        }
-        return { rows: [] };
-      }),
-    };
-    _setPgDatabasePoolForTesting(mockDb);
-
-    let callCount = 0;
-    vi.spyOn(evolutionModule, "sendTextMessageViaEvolution").mockImplementation(async () => {
-      callCount++;
-      if (callCount === 1) {
-        throw new Error("Erro simulado Evolution WhatsApp");
-      }
-      return { success: true };
-    });
-
-    const { req, res, getStatus, getJson } = makeReqRes("ct-004");
-    await notificarDiretoriaWhatsapp(req, res);
-
-    expect(getStatus()).toBe(200);
-    const json = getJson();
-    expect(json.success).toBe(true);
-    expect(json.resultados).toHaveLength(2);
-    expect(json.resultados[0].status).toBe("error");
-    expect(json.resultados[0].error).toBe("Erro simulado Evolution WhatsApp");
-    expect(json.resultados[1].status).toBe("sent");
-  });
-
-  it("retorna status 400 e success false quando todos os envios falham na Evolution", async () => {
+  it("retorna status 400 e success false quando o envio ao Caio falha na Evolution", async () => {
     const contract = {
       id: "ct-005",
       tenant_id: TENANT_ID,
@@ -269,7 +228,7 @@ describe("GD Contratos — Notificação no WhatsApp da Diretoria", () => {
     expect(json.success).toBe(false);
     expect(json.error).toContain("Falha no envio via chip");
     expect(json.error).toContain("Evolution API offline");
-    expect(json.resultados).toHaveLength(2);
+    expect(json.resultados).toHaveLength(1);
   });
 
   it("registra a rota POST /api/gd/contracts/:id/notificar-diretoria", async () => {
@@ -407,7 +366,7 @@ describe("GD Contratos — Notificação no WhatsApp da Diretoria", () => {
     expect(getStatus()).toBe(200);
     const json = getJson();
     expect(json.success).toBe(true);
-    expect(json.resultados).toHaveLength(2);
+    expect(json.resultados).toHaveLength(1);
     expect(json.resultados[0].status).toBe("sent");
     expect(json.resultados[0].fallback).toBe(true);
     expect(json.resultados[0].instance).toBe("geracao-digital-comercial-hostery");

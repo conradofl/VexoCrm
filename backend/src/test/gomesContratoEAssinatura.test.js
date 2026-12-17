@@ -388,7 +388,7 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
                   nome: "Conrado Finzi",
                   telefone: "5534997817660",
                   email: "conradofl@gmail.com",
-                  papel: "Diretor Executivo",
+                  papel: "Sócio Diretor Executivo",
                   ativo: true,
                   notificar_whatsapp: true,
                 },
@@ -417,9 +417,10 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
       expect(resultado.autorizado).toBe(true);
       expect(resultado.toolResults).toBeDefined();
       const gomesCall = resultado.toolResults.find((tr) => tr.name === "gerar_contrato_gomes");
-      expect(gomesCall).toBeDefined();
-      expect(gomesCall.resultado.sucesso).toBe(true);
-      expect(gomesCall.resultado.clienteNome).toBe("Odonto Prime");
+      expect(gomesCall.args).toMatchObject({ cliente_nome: "Odonto Prime", valor: 3500 });
+      // Desde 17/12/2026 contrato novo espera o "sim" de quem pediu.
+      expect(gomesCall.resultado.aguardando_confirmacao).toBe(true);
+      expect(resultado.resposta).toContain("contrato NOVO para *Odonto Prime*");
     });
   });
 });

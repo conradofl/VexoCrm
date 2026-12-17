@@ -22,8 +22,10 @@ describe("Wandinha: contrato pela contingência, com a IA fora do ar", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const res = await processarMensagemHeloisa({ phone: "5534997817660", texto: "gera o contrato do cliente Acme Ltda no valor de 5000", pool: pool() });
     const tool = res.toolResults?.find((t) => t.name === "gerar_contrato_gomes");
-    expect(tool).toBeDefined();
-    expect(tool.resultado).toMatchObject({ clienteNome: "Acme Ltda" });
+    expect(tool.args).toMatchObject({ cliente_nome: "Acme Ltda", valor: 5000 });
+    // Contrato novo espera o "sim" (17/12/2026).
+    expect(res.resposta).toContain("contrato NOVO para *Acme Ltda*");
+    expect(tool.resultado).toMatchObject({ aguardando_confirmacao: true });
   });
 
   it("[voz] a mesma frase dita por voz também vira gerar_contrato_gomes", async () => {
