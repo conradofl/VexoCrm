@@ -106,10 +106,12 @@ beforeEach(async () => {
       if (metodo === "POST") {
         // A agenda 'primary' é a do próprio robô: sempre aceita, e ninguém vê.
         if (agenda !== "primary" && google.gravar !== 200) return json({ error: { code: google.gravar } }, google.gravar);
-        const novo = { id: `evt${google.eventos.size + 1}`, status: "confirmed", ...JSON.parse(init.body) };
+        if (google.semConvite && JSON.parse(init.body).attendees) return json({ error: { code: 403 } }, 403);
+        const novo = { htmlLink: `https://www.google.com/calendar/event?eid=${google.eventos.size + 1}`, id: `evt${google.eventos.size + 1}`, status: "confirmed", ...JSON.parse(init.body) };
         if (!google.some) google.eventos.set(novo.id, { ...novo, agenda });
         return json(novo);
       }
+      if (!id) return json({ items: [...google.eventos.values()].filter((e) => e.agenda === agenda) });
       const ev = google.eventos.get(id);
       if (!ev || ev.agenda !== agenda) return json({ error: { code: 404 } }, 404);
       if (metodo === "PATCH") Object.assign(ev, JSON.parse(init.body));
@@ -223,7 +225,10 @@ describe("Agenda: só diz que marcou depois de conferir", () => {
     expect(ev).toMatchObject({ agenda: AGENDA_CAIO, summary: marcar[1].titulo });
     expect(ev.start.dateTime).toBe("2026-12-17T13:00:00.000Z");
     expect(google.chamadas.map((c) => c.metodo)).toEqual(["POST", "GET"]);
-    expect(r.resposta).toContain("Marquei");
+    // Quem conta é o código, com a agenda certa e o link do evento lido de volta. O texto da IA não aparece.
+    expect(r.resposta).toContain("Marcado na agenda de Caio Almeida");
+    expect(r.resposta).toContain("https://www.google.com/calendar/event?eid=1");
+    expect(r.resposta).not.toContain("Marquei");
     expect(enviadasPara(TERCEIRO)).toHaveLength(0);
     expect(JSON.stringify(pedidosIa[0].messages)).toContain("Estética Exemplo");
   });
@@ -253,15 +258,23 @@ describe("Agenda: só diz que marcou depois de conferir", () => {
     ia = [...dias.map((d) => chama(["agendar_compromisso", { titulo: "Aula", data_hora: d }])), fala("Marquei as aulas.")];
     const r = await pedir("coloca na minha agenda estas aulas: 19, 21, 26, 5, 9 e 12");
     expect(google.eventos.size).toBe(dias.length);
-    expect(r.resposta).toBe("Marquei as aulas.");
+    expect(r.resposta.match(/Marcado na agenda/g)).toHaveLength(dias.length);
     expect(Object.keys((await registros()).at(-1).resultado)).toHaveLength(dias.length);
+  });
+
+  it("sem duração no pedido, o compromisso tem 1 hora (saía com 10: lia '26-12' da data como horário)", async () => {
+    ia = [chama(marcar), fala("ok")];
+    expect((await pedir(PEDIDO)).resposta).toContain("(60 min)");
+    const [ev] = [...google.eventos.values()];
+    expect(new Date(ev.end.dateTime) - new Date(ev.start.dateTime)).toBe(3600000);
   });
 
   it("data que ela não entende não vira 'agora'; a IA corrige e o pedido sai certo", async () => {
     ia = [chama(["agendar_compromisso", { titulo: "Ligar", data_hora: "amanhã às 10h" }]), chama(["agendar_compromisso", { titulo: "Ligar", data_hora: "2026-12-17 10:00" }]), fala("Marquei para amanhã às 10h.")];
     const r = await pedir("marca na agenda ligar amanhã às 10h");
     expect(google.eventos.size).toBe(1);
-    expect(r.resposta).toBe("Marquei para amanhã às 10h.");
+    expect(r.resposta).toContain("Marcado na agenda");
+    expect(r.resposta).not.toContain("não entendi");
   });
 
   it("IA diz que marcou sem chamar a ferramenta: não passa", async () => {
@@ -345,7 +358,7 @@ describe("Os dois diretores têm o mesmo comportamento", () => {
 
     it("agenda: grava na agenda de quem pediu", async () => {
       ia = [chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-17 10:00" }]), fala("Marquei.")];
-      expect((await de(telefone, "marca dentista na minha agenda amanhã 10h")).resposta).toBe("Marquei.");
+      expect((await de(telefone, "marca dentista na minha agenda amanhã 10h")).resposta).toContain("Marcado na agenda");
       expect([...google.eventos.values()].map((e) => e.agenda)).toEqual([email]);
     });
 
@@ -363,7 +376,7 @@ describe("Link do Meet nunca é inventado", () => {
     ia = [chama(reuniao), fala("Reunião marcada para amanhã às 19h.")];
     const r = await pedir("marca reunião com o Conrado amanhã às 19h");
     expect(google.eventos.size).toBe(1);
-    expect(r.resposta).toContain("Reunião marcada");
+    expect(r.resposta).toContain("Marcado na agenda");
     expect(r.resposta).toContain("Falta a sala");
     expect(JSON.stringify([...google.eventos.values()]) + r.resposta + JSON.stringify((await registros()).at(-1).resultado)).not.toContain("meet.google.com");
   });
@@ -371,8 +384,75 @@ describe("Link do Meet nunca é inventado", () => {
   it("link falso devolvido pela IA também não passa; tarefa simples não cobra sala", async () => {
     ia = [chama(["agendar_compromisso", { titulo: "Ligar para cliente", data_hora: "2026-12-17 10:00", local_ou_link: "https://meet.google.com/vexo-gddiretori" }]), fala("Marquei.")];
     const r = await pedir("marca na agenda ligar para cliente amanhã 10h");
-    expect(r.resposta).toBe("Marquei.");
+    expect(r.resposta).not.toMatch(/Falta a sala|meet\.google/);
     expect((await db.query("SELECT location FROM public.events")).rows[0].location).toBeNull();
+  });
+});
+
+describe("Só o código conta o que foi feito", () => {
+  beforeEach(() => db.exec("INSERT INTO public.heloisa_agendas (nome, email, telefone) VALUES ('Caio Almeida','caioalmeidamrk@gmail.com','5534997719779'), ('Conrado Finzi','conradofl@gmail.com','5534997817660'), ('Geração Digital','mrkgeracaodigital@gmail.com',NULL)"));
+  afterEach(() => db.exec("DELETE FROM public.heloisa_agendas"));
+  const agendas = () => [...google.eventos.values()].map((e) => e.agenda).sort();
+
+  it("[CASO EXATO 16/12 18:07] 'teste da Wandinha 30 minutos': responde com o link do evento lido de volta", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Teste da Wandinha", data_hora: "2026-12-17 15:00", agenda_alvo: "Caio", duracao_minutos: 30 }]), fala("Pronto, Caio. Marquei na sua agenda para amanhã, dia 17, das 15h às 15h30.")];
+    const r = await pedir("Wandinha marca na minha agenda amanhã às 15h00 teste da Wandinha 30 minutos");
+    expect(agendas()).toEqual([AGENDA_CAIO]);
+    expect(r.resposta).toMatch(/Marcado na agenda de Caio Almeida: \*Teste da Wandinha\*, .*15:00 \(30 min\)/);
+    expect(r.resposta).toContain("calendar/event?eid=");
+    expect(r.resposta).not.toContain("Pronto, Caio");
+  });
+
+  it("o mesmo texto da IA sem evento no Google vira 'não marquei'", async () => {
+    google.some = true;
+    ia = [chama(["agendar_compromisso", { titulo: "Teste da Wandinha", data_hora: "2026-12-17 15:00" }]), fala("Pronto, Caio. Marquei na sua agenda.")];
+    const r = await pedir("Wandinha marca na minha agenda amanhã às 15h00 teste da Wandinha");
+    expect(r.resposta).toContain("NÃO consegui marcar");
+    expect(r.resposta).not.toMatch(/Marcado|Marquei/);
+  });
+
+  it.each(["Está marcado para amanhã às 15h.", "Já ficou agendado na sua agenda!", "Adicionei na sua agenda.", "Card criado com sucesso."])("IA afirma %j sem ferramenta: não passa", async (mentira) => {
+    ia = [fala(mentira), fala(mentira), fala(mentira), fala(mentira)];
+    expect((await pedir("marca dentista amanhã 15h")).resposta).toContain("NÃO fiz nada");
+  });
+
+  it("[ÁUDIO 16/12 16:59] 'na minha agenda e na da Geração Digital': grava nas duas", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Alinhamento", data_hora: "2026-12-17 17:00", agenda_alvo: "Caio" }], ["agendar_compromisso", { titulo: "Alinhamento", data_hora: "2026-12-17 17:00", agenda_alvo: "Geração Digital" }]), fala("ok")];
+    const r = await pedir("coloca uma reunião de alinhamento às 17 horas na minha agenda e na agenda da Geração Digital");
+    expect(agendas()).toEqual([AGENDA_CAIO, "mrkgeracaodigital@gmail.com"]);
+    expect(r.resposta).toContain("agenda de Geração Digital");
+  });
+
+  it("[ÁUDIO 16/12 17:59] 'reunião com o Conrado': convite recusado, então grava na agenda dos dois; cancelar tira das duas", async () => {
+    google.semConvite = true;
+    ia = [chama(["agendar_compromisso", { titulo: "Reunião", data_hora: "2026-12-17 18:30", participantes_extras: "Conrado" }]), fala("ok")];
+    const r = await pedir("agenda uma reunião às 18h30 com o Conrado");
+    expect(agendas()).toEqual([AGENDA_CAIO, "conradofl@gmail.com"]);
+    expect(r.resposta).toContain("Marcado na agenda de Caio Almeida e na de Conrado Finzi");
+    expect(r.resposta).not.toContain("Não entrou na agenda");
+    expect((await executarCancelarCompromisso({ termo_ou_titulo: "Reunião" }, pool)).sucesso).toBe(true);
+    expect(google.eventos.size).toBe(0);
+  });
+
+  it("consulta de agenda responde com o que está no Google, não com o texto da IA", async () => {
+    ia = [chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-17 10:00" }]), fala("ok")];
+    await pedir("marca dentista amanhã 10h");
+    ia = [chama(["consultar_agenda", { data_inicio: "2026-12-17" }]), fala("Você tem três reuniões amanhã.")];
+    const r = await pedir("o que eu tenho amanhã?");
+    expect(r.resposta).toMatch(/Agenda de Caio Almeida.*\n• .*10:00 às 11:00: Dentista/);
+    expect(r.resposta).not.toContain("três reuniões");
+  });
+
+  it("card no Trello: erro do Trello aparece como falha, mesmo com a IA dizendo que criou", async () => {
+    ia = [chama(["abrir_card_trello", { titulo: "Arte de Natal", responsavel: "Fulano" }]), fala("Card criado!")];
+    const r = await pedir("abre um card no Trello pro Fulano: arte de Natal");
+    expect(r.resposta).not.toBe("Card criado!");
+    expect(r.resposta).toMatch(/Card "Arte de Natal" aberto|⚠️/);
+  });
+
+  it.each([["limite", "limite de uso"], ["servico", "fora do ar"], ["inaudivel", "não consegui entender a fala"]])("áudio que falha por %s diz o motivo real", async (motivo, frase) => {
+    transcribeAudio.mockImplementation(async (_b, _m, o) => { o?.aoFalhar?.(motivo); return null; });
+    expect((await pedir("[áudio]", { audioBase64: "AAAA", audioFalhou: true })).resposta).toContain(frase);
   });
 });
 
@@ -404,7 +484,8 @@ describe("Nunca fica sem resposta", () => {
   it("áudio que não deu para ouvir no meio do pedido: não executa o resto e avisa", async () => {
     const r = await pedir("Estética Exemplo\n34900001111", { audioBase64: "AAAA", audioFalhou: true });
     expect(pedidosIa).toHaveLength(0);
-    expect(r.resposta).toContain("áudio que não consegui ouvir");
+    expect(r.resposta).toContain("e também um áudio");
+    expect(r.resposta).toContain("Não fiz nada ainda");
   });
 
   it("ferramenta que estoura erro vira aviso, não silêncio", async () => {

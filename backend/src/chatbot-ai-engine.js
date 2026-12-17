@@ -443,7 +443,7 @@ export const AUDIO_TRANSCRIPTION_TIMEOUT_MS = Number(process.env.AUDIO_TRANSCRIP
  * Segunda via da transcrição. A Groq passou a aceitar só 100 áudios por dia na conta, somando todas as empresas
  * (16/12/2026: 71 de 139 áudios recusados, entre eles o do Caio para a Wandinha).
  */
-async function transcreverPeloGemini(base64Data, mimetype) {
+async function transcreverPeloGemini(base64Data, mimetype, aoFalhar) {
   const chave = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!chave) return null;
   try {
@@ -464,21 +464,28 @@ async function transcreverPeloGemini(base64Data, mimetype) {
     });
     if (!res.ok) {
       console.error("[chatbot-ai] Transcrição pela segunda via recusada:", { status: res.status });
+      aoFalhar?.(res.status === 429 ? "limite" : "servico");
       return null;
     }
     const data = await res.json();
     const texto = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
-    return !texto || /^\[?inaud[ií]vel\]?\.?$/i.test(texto) ? null : texto;
+    if (texto && !/^\[?inaud[ií]vel\]?\.?$/i.test(texto)) return texto;
+    aoFalhar?.("inaudivel");
+    return null;
   } catch (err) {
     console.error("[chatbot-ai] Transcrição pela segunda via falhou:", err.message);
+    aoFalhar?.("servico");
     return null;
   }
 }
 
-/** Com `reserva: true`, tenta o Gemini quando a Groq não transcreve. Hoje só a Wandinha usa. */
-export async function transcribeAudio(base64Data, mimetype = "audio/ogg", { reserva = false } = {}) {
+/**
+ * Com `reserva: true`, tenta o Gemini quando a Groq não transcreve. Hoje só a Wandinha usa.
+ * `aoFalhar` recebe o motivo real quando a segunda via também falha: "limite", "servico" ou "inaudivel".
+ */
+export async function transcribeAudio(base64Data, mimetype = "audio/ogg", { reserva = false, aoFalhar = null } = {}) {
   const texto = await transcreverPelaGroq(base64Data, mimetype);
-  return texto || (reserva ? transcreverPeloGemini(base64Data, mimetype) : null);
+  return texto || (reserva ? transcreverPeloGemini(base64Data, mimetype, aoFalhar) : null);
 }
 
 async function transcreverPelaGroq(base64Data, mimetype) {
@@ -557,7 +564,12 @@ function llmVisionModel() {
   return String(process.env.LLM_VISION_MODEL || "").trim() || "gemini-flash-latest";
 }
 
-export async function describeImage(base64Data, mimetype = "image/jpeg", caption = "", contexto = null) {
+// O raciocínio do Gemini gasta do mesmo limite da resposta: com 200, 46% das leituras saíam cortadas (552 de 1.196 em 30
+// dias, 9 empresas), algumas com 4 tokens de texto. Com 1500 e raciocínio leve, um formulário inteiro sai no mesmo tempo
+// (~4 s) e com ~5% mais tokens (1.368 a 1.397 contra 1.310), medido em 17/12/2026.
+export const IMAGE_DESCRIPTION_MAX_TOKENS = 1500;
+
+export async function describeImage(base64Data, mimetype = "image/jpeg", caption = "", contexto = null, { leituraCompleta = false } = {}) {
   const modelo = llmVisionModel();
   const startMs = Date.now();
   try {
@@ -569,7 +581,9 @@ export async function describeImage(base64Data, mimetype = "image/jpeg", caption
       },
       {
         type: "text",
-        text: caption
+        text: leituraCompleta
+          ? `Leia a imagem por inteiro${caption ? ` (legenda: "${caption}")` : ""}. Se for formulário, documento ou print, transcreva TODOS os campos com os valores, um por linha, sem pular nenhum e sem comentar. Se for foto comum, descreva em até 3 frases. Escreva "[ilegível]" no que não der para ler; nunca complete por conta própria.`
+          : caption
           ? `O lead enviou esta imagem com a legenda: "${caption}". Descreva brevemente o que está na imagem para contexto de uma conversa de vendas.`
           : "O lead enviou esta imagem. Descreva brevemente o que está na imagem para contexto de uma conversa de vendas.",
       },
@@ -578,7 +592,8 @@ export async function describeImage(base64Data, mimetype = "image/jpeg", caption
     const content = await callLlmChatCompletion({
       model: modelo,
       messages: [{ role: "user", content: userContent }],
-      max_tokens: 200,
+      max_tokens: IMAGE_DESCRIPTION_MAX_TOKENS,
+      reasoning_effort: "low",
       // Um modelo so: o resto da escada de conversa (Groq gpt-oss) nao le imagem.
       singleModelOnly: true,
       timeoutMs: IMAGE_DESCRIPTION_TIMEOUT_MS,
@@ -746,7 +761,10 @@ export async function resolveMessageContent(evolutionBody, options = {}) {
   if (type === "image") {
     const effectiveMime = mimetype || "image/jpeg";
     if (mediaBase64 && !isGroup && !fromMe) {
-      const description = await describeImage(mediaBase64, effectiveMime, caption, { clientId });
+      const description = await describeImage(mediaBase64, effectiveMime, caption, { clientId }, {
+        // No chip da Wandinha a foto é trabalho (formulário, contrato), não conversa de venda.
+        leituraCompleta: /wandinha/i.test(String(instanceName || "")),
+      });
       if (description) {
         return {
           type,

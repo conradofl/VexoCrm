@@ -638,6 +638,8 @@ export async function createBriefingCalendarEvent({
   // true: grava SÓ em primaryCalendarId. Sem isso, agenda sem permissão de escrita caía na 'primary' do próprio robô, que
   // ninguém vê, e o pedido era dado como feito (20/11/2026, "Aula Vox" do Caio).
   somenteAgendaAlvo = false,
+  // Cópia na agenda de participante: não tenta convite nem cria outra sala.
+  semConvite = false,
 }) {
   const summary = title || `Briefing Inicial · ${clienteNome}`;
   const startIso = new Date(slotStart).toISOString();
@@ -716,7 +718,7 @@ export async function createBriefingCalendarEvent({
     { convites: true, query: "?conferenceDataVersion=1&sendUpdates=all", corpo: () => ({ ...base, attendees: attendeesList, ...pedirSala() }) },
     { convites: false, query: "?conferenceDataVersion=1", corpo: () => ({ ...base, ...pedirSala() }) },
     { convites: false, query: "", corpo: () => base },
-  ];
+  ].slice(semConvite ? 2 : 0);
 
   if (token) {
     for (const calId of candidateCalendars) {
@@ -849,10 +851,24 @@ export async function conferirEventoNoCalendar({ calendarId, eventId, accessToke
     );
     if (!res.ok) return { existe: false, erro: `HTTP ${res.status}` };
     const ev = await res.json();
-    return { existe: ev.status !== "cancelled", inicio: ev.start?.dateTime || null, fim: ev.end?.dateTime || null };
+    return { existe: ev.status !== "cancelled", inicio: ev.start?.dateTime || null, fim: ev.end?.dateTime || null, link: ev.htmlLink || null };
   } catch (err) {
     return { existe: false, erro: err.message };
   }
+}
+
+/** Compromissos de uma agenda entre duas datas, em ordem. Lança se o Google não responder: "vazio" tem de ser vazio. */
+export async function listarEventosDoCalendar({ calendarId, de, ate, accessToken = null }) {
+  const token = accessToken || (await getGoogleCalendarAccessToken());
+  if (!token) throw new Error("sem acesso ao Google Agenda");
+  const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`);
+  for (const [k, v] of Object.entries({ timeMin: de, timeMax: ate, singleEvents: "true", orderBy: "startTime", maxResults: "50" })) url.searchParams.set(k, v);
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`o Google Agenda respondeu HTTP ${res.status}`);
+  const { items = [] } = await res.json();
+  return items
+    .filter((e) => e.status !== "cancelled")
+    .map((e) => ({ titulo: e.summary || "(sem título)", inicio: e.start?.dateTime || e.start?.date, fim: e.end?.dateTime || e.end?.date, diaInteiro: !e.start?.dateTime }));
 }
 
 /**

@@ -105,12 +105,12 @@ function politicaDeReasoningGemini() {
   return String(process.env.GEMINI_REASONING_EFFORT ?? "none").trim();
 }
 
-async function chamarGemini({ apiKey, model, messages, temperature, max_tokens, response_format, timeoutMs }) {
+async function chamarGemini({ apiKey, model, messages, temperature, max_tokens, response_format, timeoutMs, reasoning_effort = null }) {
   const url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
   const body = { model, messages, temperature, max_tokens };
   if (response_format) body.response_format = response_format;
 
-  const politica = politicaDeReasoningGemini();
+  const politica = reasoning_effort || politicaDeReasoningGemini();
   if (!politica || geminiSemReasoning.has(model)) return postOpenAiCompat(url, apiKey, body, timeoutMs);
 
   const r = await postOpenAiCompat(url, apiKey, { ...body, reasoning_effort: politica }, timeoutMs);
@@ -259,6 +259,8 @@ export async function callLlmChatCompletion({
   contexto = null,
   // Teto de espera por chamada. A visao usa o seu (IMAGE_DESCRIPTION_TIMEOUT_MS).
   timeoutMs = LLM_CALL_TIMEOUT_MS,
+  // Só o Gemini usa. null = política padrão (GEMINI_REASONING_EFFORT).
+  reasoning_effort = null,
 }) {
   const chosenModel = model || defaultLlmModel();
 
@@ -299,6 +301,7 @@ export async function callLlmChatCompletion({
         max_tokens,
         response_format,
         timeoutMs,
+        reasoning_effort,
       });
     } catch (err) {
       // Timeout ou rede: o provedor nao respondeu. O proximo degrau pode estar de pe.
@@ -311,6 +314,9 @@ export async function callLlmChatCompletion({
     }
 
     if (r.ok) {
+      if (r.finishReason === "length" && contexto?.origem === "visao") {
+        console.warn("[chatbot-ai] LEITURA DE IMAGEM CORTADA no limite de texto:", { clientId: contexto?.clientId ?? null, model: m, max_tokens });
+      }
       // So a tentativa que deu certo consome token faturavel; as queimadas antes
       // dela entram em "tentativas", que mede o desperdicio da escada.
       registrarUsoLlm({

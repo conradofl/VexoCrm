@@ -270,11 +270,11 @@ describe("Heloísa Engine (heloisaEngine.js)", () => {
     });
 
     expect(res.autorizado).toBe(true);
-    expect(res.resposta).toContain("Recebi seu áudio, mas não consegui ouvir com clareza. Pode reenviar ou me mandar por texto?");
+    expect(res.resposta).toContain("Recebi seu áudio, mas o arquivo não chegou até mim");
     expect(sendTextMessageViaEvolution).toHaveBeenCalledWith(
       expect.objectContaining({
         number: "5534997817660",
-        text: expect.stringContaining("Recebi seu áudio, mas não consegui ouvir com clareza"),
+        text: expect.stringContaining("Recebi seu áudio, mas o arquivo não chegou até mim"),
       })
     );
   });
