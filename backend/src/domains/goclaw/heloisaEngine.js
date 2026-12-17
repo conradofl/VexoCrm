@@ -937,13 +937,22 @@ export function lerRefsDoGoogle(descricao) {
 
 const normalizarNome = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 
-/** A agenda foi citada neste texto? Pessoa pelo primeiro nome; a da agência, pelo nome inteiro. */
+/** A agenda foi citada neste texto? Pessoa pelo primeiro nome; a da casa (sem telefone), pelo nome, "agência" ou "GD". */
 function agendaCitada(agenda, texto) {
   const alvo = normalizarNome(texto);
   const nome = normalizarNome(agenda.nome);
   if (!alvo || !nome) return false;
-  const chave = agenda.telefone ? nome.split(/\s+/)[0] : nome;
-  return new RegExp(`(^|[^a-z0-9])${chave.replace(/[^a-z0-9 ]/g, "")}($|[^a-z0-9])`).test(alvo);
+  const chaves = agenda.telefone ? [nome.split(/\s+/)[0]] : [nome, "agencia", "gd"];
+  return chaves.some((c) => new RegExp(`(^|[^a-z0-9])${c.replace(/[^a-z0-9 ]/g, "")}($|[^a-z0-9])`).test(alvo));
+}
+
+/** Nomes pedidos como participantes que não são agenda da casa nem e-mail: ninguém foi avisado, e quem pediu precisa saber. */
+function participantesSemAgenda(extras, agendas) {
+  if (/apenas|somente|\bs[oó]\b|minha agenda|comigo|diretoria|diretores/i.test(extras)) return [];
+  return String(extras || "")
+    .split(/,|;|\/|\be\b/i)
+    .map((n) => n.replace(/^\s*(?:com\s+)?(?:[oa]s?\s+)?/i, "").trim())
+    .filter((n) => n && !n.includes("@") && !agendas.some((a) => agendaCitada(a, n)));
 }
 
 export async function executarAgendarCompromisso(
@@ -1086,7 +1095,7 @@ export async function executarAgendarCompromisso(
       const achado = agendasAtivas.find((a) => {
         const aNorm = String(a.nome || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
         return aNorm.includes(hintNorm) || hintNorm.includes(aNorm);
-      });
+      }) || agendasAtivas.find((a) => agendaCitada(a, targetHint));
       if (achado?.email) {
         emailAlvo = achado.email.toLowerCase();
       }
@@ -1409,7 +1418,9 @@ _Reunião registrada no Vexo OS._`;
     const convidados = listaParticipantesFinal.filter((e) => e !== emailAlvo);
     // Vai para quem pediu fora do texto da IA, para não depender de ela lembrar de contar.
     const ehReuniao = convidados.length > 0 || /reuni|meet|call|briefing|alinhamento|v[ií]deo/i.test(tit);
+    const semAgenda = participantesSemAgenda(extrasStr, agendasAtivas);
     const avisoUsuario = [
+      semAgenda.length > 0 ? `⚠️ Não avisei nem convidei: ${semAgenda.join(", ")}. Não tenho a agenda nem o e-mail.` : "",
       ehReuniao && !meetUrl ? "⚠️ Falta a sala: o Google não criou o link do Meet. Crie uma sala e mande para os participantes." : "",
       semCopia.length > 0
         ? `⚠️ Não entrou na agenda de: ${semCopia.map(nomeDaAgenda).join(", ")}. O Google não deixa o robô convidar por e-mail; avise por lá.`

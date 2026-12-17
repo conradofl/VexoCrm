@@ -434,6 +434,16 @@ describe("Só o código conta o que foi feito", () => {
     expect(google.eventos.size).toBe(0);
   });
 
+  it("[ÁUDIO 17/12 14:16] 'envia pra da agência e pro meu pessoal também': grava na do Caio e na da agência", async () => {
+    google.semConvite = true;
+    ia = [chama(["agendar_compromisso", { titulo: "Reunião Rostretec", data_hora: "2026-12-17 19:00", agenda_alvo: "Caio", duracao_minutos: 60, participantes_extras: "Agência, Pessoal Caio, Jason" }]), fala("Incluí também os convites para o pessoal da agência.")];
+    const r = await pedir("coloca na minha agenda uma reunião pra hoje às 7 horas com a Rostretec, com Jason, e envia pra da agência e pra meu pessoal também");
+    expect(agendas()).toEqual([AGENDA_CAIO, "mrkgeracaodigital@gmail.com"]);
+    expect(r.resposta).toContain("Marcado na agenda de Caio Almeida e na de Geração Digital");
+    expect(r.resposta).toContain("Não avisei nem convidei: Jason");
+    expect(r.resposta).not.toContain("Incluí");
+  });
+
   it("consulta de agenda responde com o que está no Google, não com o texto da IA", async () => {
     ia = [chama(["agendar_compromisso", { titulo: "Dentista", data_hora: "2026-12-17 10:00" }]), fala("ok")];
     await pedir("marca dentista amanhã 10h");
