@@ -289,3 +289,58 @@ export function aplicarAjusteDoCaio(dados = {}, ajuste = {}, { por = null, agora
   ];
   return { dados: novo, mudancas };
 }
+
+/**
+ * Quadro de pagamento do contrato em linhas de WhatsApp.
+ *
+ * Lê as MESMAS linhas que o PDF imprime (valor_total, cronograma_pagamento e condicao_permuta): não recalcula nada, então
+ * mensagem e PDF não têm como divergir, nem quando o Caio muda o texto. Linha que o contrato não tem não aparece; linha
+ * que não é do formato conhecido sai como está no PDF. Contrato com o texto editado à mão na tela não tem quadro
+ * confiável: devolve null.
+ */
+export function quadroDoContrato(dados = {}) {
+  if (String(dados.texto_final || "").trim()) return null;
+  const linhas = (v) => String(v || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const semPonto = (v) => v.replace(/\.$/, "");
+  const quadro = { total: [], reais: [], totalReais: [], primeiro: [], entrada: [], outras: [], permuta: [], totalPermuta: [] };
+
+  const total = formatBrl(dados.valor_total);
+  if (total) {
+    const meses = Math.trunc(Number(dados.prazo_meses));
+    quadro.total.push(`Valor total: ${total}${meses > 0 ? ` em ${meses} ${meses === 1 ? "mês" : "meses"}` : ""}`);
+  }
+
+  for (const l of linhas(cronogramaDoContrato(dados) || dados.cronograma_pagamento)) {
+    let m;
+    if ((m = /^Total em reais no período: (R\$ [\d.,]*\d)/.exec(l))) quadro.totalReais.push(`Total em reais: ${m[1]}`);
+    else if ((m = /^1º pagamento (.+)$/.exec(l))) quadro.primeiro.push(`1º pagamento: ${semPonto(m[1])}`);
+    else if ((m = /^Entrada \(implantação\): (R\$ [\d.,]*\d), cobrada uma única vez(.*?)\. Não está somada/.exec(l))) {
+      quadro.entrada.push(`Entrada: ${m[1]}, uma vez${m[2]} (não está no total)`);
+    } else if ((m = /^Observações da proposta: (.+)$/.exec(l))) quadro.outras.push(`Observação: ${m[1]}`);
+    else if (!quadro.reais.length) quadro.reais.push(`Em reais: ${semPonto(l)}`);
+    else quadro.outras.push(l);
+  }
+
+  for (const l of linhas(dados.condicao_permuta)) {
+    let m;
+    if (/^Não aplicável/i.test(l)) continue;
+    if ((m = /^(VP\$ [\d.,]*\d por mês) \(([\d,]+%) do valor\), pagos em permuta/.exec(l))) quadro.permuta.push(`Em permuta: ${m[1]} (${m[2]}), Via Permuta`);
+    else if ((m = /^Total em permuta no período: (VP\$ [\d.,]*\d)/.exec(l))) quadro.totalPermuta.push(`Total em permuta: ${m[1]}`);
+    else quadro.permuta.push(quadro.permuta.length ? l : `Em permuta: ${semPonto(l)}`);
+  }
+  return Object.values(quadro).flat();
+}
+
+/** Mensagem única de todo contrato enviado ao Caio. Texto fixo: nada aqui passa pela IA. */
+export function mensagemDoContrato({ id, dados = {} }) {
+  const quadro = quadroDoContrato(dados);
+  return [
+    `Contrato da ${dados.razao_social || dados.empresa || "empresa"} para você analisar.`,
+    "",
+    ...(quadro || ["Este contrato foi editado à mão na tela. Confira os valores direto no PDF."]),
+    "",
+    `https://crm.vexoia.com/api/gd/contracts/${id}/pdf`,
+    "",
+    "Está tudo certo ou tem algo para corrigir?",
+  ].join("\n");
+}

@@ -26,7 +26,7 @@ import {
   GD_DONO,
 } from "./gdClientes/campos.js";
 import { buildCronograma } from "./geracaoDigitalContracts/contractMerge.js";
-import { dadosDoContratoDaProposta, ehPropostaDeTeste } from "./geracaoDigitalContracts/contratoDoAceite.js";
+import { dadosDoContratoDaProposta, ehPropostaDeTeste, mensagemDoContrato } from "./geracaoDigitalContracts/contratoDoAceite.js";
 import { sendTextMessageViaEvolution, sendTextViaEvolutionUrl } from "../services/evolution.js";
 import { toWhatsappNumberBr } from "../services/canonicalPhone.js";
 import { INSTANCIA_JURIDICO_SEM_ENV, instanciaGdDoEnv } from "../services/defaultInstances.js";
@@ -3772,11 +3772,8 @@ Condições: ${condicoes}`;
       }
 
       // 7. Notificação WhatsApp da Diretoria (Caio e Conrado) para 1ª assinatura via GOV.BR
-      const diretoriaWhatsAppNumeros = [
-        process.env.GD_CAIO_WHATSAPP || "5534997719779",
-        process.env.GD_CONRADO_WHATSAPP || "5534991751267",
-      ];
-      const responsavelNomeTexto = (responsavel_nome || signer_name || razao_social).trim();
+      // Só o Caio (Conrado, 16/12/2026). O segundo número era o chip de vendas, que não pode receber contrato de cliente.
+      const diretoriaWhatsAppNumeros = [process.env.GD_CAIO_WHATSAPP || "5534997719779"];
       const mensagemContratoPendente =
         `⚠️ *Proposta aceita, mas o contrato NÃO foi gerado*\n\n` +
         `*Empresa:* ${razao_social.trim()}\n` +
@@ -3784,15 +3781,8 @@ Condições: ${condicoes}`;
         `*Motivo:*\n${problemasContrato.map((m) => `• ${m}`).join("\n")}\n\n` +
         `O aceite do cliente está gravado e nada foi enviado a ele. Confira a proposta e monte o contrato na tela de contratos:\n` +
         `https://crm.vexoia.com/crm/contratos-gd`;
-      const mensagemDiretoria = !contract ? mensagemContratoPendente :
-        `📄 *Novo Contrato Comercial Gerado!* 🚀\n\n` +
-        `*Empresa:* ${razao_social.trim()}\n` +
-        `*CNPJ:* ${cnpj}\n` +
-        `*Responsável:* ${responsavelNomeTexto}\n` +
-        `*Origem:* Proposta Comercial Aceita\n\n` +
-        `O cliente já deu o aceite nos termos. Conforme o protocolo GD, o contrato deve receber a *1ª assinatura da Diretoria (Caio)* via GOV.BR antes de seguir para o cliente.\n\n` +
-        `👉 *Visualizar / Baixar Contrato para Assinatura:*\n` +
-        `https://crm.vexoia.com/api/gd/contracts/${contract.id}/pdf`;
+      // Quadro de pagamento igual ao do PDF (contratoDoAceite.js).
+      const mensagemDiretoria = contract ? mensagemDoContrato(contract) : mensagemContratoPendente;
 
       // Busca a instância ativa configurada no tenant ou padrão no banco
       let evolutionInstance =
