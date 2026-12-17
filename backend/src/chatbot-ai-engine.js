@@ -443,40 +443,50 @@ export const AUDIO_TRANSCRIPTION_TIMEOUT_MS = Number(process.env.AUDIO_TRANSCRIP
  * Segunda via da transcrição. A Groq passou a aceitar só 100 áudios por dia na conta, somando todas as empresas
  * (16/12/2026: 71 de 139 áudios recusados, entre eles o do Caio para a Wandinha).
  */
+// Sem limitar o raciocínio, 17 s de áudio gastaram 1.700 tokens pensando e de 13 a mais de 30 s (Caio, 17/12/2026, 16:32).
+// Com raciocínio leve o mesmo áudio sai em 3 s. O modelo menor é a rede de segurança: 1 s.
+const VIAS_DE_RESERVA = [
+  { modelo: "gemini-flash-latest", pensar: { thinkingLevel: "low" }, prazoMs: 15000 },
+  { modelo: "gemini-flash-lite-latest", pensar: null, prazoMs: 25000 },
+];
+
 async function transcreverPeloGemini(base64Data, mimetype, aoFalhar) {
   const chave = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!chave) return null;
-  try {
-    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
-      body: JSON.stringify({
-        contents: [{
-          role: "user",
-          parts: [
-            { text: "Transcreva este áudio em português, palavra por palavra. Responda só com a transcrição. Se não houver fala compreensível, responda exatamente: [inaudível]" },
-            { inline_data: { mime_type: String(mimetype).split(";")[0].trim() || "audio/ogg", data: base64Data } },
-          ],
-        }],
-        generationConfig: { temperature: 0 },
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!res.ok) {
-      console.error("[chatbot-ai] Transcrição pela segunda via recusada:", { status: res.status });
-      aoFalhar?.(res.status === 429 ? "limite" : "servico");
-      return null;
+  let motivo = "servico";
+  for (const { modelo, pensar, prazoMs } of VIAS_DE_RESERVA) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
+        body: JSON.stringify({
+          contents: [{
+            role: "user",
+            parts: [
+              { text: "Transcreva este áudio em português, palavra por palavra. Responda só com a transcrição. Se não houver fala compreensível, responda exatamente: [inaudível]" },
+              { inline_data: { mime_type: String(mimetype).split(";")[0].trim() || "audio/ogg", data: base64Data } },
+            ],
+          }],
+          generationConfig: { temperature: 0, ...(pensar ? { thinkingConfig: pensar } : {}) },
+        }),
+        signal: AbortSignal.timeout(prazoMs),
+      });
+      if (!res.ok) {
+        console.error("[chatbot-ai] Transcrição de reserva recusada:", { modelo, status: res.status });
+        motivo = res.status === 429 ? "limite" : "servico";
+        continue;
+      }
+      const data = await res.json();
+      const texto = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
+      if (texto && !/^\[?inaud[ií]vel\]?\.?$/i.test(texto)) return texto;
+      motivo = "inaudivel";
+    } catch (err) {
+      console.error("[chatbot-ai] Transcrição de reserva falhou:", { modelo, erro: err.message });
+      motivo = "servico";
     }
-    const data = await res.json();
-    const texto = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
-    if (texto && !/^\[?inaud[ií]vel\]?\.?$/i.test(texto)) return texto;
-    aoFalhar?.("inaudivel");
-    return null;
-  } catch (err) {
-    console.error("[chatbot-ai] Transcrição pela segunda via falhou:", err.message);
-    aoFalhar?.("servico");
-    return null;
   }
+  aoFalhar?.(motivo);
+  return null;
 }
 
 /**

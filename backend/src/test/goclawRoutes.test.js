@@ -585,7 +585,7 @@ describe("Rotas de Gestão do GoClaw (goclaw/routes.js)", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          text: "Heloísa, marque um alinhamento com o Santana para amanhã às 14h.",
+          text: "Heloísa, marque na minha agenda um alinhamento com o Santana para amanhã às 14h.",
           currentPage: "/crm/calendario",
         }),
       });
