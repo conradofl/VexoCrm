@@ -68,7 +68,7 @@ export function interpretarConfirmacao(texto) {
 }
 
 const FRASES_DE_FEITO =
-  /\b(agendei|marquei|enviei|mandei|avisei|cobrei|cancelei|cadastrei|criei|registrei|anotei|coloquei|atualizei|ajustei|prontinho|ja resolvi|com sucesso|mensagem enviada|foi enviad[ao]|foi agendad[ao])\b/;
+  /\b(agendei|marquei|enviei|mandei|avisei|cobrei|cancelei|cadastrei|criei|registrei|anotei|coloquei|adicionei|inclui|salvei|abri|gerei|programei|remarquei|atualizei|ajustei|prontinho|(?:ja )?(?:esta|ta|ficou|foi) (?:na sua agenda|marcad[ao]|agendad[ao]|criad[ao]|enviad[ao]|cadastrad[ao])|(?:colocad|marcad|agendad|adicionad)[ao] na sua agenda|ja resolvi|com sucesso|mensagem enviada|foi enviad[ao]|foi agendad[ao])\b/;
 
 /** A resposta afirma que uma ação foi feita? Usado quando NENHUMA ferramenta rodou. */
 export function afirmaQueFez(texto) {
@@ -284,6 +284,26 @@ export function resumoDasFerramentas(toolResults) {
     .join("\n\n");
 }
 
+const EH_CONSULTA = /^(consultar|auditar)_/;
+
+/**
+ * Quem conta o que foi feito é o código, com o retorno da ferramenta. O texto da IA só entra para responder consulta ou
+ * dar detalhe que a ferramenta não traz pronto (rascunho do Vex), e nunca se afirmar uma ação por conta própria.
+ */
+export function respostaDosFatos({ texto, toolResults }) {
+  const acoes = toolResults.filter((t) => !EH_CONSULTA.test(t.name || ""));
+  const consultas = toolResults.filter((t) => EH_CONSULTA.test(t.name || ""));
+  if (acoes.length === 0) {
+    const falhas = falhasReais(consultas);
+    if (falhas.length > 0 && falhas.length === consultas.length) return resumoDasFerramentas(consultas);
+    if (consultas.length > 0 && consultas.every((c) => c.name === "consultar_agenda")) return consultas.map((c) => c.resultado?.mensagem || `⚠️ ${c.resultado?.erro}`).join("\n\n");
+    return texto;
+  }
+  const faltaDetalhe = acoes.some((a) => a.resultado?.sucesso === true && !a.resultado?.mensagem);
+  const complemento = (consultas.length > 0 && !afirmaQueFez(texto)) || (faltaDetalhe && falhasReais(acoes).length === 0) ? texto : "";
+  return [resumoDasFerramentas(acoes), complemento].filter(Boolean).join("\n\n");
+}
+
 export const REGRAS_DE_ACAO = `=== REGRAS DE AÇÃO (VALEM ACIMA DE TUDO) ===
 1. Mensagens em linhas seguidas são UM pedido só: junte nome, telefone e explicação. "Esse cliente", "ele" e "isso" se referem ao que veio antes na conversa.
 2. Nome com telefone, sem dizer o que fazer, NÃO é ordem de envio. Pergunte o que fazer.
@@ -292,4 +312,7 @@ export const REGRAS_DE_ACAO = `=== REGRAS DE AÇÃO (VALEM ACIMA DE TUDO) ===
 5. Vários compromissos no mesmo pedido = uma chamada de ferramenta para CADA um.
 6. Datas sempre em AAAA-MM-DD HH:mm, calculadas a partir da data e hora atual.
 7. Só diga que fez o que a ferramenta devolveu como feito. Se falhou, diga que falhou. Nunca invente dado, horário, local ou participante.
-8. Não refaça pedidos antigos do histórico; atenda só o pedido atual.`;
+8. Para dizer o que tem na agenda, use consultar_agenda. Nunca responda de memória.
+9. "Na minha agenda e na da Geração Digital" = uma chamada para cada agenda. "Reunião com o Conrado" = participantes_extras "Conrado".
+10. Hora sem "da manhã" ou "da tarde" é a próxima que ainda vai acontecer (às 17h59, "hoje às 6:30" é 18:30).
+11. Não refaça pedidos antigos do histórico; atenda só o pedido atual.`;
