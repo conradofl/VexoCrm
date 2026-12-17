@@ -98,6 +98,8 @@ import { startEtapaAtrasadaScheduler, stopEtapaAtrasadaScheduler } from "./campa
 import { startPrazoRespostaScheduler, stopPrazoRespostaScheduler } from "./campaign/prazoResposta.js";
 import { startVigiaEtapaScheduler, stopVigiaEtapaScheduler } from "./campaign/vigiaEtapa.js";
 import { stopTrelloSlackScheduler } from "./services/trelloSlackScheduler.js";
+import { CAMINHO_WEBHOOK_AUTENTIQUE } from "./domains/geracaoDigitalContracts/webhookRoutes.js";
+import { startAssinaturaScheduler, stopAssinaturaScheduler } from "./domains/geracaoDigitalContracts/assinaturaService.js";
 import { startGdVigiaScheduler, stopGdVigiaScheduler } from "./services/gdVigiaScheduler.js";
 import { startGdBriefingReminderScheduler, stopGdBriefingReminderScheduler } from "./services/gdBriefingReminderService.js";
 import { startTrafficCollectorScheduler, stopTrafficCollectorScheduler } from "./traffic/collectorScheduler.js";
@@ -370,7 +372,11 @@ export const BUILD_INFO = {
 };
 
 const app = express();
-app.use(express.json({ limit: "15mb" }));
+// O webhook do Autentique é validado pelo corpo cru (HMAC): só para ele o corpo original é guardado.
+app.use(express.json({
+  limit: "15mb",
+  verify: (req, _res, buf) => { if (req.originalUrl?.startsWith(CAMINHO_WEBHOOK_AUTENTIQUE)) req.rawBody = Buffer.from(buf); },
+}));
 const isProduction = process.env.NODE_ENV === "production";
 // DEFAULT_CAMPAIGN_RUNNER_INTERVAL_MS e CAMPAIGN_SCHEDULER_MAX_BATCH: movidos para
 // ./campaign/scheduler.js (Onda 3, Run E) e reimportados acima.
@@ -786,6 +792,8 @@ function startBackgroundServices() {
   startGdVigiaScheduler();
   startGdBriefingReminderScheduler();
   startTrafficCollectorScheduler();
+  // Confere no Autentique os contratos GD enviados (GD_ASSINATURA_MODO; desligada por padrão).
+  startAssinaturaScheduler();
   // Diário do chip (services/chipDiary.js): lê na Evolution a última queda de cada chip e grava em
   // evolution_instance_events. CHIP_DIARY_DISABLED=1 desliga sem deploy de código.
   if (pgDatabasePool && process.env.CHIP_DIARY_DISABLED !== "1") {
@@ -941,6 +949,7 @@ async function gracefulShutdown(signal) {
       fecharInfra: async () => {
         stopTrelloSlackScheduler();
         stopGdVigiaScheduler();
+        stopAssinaturaScheduler();
         stopGdBriefingReminderScheduler();
         stopTrafficCollectorScheduler();
         await Promise.allSettled([stopFollowupWorker(), stopRagWorker(), stopSlackWorker()]);

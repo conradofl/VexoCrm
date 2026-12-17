@@ -27,8 +27,11 @@ import {
   listEvolutionInstances,
   sendContractToJuridico,
 } from "./juridicoHandlers.js";
+import { aprovarEEnviarParaAssinatura, conferirAssinaturaDoContrato, contratoCorrigido, devolverContrato, verConfigAssinatura } from "./assinaturaHandlers.js";
 
 export function registerContractRoutes(app) {
+  // Assinatura eletrônica (Autentique). Desligada por padrão: ver assinaturaConfig.js.
+  app.get("/api/gd/assinatura/config", requireFirebaseAuth, verConfigAssinatura);
   // Contratos do Comercial Vexo moram na mesma tabela dos da Geração Digital,
   // separados só por owner_company. Nas rotas por :id o dono não vem na
   // requisição, vem na linha — daí o row guard.
@@ -76,4 +79,8 @@ export function registerContractRoutes(app) {
     uploadSignedContract
   );
   app.get("/api/gd/contracts/:id/signed", requireFirebaseAuth, guardContratoVexo, downloadSignedContract);
+  app.post("/api/gd/contracts/:id/assinatura", requireFirebaseAuth, guardContratoVexo, aprovarEEnviarParaAssinatura);
+  app.post("/api/gd/contracts/:id/assinatura/devolver", requireFirebaseAuth, guardContratoVexo, devolverContrato);
+  app.post("/api/gd/contracts/:id/assinatura/corrigido", requireFirebaseAuth, guardContratoVexo, contratoCorrigido);
+  app.post("/api/gd/contracts/:id/assinatura/conferir", requireFirebaseAuth, guardContratoVexo, conferirAssinaturaDoContrato);
 }

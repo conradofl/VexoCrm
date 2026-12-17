@@ -4,6 +4,10 @@ import { render, screen, fireEvent, waitFor, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const toastMock = vi.fn();
+vi.mock("@/pages/GeracaoDigitalContracts/AssinaturaContrato", () => ({
+  useConfigAssinatura: () => ({ data: undefined }),
+  AssinaturaContrato: () => null,
+}));
 vi.mock("@/components/ui/use-toast", () => ({
   toast: (...args: any[]) => toastMock(...args),
 }));

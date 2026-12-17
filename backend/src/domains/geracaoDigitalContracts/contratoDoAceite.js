@@ -218,6 +218,9 @@ export function cronogramaDoContrato(dados) {
  * escopo (lista que substitui), ajustes (lista que soma), remover_ajustes (lista de textos).
  */
 export function aplicarAjusteDoCaio(dados = {}, ajuste = {}, { por = null, agora = new Date() } = {}) {
+  // Já enviado para assinatura: mudar os dados deixaria o CRM diferente do PDF que o cliente está assinando.
+  if (["enviado", "aguardando_cliente", "recusado", "assinado"].includes(dados.assinatura?.situacao)) return { dados, mudancas: [], bloqueio: "contrato já enviado para assinatura" };
+
   const novo = { ...dados };
   const mudancas = [];
 
