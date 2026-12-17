@@ -23,7 +23,6 @@ import {
 import { aguardandoLiberacao, ROTULO_AGUARDANDO_LIBERACAO, ROTULO_PORTAL_BRIEFING_APROVADO } from "./liberacao.js";
 import { setupClientDriveFolders, uploadFileToDrive } from "../../services/googleDriveClientSetup.js";
 import { generateAndApplyGdBrandingAvatar } from "../../services/gdBrandingAvatarService.js";
-import { sendSlackMessage } from "../../services/trelloSlackReporter.js";
 import {
   findAvailableBriefingSlots,
   avisosDaReuniao,
@@ -63,11 +62,11 @@ import { minerarConversasWhatsApp } from "../../services/gdWhatsAppChatMinerServ
 import { registerGdColaboradoresRoutes } from "./colaboradoresRoutes.js";
 import { construirEAtivarAgenteInbound } from "../../services/gdAgentBuilderService.js";
 import { processarReguaCustomerSuccess } from "../../services/gdCustomerSuccessSchedulerService.js";
-import { CAMPOS_OPCIONAIS, CampoInvalido, GD_DONO, lerNome, lerDriveUrl } from "./campos.js";
+import { CAMPOS_OPCIONAIS, CampoInvalido, GD_DONO, lerNome } from "./campos.js";
 import { gerarPortalToken, hashPortalToken } from "./portalTokens.js";
 import { temSufixoSecreto } from "./portalSlug.js";
 import { resolveCandidateEvolutionInstances } from "../geracaoDigitalContracts/contractEvolutionResolver.js";
-import { obterTelefonesEquipeGd } from "./gdColaboradoresMemoria.js";
+import { acharGrupoPorNome, chipConectado, clienteDoContrato, criarGruposConfirmados, ErroGrupos, previaDosGrupos } from "../../services/gdGruposService.js";
 import { INSTANCIA_PADRAO_GD_COMERCIAL, INSTANCIA_PADRAO_VEXO_ADM } from "../../services/defaultInstances.js";
 
 export { GD_DONO, gerarPortalToken, hashPortalToken };
@@ -435,7 +434,6 @@ export function registerGdClientesRoutes(app, {
   evolutionCommunityLinker = linkEvolutionGroupToCommunity,
   evolutionPictureUpdater = updateEvolutionGroupPicture,
   brandingAvatarGenerator = generateAndApplyGdBrandingAvatar,
-  slackSender = sendSlackMessage,
   driveFolderSetup = setupClientDriveFolders,
   driveFileUploader = uploadFileToDrive,
   calendarSlotFinder = findAvailableBriefingSlots,
@@ -449,6 +447,8 @@ export function registerGdClientesRoutes(app, {
   commercialBatchIngestion = processarIngestaoLogosNovas,
   chatMiner = minerarConversasWhatsApp,
   agentBuilder = construirEAtivarAgenteInbound,
+  chipConferidor = chipConectado,
+  grupoLocalizador = acharGrupoPorNome,
 } = {}) {
   const guarda = [requireFirebaseAuth, requireGdClientesAccess];
   const pool = () => {
@@ -929,351 +929,49 @@ export function registerGdClientesRoutes(app, {
     }
   });
 
-  // ─── Onboarding Operacional: criação de grupos de WhatsApp (Braços GoClaw) ──
-  app.post(
-    "/api/gd/clientes/:id/onboarding/whatsapp-groups",
-    requireGdOrGoclawAuth(requireFirebaseAuth),
-    async (req, res) => {
-      try {
-        exigirUuid(req.params.id);
-        const body = req.body || {};
-        const clienteId = req.params.id;
-        const ator = req.authActor || { tipo: "humano", id: req.authAccess?.uid || "humano" };
+  // ─── Grupos de WhatsApp do cliente: só com a confirmação de um diretor (gdGruposService.js) ──
+  // O robô (token de serviço) não entra aqui: nenhum caminho fala com o cliente sem o Caio ou o Conrado confirmar.
+  const errosDosGrupos = (res, err, rota) =>
+    err instanceof ErroGrupos ? sendError(res, err.status, err.code, err.message, err.details) : responderErro(res, err, rota);
 
-        const db = pool();
-        const cliente = await lerCliente(db, clienteId);
-        if (!cliente) {
-          throw new ErroDeRota(404, "CLIENTE_NAO_ENCONTRADO", "Cliente não encontrado.");
-        }
-
-        if (cliente.grupo_interno_jid && cliente.grupo_cliente_jid && !body.force) {
-          res.json({
-            status: "already_created",
-            message: "Grupos de WhatsApp já haviam sido criados para este cliente.",
-            cliente,
-            grupos: {
-              interno: { jid: cliente.grupo_interno_jid, url: cliente.grupo_interno_url },
-              cliente: { jid: cliente.grupo_cliente_jid, url: cliente.grupo_cliente_url },
-            },
-          });
-          return;
-        }
-
-        const candidateInstances = await resolveCandidateEvolutionInstances(db, body.instance_name);
-        const candidate = candidateInstances[0] || {};
-        const instanceName = candidate.slug || INSTANCIA_PADRAO_GD_COMERCIAL;
-        const webhookToken = candidate.webhookToken || null;
-        const baseUrl = candidate.baseUrl || null;
-
-        // Equipe GD (8 colaboradores oficiais)
-        const envEquipe = process.env.GD_ONBOARDING_EQUIPE_TELEFONES;
-        const equipeConfigurada = envEquipe
-          ? envEquipe.split(",").map((s) => s.trim()).filter(Boolean)
-          : obterTelefonesEquipeGd();
-
-        const equipeParticipantes = Array.isArray(body.equipe_telefones)
-          ? body.equipe_telefones
-          : typeof body.equipe_telefones === "string"
-          ? body.equipe_telefones.split(",").map((s) => s.trim()).filter(Boolean)
-          : equipeConfigurada;
-
-        const clienteTelefone = body.cliente_telefone || cliente.aprovador_telefone || null;
-
-        // 1. Google Drive: Provisionar estrutura oficial de 4 pastas se ainda não tiver
-        let driveUrlFinal = cliente.drive_url || null;
-        let driveSetupResult = null;
-        if (body.drive_url) {
-          driveUrlFinal = lerDriveUrl(body.drive_url);
-        } else if (!driveUrlFinal) {
-          try {
-            driveSetupResult = await driveFolderSetup({
-              clientName: cliente.nome,
-              makePublic: true,
-              allowMockFallback: true,
-            });
-            if (driveSetupResult?.driveLink) {
-              driveUrlFinal = driveSetupResult.driveLink;
-            }
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao provisionar pasta no Google Drive para ${cliente.nome}:`, e.message);
-          }
-        }
-
-        // 2. Criar Grupo Interno GD (PASTA: {CLIENTE})
-        const subjectInterno = `PASTA: ${cliente.nome.toUpperCase()}`.slice(0, 100);
-        const resInterno = await evolutionGroupCreator({
-          instanceName,
-          subject: subjectInterno,
-          description: `Grupo interno da equipe Geração Digital para alinhamento e operação de ${cliente.nome}.`,
-          participants: equipeParticipantes,
-        });
-
-        const jidInterno = resInterno.groupJid;
-        let urlInterno = null;
-        let communityInternaResult = null;
-        if (jidInterno) {
-          try {
-            const invite = await evolutionInviteGetter({ instanceName, groupJid: jidInterno });
-            urlInterno = invite?.inviteUrl || null;
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao obter invite code do grupo interno (${jidInterno}):`, e.message);
-          }
-
-          // Mensagem inicial no grupo interno para subir no WhatsApp
-          try {
-            await evolutionMessageSender({
-              instanceName,
-              number: jidInterno,
-              text: `📁 *PASTA OPERACIONAL GD: ${cliente.nome.toUpperCase()}*\n\n` +
-                    `Grupo interno da equipe Geração Digital para alinhamento estratégico e operacional.\n\n` +
-                    `🔗 *Pasta no Google Drive:* ${driveUrlFinal || "⚠️ ainda não criada, falta criar à mão"}\n` +
-                    `👤 *Aprovador:* ${cliente.aprovador_nome || "Não informado"} (${clienteTelefone || "Sem telefone"})`,
-            });
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao enviar mensagem no grupo interno (${jidInterno}):`, e.message);
-          }
-
-          // 2.1 Associação automática do grupo interno à Comunidade WhatsApp "GD — Operação Interna"
-          try {
-            communityInternaResult = await evolutionCommunityLinker({
-              instanceName,
-              groupJid: jidInterno,
-              communityName: "GD — Operação Interna",
-              communityJid: body.comunidade_interna_jid || process.env.GD_COMUNIDADE_INTERNA_JID || null,
-            });
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao associar grupo interno à Comunidade GD — Operação Interna (${jidInterno}):`, e.message);
-          }
-        }
-
-        // 3. Criar Grupo com o Cliente (MÁQUINA DE VENDAS: {CLIENTE})
-        const subjectCliente = `MÁQUINA DE VENDAS: ${cliente.nome.toUpperCase()}`.slice(0, 100);
-        const participantesClienteGrupo = [...equipeParticipantes];
-        if (clienteTelefone) {
-          participantesClienteGrupo.push(clienteTelefone);
-        }
-
-        const resCliente = await evolutionGroupCreator({
-          instanceName,
-          subject: subjectCliente,
-          description: `Canal oficial de acompanhamento e suporte da Geração Digital para ${cliente.nome}.`,
-          participants: participantesClienteGrupo,
-        });
-
-        const jidCliente = resCliente.groupJid;
-        let urlCliente = null;
-        let brandingAvatarResult = null;
-        let briefingOfferResult = null;
-        if (jidCliente) {
-          try {
-            const invite = await evolutionInviteGetter({ instanceName, groupJid: jidCliente });
-            urlCliente = invite?.inviteUrl || null;
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao obter invite code do grupo do cliente (${jidCliente}):`, e.message);
-          }
-
-          // 3.1 Mensagem de boas-vindas no grupo do cliente
-          const nomeDestinatario = cliente.aprovador_nome || cliente.nome;
-          const textoBoasVindas =
-            typeof body.mensagem_boas_vindas === "string" && body.mensagem_boas_vindas.trim()
-              ? body.mensagem_boas_vindas.trim()
-              : `Olá, ${nomeDestinatario}! Seja muito bem-vindo(a) à Geração Digital! 🚀\n\nEste é o nosso canal oficial de atendimento, alinhamento e acompanhamento com toda a nossa equipe. Qualquer dúvida ou solicitação, estamos sempre por aqui.\n\nEm breve daremos início aos próximos passos do seu onboarding!`;
-
-          try {
-            await evolutionMessageSender({
-              instanceName,
-              number: jidCliente,
-              text: textoBoasVindas,
-            });
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao enviar mensagem de boas-vindas no grupo ${jidCliente}:`, e.message);
-          }
-
-          // 3.2 Geração da Imagem de Perfil Padronizada (tarja preta 50% + Máquina de Vendas + Cliente),
-          // envio via Evolution API (/group/updateGroupPicture) e salvamento em 01_Identidade_e_Logos do Drive
-          try {
-            const identidadeFolderId = driveSetupResult?.subfolders?.identidade?.id || null;
-            brandingAvatarResult = await brandingAvatarGenerator({
-              clientName: cliente.nome,
-              groupJid: jidCliente,
-              instanceName,
-              identidadeFolderId,
-              logoUrl: body.logo_url || null,
-              evolutionUpdater: evolutionPictureUpdater,
-              driveUploader: driveFileUploader,
-            });
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao gerar e aplicar avatar padronizado para ${cliente.nome}:`, e.message);
-          }
-
-          // 3.3 Oferta de horários de briefing no grupo do cliente (Frente 4)
-          if (jidCliente && body.oferecer_briefing !== false) {
-            try {
-              const slotsRes = await calendarSlotFinder({
-                fromDate: new Date(),
-                targetDays: [1, 2, 3],
-              });
-              if (slotsRes?.options?.length > 0) {
-                const textoOferta = formatBriefingOfferMessage({
-                  clienteNome: cliente.nome,
-                  aprovadorNome: cliente.aprovador_nome,
-                  aprovadorTelefone: clienteTelefone,
-                  slots: slotsRes.options,
-                });
-                await evolutionMessageSender({
-                  instanceName,
-                  number: jidCliente,
-                  text: textoOferta,
-                });
-                briefingOfferResult = {
-                  options: slotsRes.options,
-                  message_sent: true,
-                };
-              }
-            } catch (e) {
-              console.warn(`[GD-Onboarding] Falha ao oferecer horários de briefing para ${cliente.nome}:`, e.message);
-            }
-          }
-        }
-
-        const resultado = await emTransacao(getPool, async (client) => {
-          await client.query(
-            `UPDATE public.gd_clientes
-                SET grupo_interno_jid = $1,
-                    grupo_interno_url = $2,
-                    grupo_cliente_jid = $3,
-                    grupo_cliente_url = $4,
-                    onboarding_concluido_em = now(),
-                    drive_url = COALESCE($5, drive_url),
-                    briefing_slots_oferecidos = COALESCE($6::jsonb, briefing_slots_oferecidos)
-              WHERE id = $7 AND dono_client_id = $8`,
-            [
-              jidInterno,
-              urlInterno,
-              jidCliente,
-              urlCliente,
-              driveUrlFinal,
-              briefingOfferResult?.options ? JSON.stringify(briefingOfferResult.options) : null,
-              clienteId,
-              GD_DONO,
-            ]
-          );
-
-          // Transiciona estado para GRUPOS_CRIADOS caso o cliente esteja em estado anterior
-          let evento = null;
-          if (cliente.estado_atual !== "GRUPOS_CRIADOS") {
-            const mov = {
-              estado: "GRUPOS_CRIADOS",
-              motivo: "Pastas, grupos de WhatsApp, comunidade interna e avatar gerados via automação GoClaw.",
-              ocorridoEm: null,
-              dataEstimada: false,
-              origem: "fluxo",
-            };
-
-            const dadosEvento = {
-              grupo_interno: {
-                jid: jidInterno,
-                url: urlInterno,
-                comunidade: communityInternaResult?.community || "GD — Operação Interna",
-              },
-              grupo_cliente: {
-                jid: jidCliente,
-                url: urlCliente,
-                avatar_drive_url: brandingAvatarResult?.driveFile?.fileLink || null,
-              },
-              drive_url: driveUrlFinal,
-            };
-
-            await exigirEstadoValido(client, mov.estado);
-            evento = await registrarEvento(client, clienteId, mov, ator.id, ator.tipo, dadosEvento);
-          }
-
-          const clienteAtualizado = await lerCliente(client, clienteId);
-          return { evento, cliente: clienteAtualizado };
-        });
-
-        // 4. Notificação WhatsApp: avisar no grupo interno e para a equipe
-        const textoNotificacao =
-          `🚀 *Onboarding GD · Setup Concluído!*\n\n` +
-          `• *Cliente:* ${cliente.nome}\n` +
-          `• *Pasta Interna:* ${urlInterno || jidInterno || "Criada"} (associada à Comunidade *GD — Operação Interna*)\n` +
-          `• *Máquina de Vendas:* ${urlCliente || jidCliente || "Criada"}\n` +
-          (brandingAvatarResult?.evolutionUpdated ? `• *Foto do Perfil:* Atualizada com tarja oficial 50%\n` : "") +
-          (driveUrlFinal ? `• *Google Drive:* ${driveUrlFinal}\n` : "") +
-          `• *Estado:* GRUPOS_CRIADOS\n\n` +
-          `📌 *Atenção:* Vincular a Máquina de Vendas à Comunidade *"Máquinas de Vendas GD"* como *Oculto*.`;
-
-        // Envia para o grupo interno recém-criado
-        if (jidInterno) {
-          try {
-            await evolutionMessageSender({
-              instanceName,
-              number: jidInterno,
-              text: textoNotificacao,
-            });
-          } catch (e) {
-            console.warn(`[GD-Onboarding] Falha ao enviar aviso no grupo interno:`, e.message);
-          }
-        }
-
-        // Envia para a equipe institucional (Conrado e Caio)
-        for (const num of equipeParticipantes) {
-          try {
-            await evolutionMessageSender({
-              instanceName,
-              number: num,
-              text: textoNotificacao,
-            });
-          } catch (e) {
-            // Silencia falha em telefone individual
-          }
-        }
-
-        // Fallback Slack (apenas para compatibilidade em testes legados)
-        try {
-          await slackSender({
-            text: `🚀 *Onboarding GD · Grupos de WhatsApp Criados!*\n• *Cliente:* ${cliente.nome}\n• *Drive:* ${driveUrlFinal || "N/A"}`,
-            channel: "01-ops-geral",
-          });
-        } catch {
-          // Ignorado propositalmente
-        }
-
-        res.status(201).json({
-          success: true,
-          cliente: resultado.cliente,
-          evento: resultado.evento,
-          grupos: {
-            interno: {
-              jid: jidInterno,
-              url: urlInterno,
-              comunidade: communityInternaResult?.community || "GD — Operação Interna",
-            },
-            cliente: {
-              jid: jidCliente,
-              url: urlCliente,
-              avatar_drive_url: brandingAvatarResult?.driveFile?.fileLink || null,
-            },
-          },
-          drive: {
-            url: driveUrlFinal,
-            aviso: driveUrlFinal ? null : "A pasta do Drive não foi criada. Crie à mão e cadastre o link no cliente.",
-            subfolders: driveSetupResult?.subfolders || null,
-          },
-          branding: brandingAvatarResult ? {
-            evolution_updated: brandingAvatarResult.evolutionUpdated,
-            drive_file: brandingAvatarResult.driveFile,
-          } : null,
-          briefing: briefingOfferResult ? {
-            slots_oferecidos: briefingOfferResult.options,
-            mensagem_enviada: briefingOfferResult.message_sent,
-          } : null,
-        });
-      } catch (err) {
-        responderErro(res, err, "POST /api/gd/clientes/:id/onboarding/whatsapp-groups");
-      }
+  app.get("/api/gd/clientes/do-contrato/:contratoId", ...guarda, async (req, res) => {
+    try {
+      exigirUuid(req.params.contratoId);
+      res.json({ cliente: await clienteDoContrato(pool(), req.params.contratoId) });
+    } catch (err) {
+      errosDosGrupos(res, err, "GET /api/gd/clientes/do-contrato/:contratoId");
     }
-  );
+  });
+
+  app.get("/api/gd/clientes/:id/onboarding/previa", ...guarda, async (req, res) => {
+    try {
+      exigirUuid(req.params.id);
+      res.json(await previaDosGrupos({ db: pool(), clienteId: req.params.id, access: req.authAccess, chipOk: chipConferidor }));
+    } catch (err) {
+      errosDosGrupos(res, err, "GET /api/gd/clientes/:id/onboarding/previa");
+    }
+  });
+
+  app.post("/api/gd/clientes/:id/onboarding/whatsapp-groups", ...guarda, async (req, res) => {
+    try {
+      exigirUuid(req.params.id);
+      const r = await criarGruposConfirmados({
+        pool: pool(),
+        clienteId: req.params.id,
+        access: req.authAccess,
+        pedido: req.body || {},
+        servicos: {
+          criarGrupo: evolutionGroupCreator, convite: evolutionInviteGetter, enviar: evolutionMessageSender, comunidade: evolutionCommunityLinker,
+          foto: brandingAvatarGenerator, trocarFoto: evolutionPictureUpdater, enviarArquivo: driveFileUploader, criarPasta: driveFolderSetup,
+          chipOk: chipConferidor, acharGrupo: grupoLocalizador,
+        },
+      });
+      const cliente = await lerCliente(pool(), req.params.id);
+      res.status(r.status === "created" ? 201 : 200).json({ status: r.status, criados: r.criados, avisos: r.avisos, cliente });
+    } catch (err) {
+      errosDosGrupos(res, err, "POST /api/gd/clientes/:id/onboarding/whatsapp-groups");
+    }
+  });
 
   // ─── Onboarding: Vincular grupo interno à Comunidade WhatsApp ─────────────
   app.post(

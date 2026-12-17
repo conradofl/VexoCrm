@@ -36,6 +36,8 @@ import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { RecordView, type RecordCardState, type RecordField } from "@/components/records/RecordView";
 import { useSendContractToJuridico } from "@/hooks/useJuridico";
 import { AssinaturaContrato, useConfigAssinatura } from "./AssinaturaContrato";
+import { CriarGruposDialog } from "@/components/CriarGruposDialog";
+import { useClienteDoContrato } from "@/hooks/useGdClientes";
 
 const PAGE_SIZE = 20;
 
@@ -91,6 +93,20 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
   const [editing, setEditing] = useState<{ id: string; proposalId?: string | null; dados: any } | null>(null);
   const [creatingStandaloneKey, setCreatingStandaloneKey] = useState<string | null>(null);
   const [notificandoId, setNotificandoId] = useState<string | null>(null);
+  const [gruposDe, setGruposDe] = useState<{ clienteId: string; depoisDoContrato: boolean } | null>(null);
+  const acharCliente = useClienteDoContrato();
+
+  // Contrato guardado: pergunta se quer criar os grupos. Nada sai sem a confirmação na janela.
+  const oferecerGrupos = async (contractId: string, depoisDoContrato: boolean) => {
+    if (isVexoCommercial) return;
+    try {
+      const cliente = await acharCliente(contractId);
+      if (cliente?.falta_grupo) setGruposDe({ clienteId: cliente.id, depoisDoContrato });
+      else if (!depoisDoContrato) toast({ title: cliente ? "Os grupos deste cliente já foram criados" : "Este contrato não está ligado a um cliente da GD" });
+    } catch (err: any) {
+      toast({ title: depoisDoContrato ? "Contrato guardado, mas não consegui abrir a tela dos grupos" : "Não consegui abrir a tela dos grupos", description: `${err.message} Abra pela ficha do cliente.`, variant: "destructive" });
+    }
+  };
 
   // Busca e troca de aba voltam para a primeira página.
   useEffect(() => { setPage(1); }, [busca, showArquivados]);
@@ -172,6 +188,7 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
       setUploadingId(contractId);
       await uploadSignedContract.mutateAsync({ contractId, file });
       toast({ title: "Contrato assinado guardado com sucesso!" });
+      await oferecerGrupos(contractId, true);
     } catch (err: any) {
       console.error(err);
       toast({ title: "Erro no upload do contrato", description: err.message, variant: "destructive" });
@@ -347,6 +364,12 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
             <Upload className="h-4 w-4 mr-2" />
             {uploadingId === contract.id ? "Enviando..." : "Substituir assinado"}
           </Button>
+          {!isVexoCommercial && (
+            <Button variant="outline" size="sm" className={compact ? "" : "w-full"} onClick={() => oferecerGrupos(contract.id, false)}>
+              <MessageSquare className="h-4 w-4 mr-2" />
+              Criar grupos…
+            </Button>
+          )}
         </>
       ) : (
         <Button
@@ -727,6 +750,8 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
           standaloneKey={creatingStandaloneKey}
         />
       )}
+
+      {gruposDe && <CriarGruposDialog {...gruposDe} onFechar={() => setGruposDe(null)} />}
 
       {/* Input de arquivo invisível para subir PDF assinado (ex: gov.br) */}
       <input

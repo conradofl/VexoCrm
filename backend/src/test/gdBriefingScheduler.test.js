@@ -240,40 +240,8 @@ async function criarClienteExemplo({
 
 describe("Agendador Autônomo de Briefing (Frente 4)", () => {
   describe("Oferta de Horários no WhatsApp", () => {
-    it("onboarding dispara automaticamente a oferta de horários no grupo MÁQUINA DE VENDAS com as 3 opções", async () => {
-      const clienteId = await criarClienteExemplo({
-        estado: "ASSINADO",
-        grupoClienteJid: null,
-      });
-
-      const r = await chamar("POST", `/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
-        body: {
-          instance_name: "vexo-adm",
-          equipe_telefones: ["5534991751267"],
-        },
-      });
-
-      expect(r.status).toBe(201);
-      expect(r.json.success).toBe(true);
-      expect(r.json.briefing?.slots_oferecidos).toHaveLength(3);
-      expect(r.json.briefing?.mensagem_enviada).toBe(true);
-
-      // Verifica se a mensagem de oferta foi enviada no grupo
-      expect(mockEvolutionMessageSender).toHaveBeenCalledWith(
-        expect.objectContaining({
-          number: expect.stringMatching(/@g\.us$/),
-          text: expect.stringContaining("Reunião de Briefing e Alinhamento Estratégico"),
-        })
-      );
-
-      // Verifica se os slots foram persistidos em gd_clientes
-      const { rows } = await db.query(
-        "SELECT briefing_slots_oferecidos FROM public.gd_clientes WHERE id = $1",
-        [clienteId]
-      );
-      expect(rows[0].briefing_slots_oferecidos).toHaveLength(3);
-    });
-
+    // A oferta automática de horários ao criar os grupos saiu (Conrado, 17/12/2026): o texto que o cliente recebe é o que o
+    // diretor confirmou. Coberto em gdOnboardingWhatsAppGroups.test.js.
     it("POST /api/gd/clientes/:id/briefing/oferecer-horarios envia as 3 opções no WhatsApp marcando o cliente e salva no banco", async () => {
       const clienteId = await criarClienteExemplo();
 

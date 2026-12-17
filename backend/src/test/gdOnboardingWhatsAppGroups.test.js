@@ -59,6 +59,9 @@ const PERFIS = {
     permissions: ["geracao_digital.proposals"],
     internalPages: ["propostas-gd"],
   },
+  // Caio entra no CRM com o e-mail da agência e perfil de gestor.
+  caio: { uid: "uid-caio", email: "mrkgeracaodigital@gmail.com", role: "internal", isAdmin: false, clientId: GD_DONO, clientIds: [GD_DONO], permissions: ["geracao_digital.proposals"], internalPages: ["propostas-gd"] },
+  adminComum: { uid: "uid-admin", email: "admin@exemplo.com", role: "internal", isAdmin: true, scopeMode: "all_clients", permissions: ["geracao_digital.proposals"] },
   semPermissao: {
     uid: "uid-sem-acesso",
     role: "internal",
@@ -79,7 +82,9 @@ let mockEvolutionInviteGetter;
 let mockEvolutionMessageSender;
 let mockEvolutionCommunityLinker;
 let mockBrandingAvatarGenerator;
-let mockSlackSender;
+let mockChip;
+let mockAcharGrupo;
+let mockPasta;
 
 function poolDe(pg) {
   const query = async (sql, params) => pg.query(sql, params);
@@ -123,6 +128,7 @@ beforeAll(async () => {
   await db.exec(MIGRATION_FRENTE5);
   await db.exec(MIGRATION_FRENTE6);
   await db.exec(MIGRATION_CS_PORTAL);
+  await db.exec(`CREATE TABLE public.gd_contracts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), proposal_id uuid, dados jsonb);`);
 
   mockEvolutionGroupCreator = vi.fn();
   mockEvolutionInviteGetter = vi.fn();
@@ -139,7 +145,9 @@ beforeAll(async () => {
       fileLink: "https://drive.google.com/file/d/mock_avatar_file/view",
     },
   });
-  mockSlackSender = vi.fn();
+  mockChip = vi.fn();
+  mockAcharGrupo = vi.fn();
+  mockPasta = vi.fn();
 
   const app = express();
   app.use(express.json());
@@ -154,7 +162,9 @@ beforeAll(async () => {
     evolutionMessageSender: (...args) => mockEvolutionMessageSender(...args),
     evolutionCommunityLinker: (...args) => mockEvolutionCommunityLinker(...args),
     brandingAvatarGenerator: (...args) => mockBrandingAvatarGenerator(...args),
-    slackSender: (...args) => mockSlackSender(...args),
+    chipConferidor: (...args) => mockChip(...args),
+    grupoLocalizador: (...args) => mockAcharGrupo(...args),
+    driveFolderSetup: (...args) => mockPasta(...args),
   });
 
   server = http.createServer(app);
@@ -194,192 +204,191 @@ async function criarClienteExemplo({
   return clienteId;
 }
 
-describe("Onboarding GD · Criação de Grupos de WhatsApp", () => {
-  it("cria os 2 grupos no WhatsApp, busca invite urls, envia boas-vindas, avança estado para GRUPOS_CRIADOS e notifica Slack", async () => {
-    const clienteId = await criarClienteExemplo({
-      nome: "Clínica Sorriso Aberto",
-      aprovadorNome: "Dra. Ana",
-      aprovadorTelefone: "5534991112233",
-    });
+const EQUIPE = { caio: "5534997719779", conrado: "5534997817660", santana: "5516982447360" };
+const pedidoBom = (mais = {}) => ({
+  confirmado: true,
+  grupos: ["interno", "cliente"],
+  pessoas_interno: [EQUIPE.caio, EQUIPE.conrado, EQUIPE.santana],
+  pessoas_cliente: [EQUIPE.caio, EQUIPE.conrado],
+  cliente_telefone: "5534988887777",
+  textos: { interno: "Texto da equipe.", boas_vindas: "Oi! Texto que o diretor leu.", horarios: "" },
+  ...mais,
+});
+const criar = (id, body, opcoes = {}) => chamar("POST", `/api/gd/clientes/${id}/onboarding/whatsapp-groups`, { perfil: "caio", body, ...opcoes });
+const ficha = async (id) => (await db.query(`SELECT * FROM public.gd_clientes WHERE id = $1`, [id])).rows[0];
+const gruposOk = () => mockEvolutionGroupCreator.mockImplementation(async ({ subject }) => ({ groupJid: subject.startsWith("PASTA") ? "120363000001@g.us" : "120363000002@g.us" }));
 
-    mockEvolutionGroupCreator
-      .mockResolvedValueOnce({ success: true, groupJid: "120363000001@g.us" }) // Interno
-      .mockResolvedValueOnce({ success: true, groupJid: "120363000002@g.us" }); // Cliente
-
-    mockEvolutionInviteGetter
-      .mockResolvedValueOnce({ success: true, inviteUrl: "https://chat.whatsapp.com/invite-interno" })
-      .mockResolvedValueOnce({ success: true, inviteUrl: "https://chat.whatsapp.com/invite-cliente" });
-
-    mockEvolutionMessageSender.mockResolvedValueOnce({ success: true });
-    mockSlackSender.mockResolvedValueOnce({ ok: true });
-
-    const r = await chamar("POST", `/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
-      perfil: "equipeGd",
-      body: {
-        instance_name: "vexo-adm",
-        equipe_telefones: ["5534991751267", "5534997719779", "5534991241824"],
-      },
-    });
-
-    expect(r.status).toBe(201);
-    expect(r.json.success).toBe(true);
-    expect(r.json.grupos.interno.jid).toBe("120363000001@g.us");
-    expect(r.json.grupos.interno.url).toBe("https://chat.whatsapp.com/invite-interno");
-    expect(r.json.grupos.cliente.jid).toBe("120363000002@g.us");
-    expect(r.json.grupos.cliente.url).toBe("https://chat.whatsapp.com/invite-cliente");
-    expect(r.json.cliente.estado_atual).toBe("GRUPOS_CRIADOS");
-
-    // Verifica chamadas da Evolution
-    expect(mockEvolutionGroupCreator).toHaveBeenCalledTimes(2);
-
-    // Grupo Interno
-    expect(mockEvolutionGroupCreator).toHaveBeenNthCalledWith(1, {
-      instanceName: "vexo-adm",
-      subject: "PASTA: CLÍNICA SORRISO ABERTO",
-      description: expect.stringContaining("Grupo interno"),
-      participants: ["5534991751267", "5534997719779", "5534991241824"],
-    });
-
-    // Grupo Cliente
-    expect(mockEvolutionGroupCreator).toHaveBeenNthCalledWith(2, {
-      instanceName: "vexo-adm",
-      subject: "MÁQUINA DE VENDAS: CLÍNICA SORRISO ABERTO",
-      description: expect.stringContaining("Canal oficial"),
-      participants: ["5534991751267", "5534997719779", "5534991241824", "5534991112233"],
-    });
-
-    // Mensagem de boas-vindas
-    expect(mockEvolutionMessageSender).toHaveBeenCalledWith({
-      instanceName: "vexo-adm",
-      number: "120363000002@g.us",
-      text: expect.stringContaining("Olá, Dra. Ana!"),
-    });
-
-    // Notificação Slack
-    expect(mockSlackSender).toHaveBeenCalledWith({
-      text: expect.stringContaining("Onboarding GD · Grupos de WhatsApp Criados!"),
-      channel: "01-ops-geral",
-    });
-
-    // Verifica vínculo automático com Comunidade Interna
-    expect(mockEvolutionCommunityLinker).toHaveBeenCalledWith({
-      instanceName: "vexo-adm",
-      groupJid: "120363000001@g.us",
-      communityName: "GD — Operação Interna",
-      communityJid: null,
-    });
-
-    // Verifica geração e aplicação do Avatar com tarja 50%
-    expect(mockBrandingAvatarGenerator).toHaveBeenCalledWith(
-      expect.objectContaining({
-        clientName: "Clínica Sorriso Aberto",
-        groupJid: "120363000002@g.us",
-        instanceName: "vexo-adm",
-      })
-    );
-
-    // Verifica integridade no banco
-    const dbCliente = (
-      await db.query(`SELECT * FROM public.gd_clientes WHERE id = $1`, [clienteId])
-    ).rows[0];
-
-    expect(dbCliente.grupo_interno_jid).toBe("120363000001@g.us");
-    expect(dbCliente.grupo_interno_url).toBe("https://chat.whatsapp.com/invite-interno");
-    expect(dbCliente.grupo_cliente_jid).toBe("120363000002@g.us");
-    expect(dbCliente.grupo_cliente_url).toBe("https://chat.whatsapp.com/invite-cliente");
-    expect(dbCliente.onboarding_concluido_em).toBeTruthy();
-    expect(dbCliente.estado_atual).toBe("GRUPOS_CRIADOS");
-
-    // Verifica evento no gd_cliente_eventos
-    const evento = (
-      await db.query(
-        `SELECT * FROM public.gd_cliente_eventos WHERE cliente_id = $1 ORDER BY seq DESC LIMIT 1`,
-        [clienteId]
-      )
-    ).rows[0];
-
-    expect(evento.estado_para).toBe("GRUPOS_CRIADOS");
-    expect(evento.ator_tipo).toBe("humano");
-    expect(evento.ator_id).toBe("uid-gd-conrado");
+describe("Grupos do cliente GD: só com a confirmação de um diretor", () => {
+  beforeEach(() => {
+    mockEvolutionGroupCreator.mockReset();
+    mockEvolutionMessageSender.mockReset().mockResolvedValue({ success: true });
+    mockEvolutionInviteGetter.mockReset().mockResolvedValue({ inviteUrl: "https://chat.whatsapp.com/convite" });
+    mockChip.mockReset().mockResolvedValue(true);
+    mockAcharGrupo.mockReset().mockResolvedValue(null);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
   });
 
-  it("permite execução autônoma pelo GoClaw usando Bearer GOCLAW_READ_TOKEN", async () => {
-    const clienteId = await criarClienteExemplo({ nome: "Tecnologia Beta" });
-
-    mockEvolutionGroupCreator
-      .mockResolvedValueOnce({ success: true, groupJid: "120363999901@g.us" })
-      .mockResolvedValueOnce({ success: true, groupJid: "120363999902@g.us" });
-
-    mockEvolutionInviteGetter
-      .mockResolvedValueOnce({ success: true, inviteUrl: "https://chat.whatsapp.com/goclaw-1" })
-      .mockResolvedValueOnce({ success: true, inviteUrl: "https://chat.whatsapp.com/goclaw-2" });
-
-    const r = await chamar("POST", `/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
-      token: "token-secreto-goclaw-teste",
-      body: {},
-    });
-
-    expect(r.status).toBe(201);
-    expect(r.json.success).toBe(true);
-
-    const evento = (
-      await db.query(
-        `SELECT * FROM public.gd_cliente_eventos WHERE cliente_id = $1 ORDER BY seq DESC LIMIT 1`,
-        [clienteId]
-      )
-    ).rows[0];
-
-    expect(evento.estado_para).toBe("GRUPOS_CRIADOS");
-    expect(evento.ator_tipo).toBe("goclaw");
-    expect(evento.ator_id).toBe("goclaw");
-  });
-
-  it("garante idempotência: não duplica grupos se já foram criados, a menos que force=true", async () => {
-    const clienteId = await criarClienteExemplo({ nome: "Empresa Repetida" });
-
-    await db.query(
-      `UPDATE public.gd_clientes
-          SET grupo_interno_jid = '120363111@g.us',
-              grupo_interno_url = 'https://chat.whatsapp.com/interno-ja-existe',
-              grupo_cliente_jid = '120363222@g.us',
-              grupo_cliente_url = 'https://chat.whatsapp.com/cliente-ja-existe'
-        WHERE id = $1`,
-      [clienteId]
-    );
-
-    const r = await chamar("POST", `/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
-      perfil: "equipeGd",
-      body: {},
-    });
-
+  it("a prévia mostra grupos, pessoas, textos e número, e não cria nem envia nada", async () => {
+    const id = await criarClienteExemplo({ nome: "Clínica Sorriso Aberto", aprovadorNome: "ana maria teste" });
+    const r = await chamar("GET", `/api/gd/clientes/${id}/onboarding/previa`, { perfil: "caio" });
     expect(r.status).toBe(200);
-    expect(r.json.status).toBe("already_created");
+    expect(r.json).toMatchObject({ pode_criar: true, chip_conectado: true, segurado: false, cliente: { telefone: "5534988887777", telefone_ok: true } });
+    expect(r.json.grupos.interno.nome).toBe("PASTA: CLÍNICA SORRISO ABERTO");
+    expect(r.json.grupos.interno.pessoas.every((p) => p.sugerida)).toBe(true);
+    expect(r.json.grupos.cliente.pessoas.filter((p) => p.sugerida).map((p) => p.nome)).toEqual(["Caio Almeida", "Conrado Finzi", "Maria Eduarda"]);
+    expect(r.json.textos.boas_vindas).toContain("Oi, Ana! Boas-vindas");
+    expect(JSON.stringify(r.json.textos)).not.toMatch(/senha|Meet|onboarding/i);
+    expect(r.json.textos.horarios).toBe("");
     expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
-    expect(r.json.grupos.interno.jid).toBe("120363111@g.us");
-    expect(r.json.grupos.cliente.jid).toBe("120363222@g.us");
+    expect(mockEvolutionMessageSender).not.toHaveBeenCalled();
   });
 
-  it("recusa acesso a usuários não autorizados (403)", async () => {
-    const clienteId = await criarClienteExemplo({ nome: "Empresa Bloqueada" });
+  it("cria exatamente o que o diretor confirmou e guarda a prova", async () => {
+    const id = await criarClienteExemplo({ nome: "Loja Confirmada" });
+    gruposOk();
+    const r = await criar(id, pedidoBom({ textos: { interno: "Texto da equipe.", boas_vindas: "Oi! Texto que o diretor leu.", horarios: "Terça às 10h?" } }));
+    expect(r.status).toBe(201);
+    expect(mockEvolutionGroupCreator.mock.calls.map(([a]) => [a.instanceName, a.subject, a.participants])).toEqual([
+      ["vexo-adm", "PASTA: LOJA CONFIRMADA", [EQUIPE.caio, EQUIPE.conrado, EQUIPE.santana]],
+      ["vexo-adm", "MÁQUINA DE VENDAS: LOJA CONFIRMADA", [EQUIPE.caio, EQUIPE.conrado, "5534988887777"]],
+    ]);
+    expect(mockEvolutionMessageSender.mock.calls.map(([a]) => [a.number, a.text])).toEqual([
+      ["120363000001@g.us", "Texto da equipe."],
+      ["120363000002@g.us", "Oi! Texto que o diretor leu."],
+      ["120363000002@g.us", "Terça às 10h?"],
+    ]);
+    expect(r.json.cliente.estado_atual).toBe("GRUPOS_CRIADOS");
+    const ev = (await db.query(`SELECT * FROM public.gd_cliente_eventos WHERE cliente_id = $1 ORDER BY seq DESC LIMIT 1`, [id])).rows[0];
+    expect(ev).toMatchObject({ estado_para: "GRUPOS_CRIADOS", ator_tipo: "humano", ator_id: "uid-caio" });
+    expect(ev.dados.textos.boas_vindas).toBe("Oi! Texto que o diretor leu.");
+  });
 
-    const r = await chamar("POST", `/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
-      perfil: "semPermissao",
-      body: {},
-    });
+  it.each([
+    ["gestor da GD que não é diretor", { perfil: "equipeGd" }, "SO_DIRETOR"],
+    ["administrador comum", { perfil: "adminComum" }, "SO_DIRETOR"],
+    ["quem não tem acesso à GD", { perfil: "semPermissao" }, "FORBIDDEN"],
+  ])("recusa %s", async (_quem, opcoes, codigo) => {
+    const id = await criarClienteExemplo({ nome: `Recusa ${codigo} ${_quem}` });
+    const r = await criar(id, pedidoBom(), opcoes);
+    expect([r.status, r.json.error.code]).toEqual([403, codigo]);
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+  });
 
+  it("o robô, com o token de serviço, não cria grupo", async () => {
+    const id = await criarClienteExemplo({ nome: "Robô Barrado" });
+    const r = await criar(id, pedidoBom(), { perfil: null, token: "token-secreto-goclaw-teste" });
     expect(r.status).toBe(403);
-    expect(r.json.error.code).toBe("FORBIDDEN");
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sem confirmar", { confirmado: false }, 428, "FALTA_CONFIRMAR"],
+    ["corpo antigo, vazio", null, 428, "FALTA_CONFIRMAR"],
+    ["boas-vindas vazia", { textos: { interno: "a", boas_vindas: " " } }, 422, "TEXTO_VAZIO"],
+    ["lacuna no texto", { textos: { interno: "a", boas_vindas: "Link: [link da reunião]" } }, 422, "TEXTO_INCOMPLETO"],
+    ["número de fora da equipe", { pessoas_interno: ["5511999990000"] }, 422, "PESSOA_DESCONHECIDA"],
+    ["telefone do cliente mudou", { cliente_telefone: "5534900001111" }, 409, "DADOS_MUDARAM"],
+  ])("não cria nada: %s", async (nome, mais, status, codigo) => {
+    const id = await criarClienteExemplo({ nome: `Trava ${nome}` });
+    const r = await criar(id, mais === null ? { force: true } : pedidoBom(mais));
+    expect([r.status, r.json.error.code]).toEqual([status, codigo]);
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+    expect(mockEvolutionMessageSender).not.toHaveBeenCalled();
+  });
+
+  it("chip desconectado: avisa antes e não cria pela metade", async () => {
+    const id = await criarClienteExemplo({ nome: "Sem Chip" });
+    mockChip.mockResolvedValue(false);
+    const r = await criar(id, pedidoBom({ criar_pasta: true }));
+    expect([r.status, r.json.error.code]).toEqual([409, "CHIP_DESCONECTADO"]);
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+    expect(mockPasta).not.toHaveBeenCalled();
+    expect(await ficha(id)).toMatchObject({ grupo_interno_jid: null, drive_url: null, estado_atual: "ASSINADO" });
+  });
+
+  it("não confere se o grupo já existe: não arrisca criar", async () => {
+    const id = await criarClienteExemplo({ nome: "Sem Conferência" });
+    mockAcharGrupo.mockRejectedValue(new Error("HTTP 500"));
+    expect((await criar(id, pedidoBom())).json.error.code).toBe("NAO_CONFERIU");
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+  });
+
+  it("clique duplo cria um par de grupos só, e reenviar depois não repete", async () => {
+    const id = await criarClienteExemplo({ nome: "Clique Duplo" });
+    mockEvolutionGroupCreator.mockImplementation(async ({ subject }) => {
+      await new Promise((r) => setTimeout(r, 60));
+      return { groupJid: subject.startsWith("PASTA") ? "120363000001@g.us" : "120363000002@g.us" };
+    });
+    const r = await Promise.all([criar(id, pedidoBom()), criar(id, pedidoBom())]);
+    expect(r.map((x) => x.status).sort()).toEqual([201, 409]);
+    const outra = await criar(id, pedidoBom());
+    expect([outra.status, outra.json.status]).toEqual([200, "already_created"]);
+    expect(mockEvolutionGroupCreator).toHaveBeenCalledTimes(2);
+    expect(mockEvolutionMessageSender).toHaveBeenCalledTimes(2);
+  });
+
+  it("o grupo do cliente falhou: guarda o interno e, na nova tentativa, só faz o que falta", async () => {
+    const id = await criarClienteExemplo({ nome: "Falha no Meio" });
+    mockEvolutionGroupCreator.mockResolvedValueOnce({ groupJid: "120363000011@g.us" }).mockRejectedValueOnce(new Error("tempo esgotado"));
+    const r = await criar(id, pedidoBom());
+    expect([r.status, r.json.error.code]).toEqual([502, "FALHOU"]);
+    expect(await ficha(id)).toMatchObject({ grupo_interno_jid: "120363000011@g.us", grupo_cliente_jid: null, estado_atual: "ASSINADO" });
+    // O WhatsApp tinha criado o segundo, só a resposta se perdeu: liga à ficha, sem criar outro nem repetir mensagem.
+    mockAcharGrupo.mockResolvedValue("120363000012@g.us");
+    const dois = await criar(id, pedidoBom());
+    expect(dois.status).toBe(201);
+    expect(dois.json.avisos.join(" ")).toContain("já existia");
+    expect(mockEvolutionGroupCreator).toHaveBeenCalledTimes(2);
+    expect(mockEvolutionMessageSender).toHaveBeenCalledTimes(1);
+    expect((await ficha(id)).estado_atual).toBe("GRUPOS_CRIADOS");
+  });
+
+  it("dá para criar só o grupo interno: a etapa não anda e ninguém fala com o cliente", async () => {
+    const id = await criarClienteExemplo({ nome: "Só Interno" });
+    gruposOk();
+    expect((await criar(id, pedidoBom({ grupos: ["interno"] }))).status).toBe(201);
+    expect(mockEvolutionGroupCreator).toHaveBeenCalledTimes(1);
+    expect(mockEvolutionMessageSender.mock.calls.map(([a]) => a.number)).toEqual(["120363000001@g.us"]);
+    expect(await ficha(id)).toMatchObject({ grupo_cliente_jid: null, estado_atual: "ASSINADO" });
+  });
+
+  it("cliente segurado (AGUARDANDO_APROVACAO): a tela avisa e o grupo dele não sai", async () => {
+    const id = await criarClienteExemplo({ nome: "Segurado" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_cliente_jid = 'AGUARDANDO_APROVACAO' WHERE id = $1`, [id]);
+    expect((await chamar("GET", `/api/gd/clientes/${id}/onboarding/previa`, { perfil: "caio" })).json).toMatchObject({ segurado: true, grupos: { cliente: { ja_existe: false } } });
+    expect((await criar(id, pedidoBom())).json.error.code).toBe("CLIENTE_SEGURADO");
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+  });
+
+  it("cliente que já passou da etapa não volta para Grupos criados", async () => {
+    const id = await criarClienteExemplo({ nome: "Já Ativo", estado: "ATIVO" });
+    gruposOk();
+    expect((await criar(id, pedidoBom())).json.cliente.estado_atual).toBe("ATIVO");
+  });
+
+  it("mensagem que falha vira aviso, sem mandar a seguinte fora de ordem", async () => {
+    const id = await criarClienteExemplo({ nome: "Mensagem Falha" });
+    gruposOk();
+    mockEvolutionMessageSender.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("sem resposta"));
+    const r = await criar(id, pedidoBom({ textos: { interno: "a", boas_vindas: "b", horarios: "c" } }));
+    expect(r.status).toBe(201);
+    expect(r.json.avisos.join(" ")).toContain("A mensagem 1 do grupo do cliente pode não ter saído");
+    expect(mockEvolutionMessageSender).toHaveBeenCalledTimes(2);
+  });
+
+  it("acha o cliente do contrato pelo vínculo ou CNPJ, nunca por nome parecido", async () => {
+    const id = await criarClienteExemplo({ nome: "Dono do Contrato" });
+    const k = async (dados) => (await db.query(`INSERT INTO public.gd_contracts (dados) VALUES ($1) RETURNING id`, [JSON.stringify(dados)])).rows[0].id;
+    const ligado = await k({ razao_social: "Outro Nome" });
+    await db.query(`UPDATE public.gd_clientes SET contract_id = $1 WHERE id = $2`, [ligado, id]);
+    const busca = async (c) => (await chamar("GET", `/api/gd/clientes/do-contrato/${c}`, { perfil: "caio" })).json.cliente;
+    expect(await busca(ligado)).toEqual({ id, nome: "Dono do Contrato", falta_grupo: true });
+    expect(await busca(await k({ razao_social: "Dono do Contrato", empresa: "Dono do Contrato" }))).toBeNull();
   });
 
   it("retorna 404 se o cliente não existir", async () => {
-    const fakeUuid = "00000000-0000-0000-0000-000000000000";
-    const r = await chamar("POST", `/api/gd/clientes/${fakeUuid}/onboarding/whatsapp-groups`, {
-      perfil: "equipeGd",
-      body: {},
-    });
-
-    expect(r.status).toBe(404);
-    expect(r.json.error.code).toBe("CLIENTE_NAO_ENCONTRADO");
+    const r = await criar("00000000-0000-0000-0000-000000000000", pedidoBom());
+    expect([r.status, r.json.error.code]).toEqual([404, "CLIENTE_NAO_ENCONTRADO"]);
   });
 
   it("POST /onboarding/whatsapp-community associa grupo interno à comunidade explicitamente", async () => {

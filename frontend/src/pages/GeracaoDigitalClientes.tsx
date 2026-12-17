@@ -8,6 +8,7 @@
 import { useMemo, useState } from "react";
 import { PageShell } from "@/components/PageShell";
 import { GeracaoDigitalTabs } from "@/components/GeracaoDigitalTabs";
+import { CriarGruposDialog } from "@/components/CriarGruposDialog";
 import { TrilhaGd } from "@/components/TrilhaGd";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,7 +22,6 @@ import { useAuth } from "@/contexts/AuthContext";
 import {
   GdApiError,
   useCriarGdCliente,
-  useCriarGruposWhatsapp,
   useEditarGdCliente,
   useEmitirGdPortalToken,
   useGdCliente,
@@ -360,57 +360,17 @@ function BotaoCopiarPortal({
 }
 
 function BotaoCriarGruposWhatsapp({ cliente }: { cliente: GdCliente }) {
-  const criar = useCriarGruposWhatsapp();
-  const [carregando, setCarregando] = useState(false);
-
-  const disparar = async (force = false) => {
-    setCarregando(true);
-    try {
-      const res = await criar.mutateAsync({
-        clienteId: cliente.id,
-        instanceName: "vexo-adm-vexo-atende",
-        force,
-      });
-      if (res.status === "already_created") {
-        toast({
-          title: "Grupos já existem",
-          description: "Os grupos de WhatsApp já haviam sido criados anteriormente para este cliente.",
-        });
-      } else {
-        toast({
-          title: "🚀 Grupos Criados com Sucesso!",
-          description: `Grupo interno e grupo de atendimento criados via Evolution API. Notificação enviada ao Slack.`,
-        });
-      }
-    } catch (err) {
-      toast({
-        title: "Erro ao criar grupos",
-        description: err instanceof Error ? err.message : String(err),
-        variant: "destructive",
-      });
-    } finally {
-      setCarregando(false);
-    }
-  };
-
-  const jaCriados = Boolean(cliente.grupo_interno_jid && cliente.grupo_cliente_jid);
-
+  const [aberto, setAberto] = useState(false);
+  const real = (jid?: string | null) => Boolean(jid?.endsWith("@g.us"));
+  if (real(cliente.grupo_interno_jid) && real(cliente.grupo_cliente_jid)) return null;
   return (
-    <Button
-      size="sm"
-      variant={jaCriados ? "outline" : "default"}
-      className={
-        jaCriados
-          ? "text-emerald-600 border-emerald-500 hover:bg-emerald-50"
-          : "bg-emerald-600 hover:bg-emerald-700 text-white"
-      }
-      onClick={() => disparar(jaCriados)}
-      disabled={carregando || criar.isPending}
-      title={jaCriados ? "Grupos já criados. Clique para recriar se necessário." : "Criar grupo interno e grupo de atendimento"}
-    >
-      <MessageSquare className="h-4 w-4 mr-1.5" />
-      {carregando ? "Criando Grupos…" : jaCriados ? "Recriar Grupos WhatsApp" : "Criar Grupos WhatsApp"}
-    </Button>
+    <>
+      <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => setAberto(true)}>
+        <MessageSquare className="h-4 w-4 mr-1.5" />
+        Criar grupos…
+      </Button>
+      {aberto && <CriarGruposDialog clienteId={cliente.id} onFechar={() => setAberto(false)} />}
+    </>
   );
 }
 
