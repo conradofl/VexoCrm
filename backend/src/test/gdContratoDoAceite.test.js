@@ -220,6 +220,7 @@ describe("contratoDoAceite: regras puras", () => {
       const d = aplicarAjusteDoCaio(contrato(PROPOSTA_DALU), { pagamento_em_reais: "Pix todo dia 10, R$ 1.700,00" }).dados;
       expect(quadroDoContrato(d)).toContain("Em reais: Pix todo dia 10, R$ 1.700,00");
       expect(quadroDoContrato({ ...d, texto_final: "CONTRATO..." })).toBeNull();
+      expect(quadroDoContrato({ ...d, texto_final: "CONGELADO", aprovacao: { sha256_pdf: "abc" } })).toEqual(quadroDoContrato(d));
       expect(mensagemDoContrato({ id: "x", dados: { ...d, texto_final: "CONTRATO..." } })).toContain("direto no PDF");
     });
   });

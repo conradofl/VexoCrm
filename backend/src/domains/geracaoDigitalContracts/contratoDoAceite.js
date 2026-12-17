@@ -302,7 +302,8 @@ export function aplicarAjusteDoCaio(dados = {}, ajuste = {}, { por = null, agora
  * confiável: devolve null.
  */
 export function quadroDoContrato(dados = {}) {
-  if (String(dados.texto_final || "").trim()) return null;
+  // Versão aprovada também tem texto_final (congelado a partir dos mesmos dados): o quadro continua valendo.
+  if (String(dados.texto_final || "").trim() && !dados.aprovacao?.sha256_pdf) return null;
   const linhas = (v) => String(v || "").split("\n").map((l) => l.trim()).filter(Boolean);
   const semPonto = (v) => v.replace(/\.$/, "");
   const quadro = { total: [], reais: [], totalReais: [], primeiro: [], entrada: [], outras: [], permuta: [], totalPermuta: [] };
