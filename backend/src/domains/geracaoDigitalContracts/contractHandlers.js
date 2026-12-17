@@ -9,7 +9,7 @@ import {
 } from "../../services/evolution.js";
 // ATENÇÃO (import circular): funciona porque getTenantContratadaConfig é function declaration (tem hoisting).
 import { getTenantContratadaConfig } from "./juridicoHandlers.js";
-import { prepararTextoDoContrato, cronogramaDoContrato } from "./contratoDoAceite.js";
+import { prepararTextoDoContrato, cronogramaDoContrato, mensagemDoContrato } from "./contratoDoAceite.js";
 import { resolveCandidateEvolutionInstances } from "./contractEvolutionResolver.js";
 import {
   assembleContractFromBlocks,
@@ -716,10 +716,6 @@ export async function notificarDiretoriaWhatsapp(req, res) {
 
     const contract = contractRows[0];
     const dados = typeof contract.dados === "string" ? JSON.parse(contract.dados) : (contract.dados || {});
-    const empresa = dados.razao_social || dados.empresa || "Cliente";
-    const cnpj = dados.cnpj || "-";
-    const responsavel = dados.responsavel_nome || dados.representante || "-";
-
     const { rows: modRows } = await db.query(
       `SELECT config FROM public.tenant_modules 
        WHERE tenant_id = $1 OR tenant_id = '00000000-0000-0000-0000-000000000000' 
@@ -735,20 +731,10 @@ export async function notificarDiretoriaWhatsapp(req, res) {
 
     const candidateInstances = await resolveCandidateEvolutionInstances(db, requestedInstance);
 
-    const diretoriaWhatsAppNumeros = [
-      process.env.GD_CAIO_WHATSAPP || "5534997719779",
-      process.env.GD_CONRADO_WHATSAPP || "5534991751267",
-    ];
+    // Só o Caio (Conrado, 16/12/2026). O segundo número era o chip de vendas, que não pode receber contrato de cliente.
+    const diretoriaWhatsAppNumeros = [process.env.GD_CAIO_WHATSAPP || "5534997719779"];
 
-    const mensagemDiretoria =
-      `📄 *Novo Contrato Comercial Gerado!* 🚀\n\n` +
-      `*Empresa:* ${empresa}\n` +
-      `*CNPJ:* ${cnpj}\n` +
-      `*Responsável:* ${responsavel}\n` +
-      `*Origem:* Proposta Comercial Aceita\n\n` +
-      `O cliente já deu o aceite nos termos. Conforme o protocolo GD, o contrato deve receber a *1ª assinatura da Diretoria (Caio)* via GOV.BR antes de seguir para o cliente.\n\n` +
-      `👉 *Visualizar / Baixar Contrato para Assinatura:*\n` +
-      `https://crm.vexoia.com/api/gd/contracts/${id}/pdf`;
+    const mensagemDiretoria = mensagemDoContrato({ id, dados });
 
     const resultados = [];
     let successfulInstance = null;

@@ -360,11 +360,8 @@ export async function sendContractToJuridico(req, res) {
       }
     }
 
-    // Notificação do WhatsApp da Diretoria (Caio e Conrado) com fallback garantido
-    const diretoriaWhatsAppNumeros = [
-      process.env.GD_CAIO_WHATSAPP || "5534997719779",
-      process.env.GD_CONRADO_WHATSAPP || "5534991751267",
-    ];
+    // Aviso no WhatsApp da diretoria: só o Caio (Conrado, 16/12/2026). O segundo número era o chip de vendas.
+    const diretoriaWhatsAppNumeros = [process.env.GD_CAIO_WHATSAPP || "5534997719779"];
 
     for (const numero of diretoriaWhatsAppNumeros) {
       let enviado = false;

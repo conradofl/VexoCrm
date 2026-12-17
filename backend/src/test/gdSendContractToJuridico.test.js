@@ -120,16 +120,12 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
     expect(updateQuery).toBeDefined();
     expect(updateQuery.sql).toContain("status = 'em_revisao_juridico'");
 
-    // Verifica que Caio e Conrado foram notificados via chip conectado da hostery
-    expect(sentCalls.length).toBe(2);
+    // Só o Caio: o chip de vendas não recebe contrato
+    expect(sentCalls.length).toBe(1);
     expect(sentCalls[0].instanceName).toBe("geracao-digital-comercial-hostery");
     expect(sentCalls[0].number).toBe("5534997719779");
     expect(sentCalls[0].text).toContain("https://crm.vexoia.com/api/gd/contracts/ct-100/pdf");
     expect(sentCalls[0].text).toContain("Cliente Teste");
-
-    expect(sentCalls[1].instanceName).toBe("geracao-digital-comercial-hostery");
-    expect(sentCalls[1].number).toBe("5534991751267");
-    expect(sentCalls[1].text).toContain("https://crm.vexoia.com/api/gd/contracts/ct-100/pdf");
   });
 
   it("quando channelId e SLACK_BOT_TOKEN existem, tenta enviar ao Slack e reporta slack: sent", async () => {
@@ -205,11 +201,10 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
       expect(json.slack).toBe("sent");
       expect(json.whatsapp).toBe("sent");
 
-      // Notificou whatsapp_number do jurídico + Caio + Conrado
-      expect(sentCalls.length).toBe(3);
+      // Notificou whatsapp_number do jurídico + Caio
+      expect(sentCalls.length).toBe(2);
       expect(sentCalls[0].number).toBe("5534988887777");
       expect(sentCalls[1].number).toBe("5534997719779");
-      expect(sentCalls[2].number).toBe("5534991751267");
     } finally {
       global.fetch = originalFetch;
     }
