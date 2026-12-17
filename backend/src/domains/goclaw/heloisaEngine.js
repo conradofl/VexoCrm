@@ -14,6 +14,7 @@ import { criarRascunhoVex } from "../../services/vexCampanha.js";
 import { phoneDigits, toWhatsappNumberBr } from "../../services/canonicalPhone.js";
 import {
   sendTextMessageViaEvolution,
+  sendMediaMessageViaEvolution,
   createEvolutionGroup,
   getEvolutionGroupInviteCode,
   buildEvolutionAuthHeaders,
@@ -47,7 +48,9 @@ import {
 } from "../../services/trelloService.js";
 import { dormirInterrompivel } from "../../services/shutdownSignal.js";
 import { INSTANCIA_PADRAO_VEXO_ADM, INSTANCIA_TESTE_GD } from "../../services/defaultInstances.js";
-import { aplicarAjusteDoCaio } from "../geracaoDigitalContracts/contratoDoAceite.js";
+import { aplicarAjusteDoCaio, mensagemDoContrato } from "../geracaoDigitalContracts/contratoDoAceite.js";
+import { buscarClientesGd, clientesComPrazoVencido } from "./wandinhaClientes.js";
+import { procurarContratos, reenviarContrato, revelarLinks } from "./wandinhaContratos.js";
 import {
   PERGUNTA_DA_AGENDA,
   REGRAS_DE_ACAO,
@@ -417,42 +420,16 @@ export async function isHeloisaAuthorizedSenderAsync(phone, pool = pgDatabasePoo
 
 // ─── Ferramentas de Execução da Heloísa ───────────────────────────────────────
 
-export async function executarCadastrarCliente({ nome, telefone, empresa, valor, escopo }, pool = pgDatabasePool) {
-  try {
-    const nomeFinal = nome?.trim();
-    if (!nomeFinal) return { sucesso: false, erro: "Nome do cliente é obrigatório." };
-
-    const telFinal = normalizarTelefoneHeloisa(telefone) || null;
-    const { rows } = await pool.query(
-      `INSERT INTO public.gd_clientes (nome, telefone, empresa, valor_mensal, escopo, estado, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'novo', NOW(), NOW())
-       ON CONFLICT (nome) DO UPDATE SET
-         telefone = COALESCE(EXCLUDED.telefone, public.gd_clientes.telefone),
-         empresa = COALESCE(EXCLUDED.empresa, public.gd_clientes.empresa),
-         valor_mensal = COALESCE(EXCLUDED.valor_mensal, public.gd_clientes.valor_mensal),
-         escopo = COALESCE(EXCLUDED.escopo, public.gd_clientes.escopo),
-         updated_at = NOW()
-       RETURNING id, nome, estado`,
-      [nomeFinal, telFinal, empresa || null, valor ? Number(valor) : null, escopo || "Completo"]
-    ).catch(async () => {
-      // Fallback para tabela leads se schema gd_clientes tiver restrições diferentes
-      return await pool.query(
-        `INSERT INTO public.leads (nome, telefone, empresa, status, created_at, updated_at)
-         VALUES ($1, $2, $3, 'novo', NOW(), NOW())
-         RETURNING id, nome, status as estado`,
-        [nomeFinal, telFinal, empresa || null]
-      );
-    });
-
-    return {
-      sucesso: true,
-      cliente: rows[0],
-      mensagem: `Cliente "${nomeFinal}" registrado com sucesso no CRM.`,
-    };
-  } catch (err) {
-    console.error("[Heloísa] Erro ao cadastrar cliente:", err);
-    return { sucesso: false, erro: err.message };
-  }
+/**
+ * Cliente da GD nasce com uma etapa (proposta, contrato, entrada...), que ela não tem como adivinhar. O INSERT que havia
+ * aqui usava colunas inexistentes e nunca gravou nada.
+ */
+export async function executarCadastrarCliente({ nome }) {
+  const quem = String(nome || "").trim();
+  return {
+    sucesso: false,
+    erro: `Ainda não consigo cadastrar cliente por aqui. Cadastra ${quem ? `*${quem}*` : "o cliente"} na tela de Clientes da GD, no Vexo, porque lá você escolhe a etapa.`,
+  };
 }
 
 export const WANDINHA_OFFICIAL_PHONE = "553488370439";
@@ -798,13 +775,10 @@ export async function resolverDestinatarioWhatsApp({ destinatario, telefone = nu
 
     // Busca em gd_clientes ou leads
     if (!numeroNormalizado && pool && typeof pool.query === "function") {
-      const { rows: clientes } = await pool.query(
-        `SELECT nome, telefone FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 LIMIT 1`,
-        [`%${destLower}%`]
-      ).catch(() => ({ rows: [] }));
-      if (clientes.length > 0 && clientes[0].telefone) {
-        numeroNormalizado = String(clientes[0].telefone).replace(/\D/g, "");
-        nomeFinal = clientes[0].nome;
+      const cliente = (await buscarClientesGd(dest, pool)).find((c) => c.aprovador_telefone);
+      if (cliente) {
+        numeroNormalizado = String(cliente.aprovador_telefone).replace(/\D/g, "");
+        nomeFinal = cliente.aprovador_nome ? `${cliente.aprovador_nome} (${cliente.nome})` : cliente.nome;
       }
     }
   }
@@ -2514,19 +2488,19 @@ export async function executarAbrirCardTrello(
  * Gera proposta & minuta contratual da Geração Digital, publica no grupo PASTA do WhatsApp
  * e notifica Caio no WhatsApp privado (ZERO SLACK).
  */
-/** Contratos não arquivados do cliente, do mais novo para o mais antigo. Lança se o banco falhar: "não achei" tem de ser verdade. */
-async function contratosDoCliente(nome, pool) {
-  const { rows } = await pool.query(
-    `SELECT c.id, c.status, COALESCE(p.prospect_name, c.dados->>'razao_social', c.dados->>'cliente_nome') AS cliente, c.created_at
-       FROM public.gd_contracts c
-       LEFT JOIN public.gd_proposals p ON p.id = c.proposal_id
-      WHERE (p.prospect_name ILIKE $1 OR c.dados->>'razao_social' ILIKE $1 OR c.dados->>'cliente_nome' ILIKE $1)
-        AND COALESCE((to_jsonb(c)->>'arquivado')::boolean, false) = false
-      ORDER BY c.created_at DESC
-      LIMIT 5`,
-    [`%${termoDeBusca(nome)}%`]
-  );
-  return rows || [];
+const jaTemContrato = (nome) => `Já existe contrato em aberto de ${nome}. Não gerei outro. Se quiser, eu te mando esse.`;
+
+/** Contrato em aberto do cliente, pelo nome certo ou parecido. Lança se o banco falhar: "não tem" tem de ser verdade. */
+async function contratoEmAberto(nome, pool) {
+  return (await contratosQueJaTem(nome, pool)).aberto;
+}
+
+async function contratosQueJaTem(nome, pool) {
+  const { certos, parecidos } = await procurarContratos(nome, pool);
+  const todos = [...certos, ...parecidos];
+  const assinado = (c) => c.status === "assinado" || Boolean(c.signed_file_path);
+  const nomeDe = (c) => (c ? c.dados?.razao_social || c.prospect_name || c.dados?.cliente_nome || nome : null);
+  return { aberto: nomeDe(todos.find((c) => !assinado(c))), assinado: nomeDe(todos.find(assinado)) };
 }
 
 export async function executarGerarContratoGomes(
@@ -2548,9 +2522,7 @@ export async function executarGerarContratoGomes(
     if (pool && typeof pool.query === "function") {
       try {
         const { rows } = await pool.query(
-          `SELECT * FROM public.gd_clientes 
-            WHERE nome ILIKE $1 OR empresa ILIKE $1 
-            ORDER BY created_at DESC LIMIT 1`,
+          "SELECT * FROM public.gd_clientes WHERE nome ILIKE $1 ORDER BY created_at DESC LIMIT 1",
           [`%${cliente_nome}%`]
         );
         if (rows && rows.length > 0) {
@@ -2562,10 +2534,8 @@ export async function executarGerarContratoGomes(
     }
 
     // Já tem contrato em aberto: um segundo confunde qual vale (17/12/2026, contrato pronto e ela pediu valor para gerar outro).
-    const aberto = pool && typeof pool.query === "function" ? (await contratosDoCliente(cliente_nome, pool)).find((c) => c.status !== "assinado") : null;
-    if (aberto) {
-      return { sucesso: false, erro: `Já existe contrato em aberto de ${aberto.cliente || cliente_nome}. Não gerei outro. Ele está na tela de contratos do Vexo.` };
-    }
+    const aberto = pool && typeof pool.query === "function" ? await contratoEmAberto(cliente_nome, pool) : null;
+    if (aberto) return { sucesso: false, erro: jaTemContrato(aberto) };
 
     const nomeFinal = cliente?.nome || cliente_nome;
     const valorNum = Number(valor ?? cliente?.valor ?? 0);
@@ -2629,60 +2599,10 @@ export async function executarGerarContratoGomes(
       };
     }
 
-    // 3. Atualização ou pré-cadastro em public.gd_clientes
-    if (cliente) {
-      if (pool && typeof pool.query === "function") {
-        try {
-          await pool.query(
-            `UPDATE public.gd_clientes
-                SET estado = 'em_contrato',
-                    contract_id = $1,
-                    contrato_assinado = false,
-                    updated_at = now()
-              WHERE id = $2`,
-            [contractId, cliente.id]
-          );
-        } catch (errUpd) {
-          console.warn("[Gomes] Aviso ao atualizar gd_clientes:", errUpd.message);
-        }
-      }
-    } else {
-      if (pool && typeof pool.query === "function") {
-        try {
-          const { rows: newCliRows } = await pool.query(
-            `INSERT INTO public.gd_clientes (
-               dono_client_id,
-               nome,
-               valor,
-               escopo,
-               contract_id,
-               estado,
-               contrato_assinado,
-               origem
-             )
-             VALUES ($1, $2, $3, $4, $5, 'em_contrato', false, 'fluxo')
-             RETURNING *`,
-            [tenantUuid, nomeFinal, valorNum, escopoFinal, contractId]
-          );
-          if (newCliRows && newCliRows.length > 0) {
-            cliente = newCliRows[0];
-          }
-        } catch (errIns1) {
-          try {
-            const { rows: newCliRows2 } = await pool.query(
-              `INSERT INTO public.gd_clientes (nome, valor, escopo, contract_id, estado, contrato_assinado)
-               VALUES ($1, $2, $3, $4, 'em_contrato', false)
-               RETURNING *`,
-              [nomeFinal, valorNum, escopoFinal, contractId]
-            );
-            if (newCliRows2 && newCliRows2.length > 0) {
-              cliente = newCliRows2[0];
-            }
-          } catch (errIns2) {
-            console.warn("[Gomes] Erro ao pré-cadastrar cliente em gd_clientes:", errIns2.message);
-          }
-        }
-      }
+    // 3. Liga o contrato ao cliente. A etapa muda por evento, na tela: o banco recusa mudança direta.
+    if (cliente && pool && typeof pool.query === "function") {
+      await pool.query("UPDATE public.gd_clientes SET contract_id = $1, updated_at = now() WHERE id = $2", [contractId, cliente.id])
+        .catch((err) => console.error("[Gomes] Contrato não foi ligado ao cliente:", err.message));
     }
 
     // 4. Monta o link oficial de assinatura do Vexo OS e a minuta contratual
@@ -2934,6 +2854,8 @@ export async function executarAjustarContrato(args = {}, pool = pgDatabasePool, 
     mudancas,
     ajustes_em_vigor: dados.ajustes_caio,
     pdf: `${CRM_PUBLICO}/api/gd/contracts/${contrato.id}/pdf`,
+    // Texto fixo com o quadro de pagamento do PDF: a IA não reescreve valor.
+    mensagem: `Ajustado: ${mudancas.join("; ")}.\n\n${mensagemDoContrato({ id: contrato.id, dados })}`,
   };
 }
 
@@ -2987,14 +2909,7 @@ export async function executarConsultarOperacao({ tipo }, pool = pgDatabasePool)
     }
 
     if (tipo === "clientes_atrasados") {
-      const { rows } = await pool.query(
-        `SELECT c.id, c.nome, c.estado, c.prazo_vence_em
-         FROM public.gd_clientes c
-         WHERE c.prazo_vence_em IS NOT NULL AND c.prazo_vence_em < NOW()
-         ORDER BY c.prazo_vence_em ASC
-         LIMIT 10`
-      ).catch(() => ({ rows: [] }));
-
+      const rows = await clientesComPrazoVencido(pool);
       return { sucesso: true, tipo, clientesAtrasados: rows };
     }
 
@@ -3123,24 +3038,18 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
       leadsParams.push(tid);
     }
     leadsSql += ` ORDER BY id DESC LIMIT 5`;
-    const { rows: leadsEncontrados } = await pool.query(leadsSql, leadsParams).catch(() => ({ rows: [] }));
+    const { rows: leadsEncontrados } = await pool.query(leadsSql, leadsParams);
 
-    // 2. Busca em public.gd_clientes
-    const { rows: clientesGd } = await pool.query(
-      `SELECT id, nome, empresa, COALESCE(telefone, '') as telefone, COALESCE(estado_atual, estado, '') as estado, valor_mensal, prazo_vence_em
-       FROM public.gd_clientes
-       WHERE nome ILIKE $1 OR empresa ILIKE $1 OR telefone ILIKE $1
-       ORDER BY id DESC LIMIT 5`,
-      [termoLike]
-    ).catch(() => ({ rows: [] }));
+    // 2. Clientes da GD
+    const clientesGd = await buscarClientesGd(termo, pool);
 
-    const contratos = await contratosDoCliente(termo, pool).catch(() => null);
+    const contratos = await procurarContratos(termo, pool).then((x) => [...x.certos, ...x.parecidos]).catch(() => null);
 
     return {
       sucesso: true,
-      contratos: contratos?.map((c) => ({ cliente: c.cliente, status: c.status })) ?? "não consegui consultar",
+      contratos: contratos?.map((c) => ({ cliente: c.dados?.razao_social || c.prospect_name, status: c.status })) ?? "não consegui consultar",
       aviso_contratos: contratos?.length
-        ? "Existe contrato deste cliente. Você não tem ferramenta para abrir nem enviar contrato: diga que ele existe e está na tela de contratos do Vexo. Não ofereça gerar outro."
+        ? "Existe contrato deste cliente. Para mostrar ou mandar a quem pediu, use reenviar_contrato. Não ofereça gerar outro."
         : "Esta busca por nome pode não achar contrato com nome diferente. Não afirme que não existe: diga que não achou por esse nome.",
       termoBusca: termo,
       totalLeads: leadsEncontrados.length,
@@ -3150,7 +3059,7 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
     };
   } catch (err) {
     console.error("[Heloísa] Erro ao consultar cliente/lead:", err);
-    return { sucesso: false, erro: err.message };
+    return { sucesso: false, erro: "Não consegui consultar o cadastro agora. Isso não quer dizer que o cliente não existe. Tenta de novo em alguns minutos." };
   }
 }
 
@@ -3194,7 +3103,7 @@ export async function executarOnboardingCliente(
       const termoLike = `%${String(cliente_nome).trim().toLowerCase()}%`;
       try {
         const { rows } = await pool.query(
-          `SELECT * FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 OR LOWER(empresa) LIKE $1 ORDER BY created_at DESC LIMIT 1`,
+          `SELECT * FROM public.gd_clientes WHERE LOWER(nome) LIKE $1 ORDER BY created_at DESC LIMIT 1`,
           [termoLike]
         );
         if (rows && rows.length > 0) cliente = rows[0];
@@ -3482,6 +3391,21 @@ export async function executarOnboardingCliente(
 // ─── Definição de Ferramentas para LLM (OpenAI Tool Calling Format) ──────────
 
 export const HELOISA_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "reenviar_contrato",
+      description: "Acha o contrato de um cliente da GD e entrega a QUEM PEDIU (Caio ou Conrado): PDF para conferir, link de assinatura ou PDF assinado, conforme a situação. Use para 'me manda o contrato da X', 'preciso do contrato da X pra assinar', 'como está o contrato da X?'. Nunca envia ao cliente: se pedirem para encaminhar ao cliente, chame assim mesmo, o diretor repassa.",
+      parameters: {
+        type: "object",
+        properties: {
+          cliente: { type: "string", description: "Nome do cliente como a pessoa falou" },
+          opcao: { type: "number", description: "Número escolhido, quando você acabou de mostrar uma lista de contratos e a pessoa escolheu" },
+        },
+        required: ["cliente"],
+      },
+    },
+  },
   {
     type: "function",
     function: {
@@ -4076,16 +4000,47 @@ async function prepararEnvioATerceiro(fnName, args, { pool, diretor, pedido }) {
     };
   }
 
-  if (fnName === "executar_onboarding_cliente") {
+  if (fnName === "gerar_contrato_gomes") {
+    if (!ehSocio(diretor)) return { recusa: { sucesso: false, erro: "Contrato é só com o Caio ou o Conrado." } };
+    const { aberto, assinado } = await contratosQueJaTem(args.cliente_nome, pool);
+    if (aberto) return { recusa: { sucesso: false, erro: jaTemContrato(aberto) } };
+    if (!pedeContratoNovo(pedido)) {
+      return { recusa: { sucesso: false, erro: `Não achei contrato de ${args.cliente_nome || "esse cliente"} e não gerei nenhum. Se é para fazer um novo, me diz "gera contrato novo".` } };
+    }
+    const valor = Number(args.valor) > 0 ? `, R$ ${Number(args.valor).toLocaleString("pt-BR", { minimumFractionDigits: 2 })} por mês` : ", sem valor informado";
     return {
       envio: {
         ferramenta: fnName,
         args,
-        previa: `Vou fazer a entrada do cliente *${args.cliente_nome}*: criar as pastas no Drive e os 2 grupos no WhatsApp, com mensagem de boas-vindas para o cliente.`,
+        previa: `Vou gerar um contrato NOVO para *${args.cliente_nome}*${valor}${args.escopo ? `, escopo: ${args.escopo}` : ""}. O Caio e o grupo interno do cliente são avisados.${assinado ? `\n⚠️ Já existe um contrato ASSINADO de ${assinado}. Só confirme se for renovação ou um contrato a mais.` : ""}`,
+      },
+    };
+  }
+
+  // Regra do Conrado (17/12/2026): ninguém cria grupo nem fala com o cliente sem um diretor ver participantes, textos e
+  // número. A prévia daqui não mostra isso; até existir, a entrada é feita na ficha do cliente.
+  if (fnName === "executar_onboarding_cliente") {
+    return {
+      recusa: {
+        sucesso: false,
+        erro: `A entrada de ${args.cliente_nome ? `*${args.cliente_nome}*` : "cliente"} (pastas, grupos e boas-vindas) é feita na ficha do cliente, no Vexo, para você conferir participantes e textos antes. Não criei nada.`,
       },
     };
   }
   return null;
+}
+
+async function executarReenviarContrato(args, { pool, instanceName, diretor }) {
+  if (!ehSocio(diretor)) return { sucesso: false, erro: "Contrato é só com o Caio ou o Conrado." };
+  return reenviarContrato(args, {
+    pool,
+    porVoz: diretor.porVoz === true,
+    // Só para quem pediu, só pelo chip da conversa: sem tentar outros chips com documento assinado.
+    mandarArquivo: ({ base64, nome }) =>
+      emTeste() && typeof sendMediaMessageViaEvolution?.mock !== "object"
+        ? { success: true, mock: true }
+        : sendMediaMessageViaEvolution({ instanceName, number: diretor.telefone, mediaType: "document", base64, mimetype: "application/pdf", fileName: nome, timeoutMs: 30000 }),
+  });
 }
 
 async function executarFerramentaHeloisa(fnName, args, { pool, instanceName, diretor }) {
@@ -4109,6 +4064,7 @@ async function executarFerramentaHeloisa(fnName, args, { pool, instanceName, dir
     case "abrir_card_trello": return executarAbrirCardTrello(args, pool, instanceName, diretor);
     case "gerar_contrato_gomes": return executarGerarContratoGomes(args, pool, instanceName, diretor);
     case "enviar_link_proposta": return executarEnviarLinkProposta(args, pool, instanceName);
+    case "reenviar_contrato": return executarReenviarContrato(args, { pool, instanceName, diretor });
     case "ajustar_contrato": return executarAjustarContrato(args, pool, diretor);
     default: return { sucesso: false, erro: `Não sei fazer "${fnName}".` };
   }
@@ -4185,6 +4141,9 @@ async function rodarFerramenta(tc, ctx) {
   }
 }
 
+const pedeContratoNovo = (texto) =>
+  /\b(?:ger[ae]|gerar|gere|cri[ae]|criar|crie|fa[zç]|fazer|fa[cç]a|emit[ae]|emitir|mont[ae]|montar|monte|prepar[ae]|preparar|prepare)\b[^.!?\n]{0,40}\b(?:contrato|minuta)\b|\b(?:contrato|minuta) nov[oa]\b|\bnov[oa] (?:contrato|minuta)\b/i.test(String(texto || ""));
+
 /** Executa o que a pessoa acabou de confirmar. A posse é pega antes: dois "sim" não enviam duas vezes. */
 async function executarConfirmados(pendente, ctx) {
   if (!(await encerrarConfirmacao(ctx.pool, pendente.id, "confirmada"))) {
@@ -4204,7 +4163,7 @@ async function executarConfirmados(pendente, ctx) {
     .map(({ name, args, resultado: r }) => {
       const quem = r?.destinatario || r?.colaborador || args.cliente || args.cliente_nome || "o destinatário";
       if (!r?.sucesso) return `⚠️ Não consegui concluir para ${quem}: ${r?.erro || "falha sem detalhe"}`;
-      if (name === "criar_followup") return `✅ ${r.mensagem}`;
+      if (name === "criar_followup" || name === "gerar_contrato_gomes") return `✅ ${r.mensagem}`;
       return name === "executar_onboarding_cliente" ? `✅ ${r.mensagem || `Entrada de ${quem} feita.`}` : `✅ Mensagem enviada para ${quem}.`;
     })
     .join("\n");
@@ -4508,7 +4467,8 @@ export async function processarMensagemHeloisa({
   if (/^\[[áa]udio\]$/i.test(pedido)) pedido = "";
 
   const concluir = async ({ resposta, toolResults = [], aguardando = [], erro = null, extra = {} }) => {
-    const erroEnvio = await responderNoWhatsApp({ diretor, texto: resposta, instanceName, pool });
+    // O link de assinatura só existe no texto enviado; registro, histórico e retorno ficam com a marca.
+    const erroEnvio = await responderNoWhatsApp({ diretor, texto: revelarLinks(resposta, toolResults), instanceName, pool });
     const erros = [erro, erroEnvio].filter(Boolean).join(" | ") || null;
     const resultado = porNome(toolResults, "resultado");
     if (aguardando.length > 0) resultado._confirmacao = { estado: "aguardando", envios: aguardando };
@@ -4535,7 +4495,7 @@ export async function processarMensagemHeloisa({
     let motivoAudio = audioBase64 ? "servico" : "sem_arquivo";
     // Áudio que o webhook não conseguiu transcrever: mais uma tentativa aqui.
     if (audioBase64 && (!pedido || audioFalhou)) {
-      const transcrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, aoFalhar: (m) => { motivoAudio = m; } }).catch((e) => {
+      const transcrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, prioritario: true, clientId: "vexo-adm", aoFalhar: (m) => { motivoAudio = m; } }).catch((e) => {
         console.error("[Heloísa] Erro na transcrição de áudio:", e);
         return null;
       });
@@ -4642,26 +4602,9 @@ export async function obterSnapshotOperacional(pool = pgDatabasePool) {
 
   // 1. Clientes GD com prazo vencido
   try {
-    const { rows } = await pool.query(
-      `SELECT id, nome, empresa, estado, prazo_vence_em
-       FROM public.gd_clientes
-       WHERE prazo_vence_em IS NOT NULL AND prazo_vence_em < NOW()
-       ORDER BY prazo_vence_em ASC
-       LIMIT 10`
-    );
-    clientesAtrasados = rows || [];
-  } catch {
-    // Fallback tolerante para outros esquemas
-    try {
-      const { rows } = await pool.query(
-        `SELECT id, nome, estado_atual as estado
-         FROM public.gd_clientes
-         LIMIT 5`
-      );
-      clientesAtrasados = rows || [];
-    } catch {
-      clientesAtrasados = [];
-    }
+    clientesAtrasados = await clientesComPrazoVencido(pool);
+  } catch (err) {
+    console.error("[Heloísa] Prazos dos clientes indisponíveis:", err.message);
   }
 
   // 2. Colaboradores ativos
@@ -4754,7 +4697,7 @@ export async function processarVozHeloisa({
   // Etapa 1 (STT): Se vier áudio, transcreve com transcribeAudio (Groq Whisper)
   if (audioBase64) {
     try {
-      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true });
+      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, prioritario: true, clientId: "vexo-adm" });
       if (audioTranscrito && audioTranscrito.trim()) {
         userText = audioTranscrito.trim();
         console.log(`[Heloísa Voz] Áudio do usuário transcrito: "${userText}"`);
@@ -4847,7 +4790,7 @@ ${REGRAS_DE_ACAO}`;
 
   // Quem fala pelo CRM: só Conrado e Caio têm telefone conhecido aqui.
   const socio = /caio/i.test(userName || "") ? DIRETORES_AUTORIZADOS.caio : cleanUserName === "Conrado" ? DIRETORES_AUTORIZADOS.conrado : null;
-  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null, socio: Boolean(socio) };
+  const diretorVoz = { nome: userName || "Conrado Finzi", papel: userRole || "Diretor Executivo", telefone: socio?.telefone || null, socio: Boolean(socio), porVoz: true };
   const falasAbertas = [];
   for (let i = previousMessages.length - 1; i > 0 && previousMessages[i].role === "assistant" && temPergunta(previousMessages[i].content); i -= 2) {
     if (previousMessages[i - 1].role === "user") falasAbertas.unshift(previousMessages[i - 1].content);

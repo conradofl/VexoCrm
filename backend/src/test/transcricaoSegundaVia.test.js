@@ -19,7 +19,7 @@ describe("transcribeAudio: segunda via", () => {
 
   it("com reserva, o Gemini transcreve quando a Groq recusa", async () => {
     preparar(" marca reunião amanhã ");
-    expect(await transcribeAudio("AAAA", "audio/ogg; codecs=opus", { reserva: true })).toBe("marca reunião amanhã");
+    expect(await transcribeAudio("AAAA", "audio/ogg; codecs=opus", { reserva: true, prioritario: true })).toBe("marca reunião amanhã");
   });
   it("[CASO REAL 17/12 16:32] a primeira reserva estoura o tempo: a segunda transcreve", async () => {
     const corpos = [];
@@ -30,7 +30,7 @@ describe("transcribeAudio: segunda via", () => {
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "validade de 60 dias" }] } }] }), { status: 200 });
     }));
     const aoFalhar = vi.fn();
-    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, aoFalhar })).toBe("validade de 60 dias");
+    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, prioritario: true, aoFalhar })).toBe("validade de 60 dias");
     expect(aoFalhar).not.toHaveBeenCalled();
     expect(corpos[0][1].thinkingConfig).toEqual({ thinkingLevel: "low" });
     expect(corpos[1][0]).toContain("gemini-flash-lite-latest");
@@ -39,7 +39,7 @@ describe("transcribeAudio: segunda via", () => {
   it("todas as vias no limite: o motivo chega a quem pediu", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("cota", { status: 429 })));
     const aoFalhar = vi.fn();
-    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, aoFalhar })).toBeNull();
+    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, prioritario: true, aoFalhar })).toBeNull();
     expect(aoFalhar).toHaveBeenCalledWith("limite");
   });
 
@@ -50,6 +50,6 @@ describe("transcribeAudio: segunda via", () => {
   });
   it("sem fala compreensível não inventa pedido", async () => {
     preparar("[inaudível]");
-    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true })).toBeNull();
+    expect(await transcribeAudio("AAAA", "audio/ogg", { reserva: true, prioritario: true })).toBeNull();
   });
 });

@@ -89,21 +89,12 @@ describe("Heloísa Engine (heloisaEngine.js)", () => {
     expect(authDesconhecido).toBe(false);
   });
 
-  it("executa cadastrar_cliente inserindo no banco de dados", async () => {
-    const mockPool = {
-      query: vi.fn().mockResolvedValue({
-        rows: [{ id: "cli-123", nome: "Empresa Teste", estado: "novo" }],
-      }),
-    };
-
-    const res = await executarCadastrarCliente(
-      { nome: "Empresa Teste", telefone: "34999998888", valor: 3500 },
-      mockPool
-    );
-
-    expect(res.sucesso).toBe(true);
-    expect(res.cliente.nome).toBe("Empresa Teste");
-    expect(mockPool.query).toHaveBeenCalled();
+  it("cadastrar_cliente não finge: orienta a tela e não grava nada", async () => {
+    const mockPool = { query: vi.fn() };
+    const res = await executarCadastrarCliente({ nome: "Empresa Teste", telefone: "34999998888", valor: 3500 }, mockPool);
+    expect(res.sucesso).toBe(false);
+    expect(res.erro).toContain("tela de Clientes da GD");
+    expect(mockPool.query).not.toHaveBeenCalled();
   });
 
   it("executa cobrar_colaborador buscando o colaborador da equipe e enviando mensagem", async () => {
