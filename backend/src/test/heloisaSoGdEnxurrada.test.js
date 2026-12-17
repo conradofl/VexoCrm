@@ -12,6 +12,7 @@ vi.mock("../domains/goclaw/heloisaEngine.js", async (importOriginal) => ({
   processarMensagemHeloisa: vi.fn(async () => ({ ok: true })),
   isHeloisaActive: vi.fn(async () => true),
 }));
+vi.mock("../services/reservaDeAudio.js", async (o) => ({ ...(await o()), podeUsarReserva: vi.fn(async () => true), registrarReserva: vi.fn(async () => {}) }));
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { registerChatbotRoutes } from "../domains/chatbot/routes.js";
@@ -117,7 +118,7 @@ const AGENTE = {
   inbound_role: "atendimento",
 };
 
-function setup({ pauseOnDeviceReply = false, expiryDays = 3, settingsFail = false, findCampaignReplyMatches = null, continueCampaignLeadFromReply = null, tenant = TENANT } = {}) {
+function setup({ pauseOnDeviceReply = false, expiryDays = 3, settingsFail = false, findCampaignReplyMatches = null, continueCampaignLeadFromReply = null, tenant = TENANT, chatbotLigado = true } = {}) {
   const routes = {};
   const register = (method) => vi.fn((path, ...handlers) => {
     routes[`${method} ${path}`] = handlers[handlers.length - 1];
@@ -138,7 +139,7 @@ function setup({ pauseOnDeviceReply = false, expiryDays = 3, settingsFail = fals
       if (settingsFail) throw new Error("settings indisponível");
       return {
         clientId,
-        chatbot_enabled: true,
+        chatbot_enabled: chatbotLigado,
         chatbot_inbound_scope: "all",
         chatbot_instances: [],
         agent_pause_on_device_reply: pauseOnDeviceReply,
@@ -365,5 +366,32 @@ describe("Enxurrada: mensagem antiga solta pela Evolution não aciona nada agora
     expect(r).toMatchObject({ ignored: "mensagem_atrasada" });
     const lista = await t.listChats({ tab: "fila" });
     expect(lista.items.find((c) => c.id === LEAD)?.lastMessage?.body).toBe("Vocês ainda têm o painel?");
+  });
+});
+
+describe("Áudio de cliente com a Groq recusando e a IA da conversa DESLIGADA", () => {
+  it.each(["container-led", "tinge-brasil"])("%s: a equipe vê a transcrição em Conversas e ninguém responde ao cliente", async (empresa) => {
+    const antes = { ...process.env };
+    process.env.GROQ_API_KEY = "g";
+    process.env.GEMINI_API_KEY = "k";
+    const urls = [];
+    vi.stubGlobal("fetch", vi.fn(async (u) => {
+      urls.push(String(u));
+      if (String(u).includes("groq")) return new Response("Rate limit", { status: 429 });
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "quero um orçamento" }] } }] }), { status: 200 });
+    }));
+    try {
+      const t = setup({ tenant: empresa, chatbotLigado: false });
+      const m = mensagem({ clientId: empresa, phone: LEAD, instance: "Chip" });
+      m.data.message = { audioMessage: { base64: "AAAA", mimetype: "audio/ogg" } };
+      await t.webhook(m);
+      const { rows } = await db.query("SELECT message_text, direction FROM public.lead_messages WHERE client_id = $1 AND phone = $2", [empresa, LEAD]);
+      expect(rows).toEqual([{ message_text: "quero um orçamento", direction: "inbound" }]);
+      expect(urls.filter((u) => /generateContent/.test(u))).toHaveLength(1);
+      expect(urls.some((u) => /chat\/completions|sendText/.test(u))).toBe(false);
+    } finally {
+      process.env = antes;
+      vi.unstubAllGlobals();
+    }
   });
 });

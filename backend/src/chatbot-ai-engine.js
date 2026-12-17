@@ -16,6 +16,7 @@ import { extractJsonFromLlmText, validateOutboundMessage, stripReasoningBlocks }
 import { maskPhoneForLog } from "./services/tenant.js";
 import { resolveEvolutionInstanceOwner, fetchMediaBase64FromEvolution } from "./services/evolution.js";
 import { saveMediaBuffer } from "./services/storage.js";
+import { podeUsarReserva, registrarReserva } from "./services/reservaDeAudio.js";
 import { findRagContextForQuestion, buildRagContextBlock, DEFAULT_RAG_TRANSFER_MESSAGE } from "./rag/chatSearch.js";
 import { loadAgentAudioCatalog, normalizeAudioChoice, resolveAudioChoice } from "./audioLibrary/agentAudio.js";
 import { pgDatabasePool as audioLibraryDb } from "./services/database.js";
@@ -449,12 +450,20 @@ const VIAS_DE_RESERVA = [
   { modelo: "gemini-flash-latest", pensar: { thinkingLevel: "low" }, prazoMs: 15000 },
   { modelo: "gemini-flash-lite-latest", pensar: null, prazoMs: 25000 },
 ];
+// Áudio de cliente das empresas: só o modelo menor, que custa menos da metade, e prazo curto para não segurar o webhook.
+const VIAS_DAS_EMPRESAS = [{ modelo: "gemini-flash-lite-latest", pensar: null, prazoMs: 12000 }];
 
-async function transcreverPeloGemini(base64Data, mimetype, aoFalhar) {
+async function transcreverPeloGemini(base64Data, mimetype, { aoFalhar, clientId, prioritario }) {
   const chave = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!chave) return null;
   let motivo = "servico";
-  for (const { modelo, pensar, prazoMs } of VIAS_DE_RESERVA) {
+  for (const { modelo, pensar, prazoMs } of prioritario ? VIAS_DE_RESERVA : VIAS_DAS_EMPRESAS) {
+    if (!(await podeUsarReserva({ prioritario }))) {
+      console.warn("[chatbot-ai] Transcrição de reserva no teto do mês:", { clientId });
+      motivo = "limite";
+      break;
+    }
+    const inicio = Date.now();
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent`, {
         method: "POST",
@@ -477,6 +486,16 @@ async function transcreverPeloGemini(base64Data, mimetype, aoFalhar) {
         continue;
       }
       const data = await res.json();
+      const uso = data.usageMetadata || {};
+      await registrarReserva({
+        clientId,
+        model: modelo,
+        promptTokens: uso.promptTokenCount,
+        completionTokens: (uso.candidatesTokenCount || 0) + (uso.thoughtsTokenCount || 0),
+        totalTokens: uso.totalTokenCount,
+        finishReason: data.candidates?.[0]?.finishReason,
+        latencyMs: Date.now() - inicio,
+      });
       const texto = (data.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
       if (texto && !/^\[?inaud[ií]vel\]?\.?$/i.test(texto)) return texto;
       motivo = "inaudivel";
@@ -490,12 +509,13 @@ async function transcreverPeloGemini(base64Data, mimetype, aoFalhar) {
 }
 
 /**
- * Com `reserva: true`, tenta o Gemini quando a Groq não transcreve. Hoje só a Wandinha usa.
+ * Com `reserva: true`, tenta o Gemini quando a Groq recusa ou demora, dentro do teto do mês (services/reservaDeAudio.js).
+ * `prioritario` é a Wandinha: modelo melhor, e o fim do teto é só dela.
  * `aoFalhar` recebe o motivo real quando a segunda via também falha: "limite", "servico" ou "inaudivel".
  */
-export async function transcribeAudio(base64Data, mimetype = "audio/ogg", { reserva = false, aoFalhar = null } = {}) {
+export async function transcribeAudio(base64Data, mimetype = "audio/ogg", { reserva = false, aoFalhar = null, clientId = null, prioritario = false } = {}) {
   const texto = await transcreverPelaGroq(base64Data, mimetype);
-  return texto || (reserva ? transcreverPeloGemini(base64Data, mimetype, aoFalhar) : null);
+  return texto || (reserva ? transcreverPeloGemini(base64Data, mimetype, { aoFalhar, clientId, prioritario }) : null);
 }
 
 async function transcreverPelaGroq(base64Data, mimetype) {
@@ -734,7 +754,11 @@ export async function resolveMessageContent(evolutionBody, options = {}) {
   if (type === "audio") {
     const effectiveMime = mimetype || "audio/ogg";
     if (mediaBase64 && !isGroup && !fromMe) {
-      const transcription = await transcribeAudio(mediaBase64, effectiveMime);
+      const transcription = await transcribeAudio(mediaBase64, effectiveMime, {
+        reserva: true,
+        clientId,
+        prioritario: /wandinha/i.test(String(instanceName || "")),
+      });
       if (transcription) {
         return {
           type,

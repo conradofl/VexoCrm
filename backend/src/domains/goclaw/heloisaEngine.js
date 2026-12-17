@@ -4535,7 +4535,7 @@ export async function processarMensagemHeloisa({
     let motivoAudio = audioBase64 ? "servico" : "sem_arquivo";
     // Áudio que o webhook não conseguiu transcrever: mais uma tentativa aqui.
     if (audioBase64 && (!pedido || audioFalhou)) {
-      const transcrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, aoFalhar: (m) => { motivoAudio = m; } }).catch((e) => {
+      const transcrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, prioritario: true, clientId: "vexo-adm", aoFalhar: (m) => { motivoAudio = m; } }).catch((e) => {
         console.error("[Heloísa] Erro na transcrição de áudio:", e);
         return null;
       });
@@ -4754,7 +4754,7 @@ export async function processarVozHeloisa({
   // Etapa 1 (STT): Se vier áudio, transcreve com transcribeAudio (Groq Whisper)
   if (audioBase64) {
     try {
-      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true });
+      const audioTranscrito = await transcribeAudio(audioBase64, audioMimetype, { reserva: true, prioritario: true, clientId: "vexo-adm" });
       if (audioTranscrito && audioTranscrito.trim()) {
         userText = audioTranscrito.trim();
         console.log(`[Heloísa Voz] Áudio do usuário transcrito: "${userText}"`);
