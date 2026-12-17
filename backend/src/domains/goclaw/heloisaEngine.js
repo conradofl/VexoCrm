@@ -2511,6 +2511,21 @@ export async function executarAbrirCardTrello(
  * Gera proposta & minuta contratual da Geração Digital, publica no grupo PASTA do WhatsApp
  * e notifica Caio no WhatsApp privado (ZERO SLACK).
  */
+/** Contratos não arquivados do cliente, do mais novo para o mais antigo. Lança se o banco falhar: "não achei" tem de ser verdade. */
+async function contratosDoCliente(nome, pool) {
+  const { rows } = await pool.query(
+    `SELECT c.id, c.status, COALESCE(p.prospect_name, c.dados->>'razao_social', c.dados->>'cliente_nome') AS cliente, c.created_at
+       FROM public.gd_contracts c
+       LEFT JOIN public.gd_proposals p ON p.id = c.proposal_id
+      WHERE (p.prospect_name ILIKE $1 OR c.dados->>'razao_social' ILIKE $1 OR c.dados->>'cliente_nome' ILIKE $1)
+        AND COALESCE((to_jsonb(c)->>'arquivado')::boolean, false) = false
+      ORDER BY c.created_at DESC
+      LIMIT 5`,
+    [`%${termoDeBusca(nome)}%`]
+  );
+  return rows || [];
+}
+
 export async function executarGerarContratoGomes(
   { cliente_nome, valor = null, escopo = null, aprovador_nome = null, telefone = null },
   pool = pgDatabasePool,
@@ -2541,6 +2556,12 @@ export async function executarGerarContratoGomes(
       } catch (errDb) {
         console.warn("[Gomes] Aviso ao buscar cliente no banco:", errDb.message);
       }
+    }
+
+    // Já tem contrato em aberto: um segundo confunde qual vale (17/12/2026, contrato pronto e ela pediu valor para gerar outro).
+    const aberto = pool && typeof pool.query === "function" ? (await contratosDoCliente(cliente_nome, pool)).find((c) => c.status !== "assinado") : null;
+    if (aberto) {
+      return { sucesso: false, erro: `Já existe contrato em aberto de ${aberto.cliente || cliente_nome}. Não gerei outro. Ele está na tela de contratos do Vexo.` };
     }
 
     const nomeFinal = cliente?.nome || cliente_nome;
@@ -3110,8 +3131,14 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
       [termoLike]
     ).catch(() => ({ rows: [] }));
 
+    const contratos = await contratosDoCliente(termo, pool).catch(() => null);
+
     return {
       sucesso: true,
+      contratos: contratos?.map((c) => ({ cliente: c.cliente, status: c.status })) ?? "não consegui consultar",
+      aviso_contratos: contratos?.length
+        ? "Existe contrato deste cliente. Você não tem ferramenta para abrir nem enviar contrato: diga que ele existe e está na tela de contratos do Vexo. Não ofereça gerar outro."
+        : "Esta busca por nome pode não achar contrato com nome diferente. Não afirme que não existe: diga que não achou por esse nome.",
       termoBusca: termo,
       totalLeads: leadsEncontrados.length,
       leads: leadsEncontrados,

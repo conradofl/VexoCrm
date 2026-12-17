@@ -476,6 +476,25 @@ describe("Em qual agenda: a expressão da pessoa decide", () => {
   });
 });
 
+describe("[CASO REAL 17/12 14:52] 'preciso do contrato do cliente pra assinar'", () => {
+  const comContrato = { query: async (sql, p) => (String(sql).includes("FROM public.gd_contracts") ? { rows: [{ id: "c1", status: "gerado", cliente: "Perfumaria Exemplo" }] } : pool.query(sql, p)) };
+
+  it("a busca enxerga que o contrato existe", async () => {
+    ia = [chama(["consultar_cliente_ou_lead", { termo_busca: "Perfumaria Exemplo" }]), fala("O contrato existe e está na tela de contratos do Vexo.")];
+    await processarMensagemHeloisa({ phone: CAIO, texto: "preciso do contrato da Perfumaria Exemplo pra assinar", pool: comContrato });
+    const retorno = pedidosIa[1].messages.find((m) => m.role === "tool").content;
+    expect(retorno).toContain("Existe contrato deste cliente");
+    expect(retorno).toContain("Perfumaria Exemplo");
+  });
+
+  it("com contrato em aberto, não gera outro", async () => {
+    ia = [chama(["gerar_contrato_gomes", { cliente_nome: "Perfumaria Exemplo", valor: 1500 }]), fala("Gerei!")];
+    const r = await processarMensagemHeloisa({ phone: CAIO, texto: "gera o contrato do cliente Perfumaria Exemplo no valor de 1500", pool: comContrato });
+    expect(r.resposta).toContain("Já existe contrato em aberto de Perfumaria Exemplo");
+    expect(r.resposta).not.toContain("Gerei");
+  });
+});
+
 describe("Link do Meet nunca é inventado", () => {
   const reuniao = ["agendar_compromisso", { titulo: "Reunião com Conrado", data_hora: "2026-12-17 19:00", participantes_extras: "com o Conrado" }];
 

@@ -374,4 +374,5 @@ export const REGRAS_DE_ACAO = `=== REGRAS DE AÇÃO (VALEM ACIMA DE TUDO) ===
 8. Para dizer o que tem na agenda, use consultar_agenda. Nunca responda de memória.
 9. Quem escolhe a agenda é o sistema, pelo que a pessoa falou. Faça UMA chamada por compromisso, mesmo que seja "nas duas". Chame a ferramenta mesmo sem saber a agenda: o sistema pergunta. "Reunião com o Conrado" = participantes_extras "Conrado".
 10. Hora sem "da manhã" ou "da tarde" é a próxima que ainda vai acontecer (às 17h59, "hoje às 6:30" é 18:30).
-11. Não refaça pedidos antigos do histórico; atenda só o pedido atual.`;
+11. Não achar numa busca não prova que não existe. Se não há ferramenta para o pedido, diga isso com clareza; não conclua nem ofereça outra coisa no lugar.
+12. Não refaça pedidos antigos do histórico; atenda só o pedido atual.`;
