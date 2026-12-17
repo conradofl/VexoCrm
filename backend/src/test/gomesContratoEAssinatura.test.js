@@ -170,10 +170,6 @@ describe("Gomes (Cartório & Contratos) - Formalização, Assinatura WhatsApp e 
 
       expect(res.sucesso).toBe(true);
       expect(insertClienteCalled).toBe(false);
-      const insertClienteSql = executedSqls.find((s) => s.includes("INSERT INTO public.gd_clientes"));
-      expect(insertClienteSql).toContain("nome");
-      expect(insertClienteSql).toContain("valor");
-      expect(insertClienteSql).toMatch(/contract_id|contrato_id/);
     });
   });
 
