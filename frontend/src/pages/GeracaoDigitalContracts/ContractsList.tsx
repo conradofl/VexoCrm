@@ -268,14 +268,14 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
       onSuccess: () => {
         toast({
           title: "Enviado com sucesso!",
-          description: "Contrato enviado para o WhatsApp da diretoria (Caio e Conrado).",
+          description: "Contrato enviado para o WhatsApp do Caio.",
         });
       },
       onError: (err: any) => toast({ title: "Erro ao enviar", description: err.message, variant: "destructive" }),
     });
   };
 
-  // Notifica a diretoria (Caio e Conrado) no WhatsApp sobre o contrato comercial.
+  // Notifica a diretoria (Caio) no WhatsApp sobre o contrato comercial.
   const handleNotificarDiretoria = async (contract: any) => {
     try {
       setNotificandoId(contract.id);
@@ -300,7 +300,7 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
       }
       toast({
         title: "Diretoria notificada!",
-        description: data?.instance ? `Notificado via ${data.instance}` : "Caio e Conrado foram notificados no WhatsApp.",
+        description: data?.instance ? `Notificado via ${data.instance}` : "O Caio foi notificado no WhatsApp.",
       });
     } catch (err: any) {
       console.error(err);

@@ -327,16 +327,12 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
       })
     );
 
-    // 6. Comprova disparos automáticos no WhatsApp da diretoria (Caio e Conrado)
-    expect(evoCalls).toHaveLength(2);
-    expect(evoCalls.map((c) => c.number)).toEqual(["5534997719779", "5534991751267"]);
+    // 6. Comprova disparos automáticos no WhatsApp da diretoria (só o Caio)
+    expect(evoCalls).toHaveLength(1);
+    expect(evoCalls.map((c) => c.number)).toEqual(["5534997719779"]);
     for (const call of evoCalls) {
-      expect(call.text).toContain("📄 *Novo Contrato Comercial Gerado!* 🚀");
-      expect(call.text).toContain("*Empresa:* Clínica Sorriso Perfeito Ltda");
-      expect(call.text).toContain("*CNPJ:* 00.000.000/0001-91");
-      expect(call.text).toContain("*Responsável:* Ana Paula Silva");
-      expect(call.text).toContain("*Origem:* Proposta Comercial Aceita");
-      expect(call.text).toContain("1ª assinatura da Diretoria (Caio)");
+      expect(call.text).toContain("Contrato da Clínica Sorriso Perfeito Ltda para você analisar.");
+      expect(call.text).toContain("Está tudo certo ou tem algo para corrigir?");
       expect(call.text).toContain(`https://crm.vexoia.com/api/gd/contracts/${contratoNoBanco.id}/pdf`);
     }
 

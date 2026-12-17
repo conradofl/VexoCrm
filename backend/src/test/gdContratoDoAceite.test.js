@@ -10,6 +10,8 @@ import { registerGeracaoDigitalRoutes, _setEvolutionSenderForTesting } from "../
 import { registerContractRoutes } from "../domains/geracaoDigitalContracts/contractRoutes.js";
 import { _setPgDatabasePoolForTesting } from "../services/database.js";
 import {
+  mensagemDoContrato,
+  quadroDoContrato,
   ehPropostaDeTeste,
   textoPrazo,
   escopoDaProposta,
@@ -167,6 +169,59 @@ describe("contratoDoAceite: regras puras", () => {
     for (const trecho of ["42.000,00", "1.750,00", "pagamento na assinatura", "Total em reais", "Entrada", "1.500,00", "Total em permuta", "depois da tabela"]) {
       expect(texto).toContain(trecho.replace(/\s/g, ""));
     }
+  });
+
+  describe("mensagem do contrato ao Caio = quadro do PDF", () => {
+    const MODELO =
+      "CONTRATO DE TESTE\n\nCláusula Quarta – Do Preço e Condições\nCompromisso do Período:\n{{valor_total}}\n\nCOMPOSIÇÃO DO PERÍODO\n\n" +
+      "Em reais (conforme condições de pagamento):\n{{cronograma_pagamento}}\n\nEm permuta:\n{{condicao_permuta}}\n\nCláusula Quinta – Do Prazo\nPelo prazo de {{prazo_meses}} meses.";
+    const SIMPLES = { ...PROPOSTA_MDJ, valor_vp: 0, vp_percent: 0, itens: [{ ...PROPOSTA_MDJ.itens[0], valor_vp: 0 }] };
+    const contrato = (p) => {
+      const d = dadosDoContratoDaProposta(p);
+      return { razao_social: "EMPRESA TESTE", ...d, cronograma_pagamento: d.pagamento_em_reais };
+    };
+
+    it("Dalu: o quadro completo", () => {
+      expect(mensagemDoContrato({ id: "abc", dados: contrato(PROPOSTA_DALU) }).split("\n")).toEqual([
+        "Contrato da EMPRESA TESTE para você analisar.", "",
+        "Valor total: R$ 42.000,00 em 12 meses",
+        "Em reais: R$ 1.750,00 por mês, via Parcelado no Cartão em 12x",
+        "Total em reais: R$ 21.000,00",
+        "1º pagamento: na assinatura",
+        "Entrada: R$ 1.500,00, uma vez, via Parcelado no Cartão em 3x (não está no total)",
+        "Em permuta: VP$ 1.750,00 por mês (50%), Via Permuta",
+        "Total em permuta: VP$ 21.000,00", "",
+        "https://crm.vexoia.com/api/gd/contracts/abc/pdf", "",
+        "Está tudo certo ou tem algo para corrigir?",
+      ]);
+    });
+
+    it("Mestre dos Jogos: sem entrada e de 1 mês, só as linhas que existem", () => {
+      expect(quadroDoContrato(contrato(PROPOSTA_MDJ))).toEqual([
+        "Valor total: R$ 3.000,00 em 1 mês", "Em reais: R$ 1.500,00 por mês, via Pix Recorrente", "1º pagamento: em 15/01/2027",
+        "Em permuta: VP$ 1.500,00 por mês (50%), Via Permuta",
+      ]);
+    });
+
+    it("sem permuta e sem entrada: nenhuma das duas aparece", () => {
+      const q = quadroDoContrato(contrato(SIMPLES));
+      expect(q).toEqual(["Valor total: R$ 3.000,00 em 1 mês", "Em reais: R$ 3.000,00 por mês, via Pix Recorrente", "1º pagamento: em 15/01/2027"]);
+    });
+
+    it.each([["Dalu", PROPOSTA_DALU], ["Mestre dos Jogos", PROPOSTA_MDJ], ["sem permuta e sem entrada", SIMPLES]])("%s: mensagem e PDF têm os mesmos valores, nem a mais nem a menos", async (_n, p) => {
+      const dados = contrato(p);
+      const valores = (t) => [...new Set(t.replace(/\s/g, "").match(/(?:VP|R)\$\d[\d.]*,\d\d/g) || [])].sort();
+      const pdf = textoDoPdf(await renderContractPdf(MODELO, dados));
+      expect(valores(quadroDoContrato(dados).join("\n"))).toEqual(valores(pdf));
+      for (const l of quadroDoContrato(dados)) for (const forma of l.match(/via [^(]+/g) || []) expect(pdf).toContain(forma.trim().replace(/\s/g, ""));
+    });
+
+    it("texto escrito pelo Caio vai como está; contrato editado à mão não inventa quadro", () => {
+      const d = aplicarAjusteDoCaio(contrato(PROPOSTA_DALU), { pagamento_em_reais: "Pix todo dia 10, R$ 1.700,00" }).dados;
+      expect(quadroDoContrato(d)).toContain("Em reais: Pix todo dia 10, R$ 1.700,00");
+      expect(quadroDoContrato({ ...d, texto_final: "CONTRATO..." })).toBeNull();
+      expect(mensagemDoContrato({ id: "x", dados: { ...d, texto_final: "CONTRATO..." } })).toContain("direto no PDF");
+    });
   });
 
   it("emoji do nome do serviço não vira lixo no contrato", () => {
@@ -425,7 +480,7 @@ describe("Aceite público: travas, modo teste e contrato da proposta", () => {
       `SELECT p.status, (SELECT count(*)::int FROM public.gd_contracts c WHERE c.proposal_id = p.id) n, cl.estado_atual
          FROM public.gd_proposals p JOIN public.gd_clientes cl ON cl.proposal_id = p.id WHERE p.id = $1`, [id]);
     expect(rows[0]).toEqual({ status: "aceita", n: 0, estado_atual: "PROPOSTA_ACEITA" });
-    expect(avisos).toHaveLength(2);
+    expect(avisos).toHaveLength(1);
     expect(avisos[0].text).toContain("contrato NÃO foi gerado");
     expect(avisos[0].text).toContain("prazo do plano");
     expect(avisos.some((a) => String(a.number).includes("900000000"))).toBe(false);
