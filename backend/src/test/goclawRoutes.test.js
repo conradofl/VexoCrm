@@ -598,7 +598,7 @@ describe("Rotas de Gestão do GoClaw (goclaw/routes.js)", () => {
       expect(json.executedTools.length).toBe(1);
       expect(json.executedTools[0].name).toBe("agendar_compromisso");
       expect(json.executedTools[0].resultado.sucesso).toBe(true);
-      expect(json.responseText).toContain("agendado com sucesso");
+      expect(json.responseText).toContain("Marcado na agenda");
     });
 
     it("processa áudio base64 chamando STT", async () => {
