@@ -6,7 +6,7 @@
  * Regras:
  * - só Caio e Conrado pedem, e a resposta vai só para quem pediu. Nunca para o cliente nem para a equipe;
  * - só lê gd_contracts: não gera link, não chama o serviço de assinatura, não muda nada;
- * - o link pessoal de quem assina pela GD vai só para essa pessoa;
+ * - quem assina pela GD assina na tela de contratos: não existe link pessoal no banco, e ela não promete um;
  * - link de assinatura não vai para a IA, o log nem o histórico: lá fica MARCA_DO_LINK, e o link de verdade viaja em
  *   `segredos`, uma propriedade que o JSON não enxerga.
  */
@@ -16,7 +16,7 @@ import { semAcento } from "./wandinhaConversa.js";
 
 export const MARCA_DO_LINK = "[link de assinatura]";
 
-const GENERICAS = new Set(["contrato", "contratos", "do", "da", "de", "dos", "das", "o", "a", "e", "para", "pra", "cliente", "empresa", "ltda", "me", "mei", "eireli", "sa"]);
+const GENERICAS = new Set(["contrato", "contratos", "do", "da", "de", "dos", "das", "o", "a", "e", "para", "pra", "cliente", "empresa", "ltda", "me", "mei", "eireli", "sa", "teste"]);
 const palavras = (t) => semAcento(t).split(/[^a-z0-9]+/).filter((p) => p && !GENERICAS.has(p));
 const colado = (t) => palavras(t).join("");
 const nomeDo = (c) => c.dados?.razao_social || c.dados?.empresa || c.prospect_name || c.dados?.prospect_name || c.dados?.cliente_nome || "sem nome";
@@ -48,9 +48,11 @@ export function comparaNome(termo, contrato) {
 export function situacaoDoContrato(c) {
   const provedor = String(c.provider_id || "");
   if (c.status === "assinado" || c.signed_file_path) return "assinado";
+  if (c.dados?.assinatura?.situacao === "recusado") return "recusado"; // continua com sign_url, mas o link não vale mais
   if (c.status === "em_correcao") return "correcao";
   if (c.sign_url) return "falta_cliente";
-  if (c.dados?.assinatura?.link_gd || (provedor && !provedor.startsWith("reservado:"))) return "falta_gd";
+  if (provedor && !provedor.startsWith("reservado:")) return "falta_gd";
+  if (c.dados?.aprovacao?.sha256_pdf) return "aprovado";
   return "analise"; // inclui o "aguardando_assinatura" sem documento no serviço de assinatura
 }
 
@@ -58,7 +60,9 @@ const FRASE = {
   assinado: "assinado pelos dois lados",
   correcao: "devolvido para correção, ninguém assinou",
   falta_cliente: "assinado pela GD, falta o cliente assinar",
-  falta_gd: "falta a GD assinar",
+  falta_gd: "a assinatura da GD parou no meio",
+  aprovado: "aprovado, falta assinar",
+  recusado: "assinatura recusada",
   analise: "em análise, ninguém assinou ainda",
 };
 
@@ -96,17 +100,11 @@ export async function procurarContratos(termo, pool) {
   return { certos: por("certo"), parecidos: por("parecido") };
 }
 
-const assinaPelaGd = (contrato, pessoa) => {
-  const representante = palavras(contrato.dados?.contratada_representante);
-  const nome = palavras(pessoa?.nome);
-  return nome.length > 0 && representante.length > 0 && nome.every((p) => representante.includes(p));
-};
-
 /**
  * `mandarArquivo({ base64, nome })` entrega o PDF no WhatsApp de quem pediu. Na voz do CRM ele não existe: lá só vai a
  * situação, porque link não se fala.
  */
-export async function reenviarContrato({ cliente, opcao = null }, { pool, diretor, mandarArquivo = null, porVoz = false, lerArquivo = getContractBuffer }) {
+export async function reenviarContrato({ cliente, opcao = null }, { pool, mandarArquivo = null, porVoz = false, lerArquivo = getContractBuffer }) {
   if (palavras(cliente).length === 0) return { sucesso: false, pergunta: "De qual cliente é o contrato?", erro: "De qual cliente é o contrato?" };
   const { certos, parecidos } = await procurarContratos(cliente, pool);
   const lista = certos.length > 0 ? certos : parecidos;
@@ -114,7 +112,7 @@ export async function reenviarContrato({ cliente, opcao = null }, { pool, direto
 
   const escolhido = lista.length === 1 && certos.length === 1 ? lista[0] : lista[Number(opcao) - 1] || null;
   if (!escolhido) {
-    const linhas = lista.slice(0, 8).map((c, i) => `${i + 1}. ${nomeDo(c)}, de ${dataCurta(c.created_at)}: ${FRASE[situacaoDoContrato(c)]}`);
+    const linhas = lista.slice(0, 8).map((c, i) => `${i + 1}. ${c.dados?.teste === true && !/\[teste\]/i.test(nomeDo(c)) ? "[TESTE] " : ""}${nomeDo(c)}, de ${dataCurta(c.created_at)}: ${FRASE[situacaoDoContrato(c)]}`);
     const pergunta = certos.length > 0
       ? `Tem mais de um contrato com esse nome. Qual deles?\n${linhas.join("\n")}`
       : `Não achei "${cliente}" com esse nome exato. É ${lista.length === 1 ? "este" : "um destes"}?\n${linhas.join("\n")}`;
@@ -130,12 +128,13 @@ export async function reenviarContrato({ cliente, opcao = null }, { pool, direto
   if (situacao === "analise") return pronto(`${cabeca}\n\n${mensagemDoContrato(escolhido)}`);
   if (situacao === "correcao") return pronto(`${cabeca} Quando a correção terminar, ele volta para análise.`);
 
-  if (situacao === "falta_gd") {
-    const link = escolhido.dados?.assinatura?.link_gd;
-    const quem = String(escolhido.dados?.contratada_representante || "").trim().split(/\s+/)[0] || "quem assina pela GD";
-    if (!link) return pronto(`Contrato da ${nome}: falta ${quem} assinar pela GD. A assinatura é na tela de contratos do Vexo.`);
-    if (!assinaPelaGd(escolhido, diretor)) return pronto(`Contrato da ${nome}: falta ${quem} assinar pela GD. O link é pessoal e só vai para ${quem}.`);
-    return comSegredo(pronto(`Contrato da ${nome}: falta a sua assinatura. Seu link, que é pessoal:\n${MARCA_DO_LINK}`), link);
+  if (situacao === "recusado") {
+    const motivo = String(escolhido.dados?.assinatura?.erro || "").trim();
+    return pronto(`${cabeca}${motivo ? ` Motivo: ${motivo}` : " O motivo não foi registrado."} O link antigo não vale mais, por isso não mandei.`);
+  }
+  if (situacao === "falta_gd") return pronto(`${cabeca}. Abre a tela de contratos do Vexo e clica em assinar de novo.`.replace("..", "."));
+  if (situacao === "aprovado") {
+    return pronto(`${cabeca} Não tenho o link de assinatura para reenviar. Se ele já chegou nesta conversa, é aquele que vale. Não gerei outro.`);
   }
 
   if (situacao === "falta_cliente") {

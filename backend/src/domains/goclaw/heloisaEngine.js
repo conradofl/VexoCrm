@@ -2520,9 +2520,15 @@ const jaTemContrato = (nome) => `Já existe contrato em aberto de ${nome}. Não 
 
 /** Contrato em aberto do cliente, pelo nome certo ou parecido. Lança se o banco falhar: "não tem" tem de ser verdade. */
 async function contratoEmAberto(nome, pool) {
+  return (await contratosQueJaTem(nome, pool)).aberto;
+}
+
+async function contratosQueJaTem(nome, pool) {
   const { certos, parecidos } = await procurarContratos(nome, pool);
-  const aberto = [...certos, ...parecidos].find((c) => c.status !== "assinado" && !c.signed_file_path);
-  return aberto ? aberto.dados?.razao_social || aberto.prospect_name || aberto.dados?.cliente_nome || nome : null;
+  const todos = [...certos, ...parecidos];
+  const assinado = (c) => c.status === "assinado" || Boolean(c.signed_file_path);
+  const nomeDe = (c) => (c ? c.dados?.razao_social || c.prospect_name || c.dados?.cliente_nome || nome : null);
+  return { aberto: nomeDe(todos.find((c) => !assinado(c))), assinado: nomeDe(todos.find(assinado)) };
 }
 
 export async function executarGerarContratoGomes(
@@ -4089,7 +4095,7 @@ async function prepararEnvioATerceiro(fnName, args, { pool, diretor, pedido }) {
 
   if (fnName === "gerar_contrato_gomes") {
     if (!ehSocio(diretor)) return { recusa: { sucesso: false, erro: "Contrato é só com o Caio ou o Conrado." } };
-    const aberto = await contratoEmAberto(args.cliente_nome, pool);
+    const { aberto, assinado } = await contratosQueJaTem(args.cliente_nome, pool);
     if (aberto) return { recusa: { sucesso: false, erro: jaTemContrato(aberto) } };
     if (!pedeContratoNovo(pedido)) {
       return { recusa: { sucesso: false, erro: `Não achei contrato de ${args.cliente_nome || "esse cliente"} e não gerei nenhum. Se é para fazer um novo, me diz "gera contrato novo".` } };
@@ -4099,7 +4105,7 @@ async function prepararEnvioATerceiro(fnName, args, { pool, diretor, pedido }) {
       envio: {
         ferramenta: fnName,
         args,
-        previa: `Vou gerar um contrato NOVO para *${args.cliente_nome}*${valor}${args.escopo ? `, escopo: ${args.escopo}` : ""}. O Caio e o grupo interno do cliente são avisados.`,
+        previa: `Vou gerar um contrato NOVO para *${args.cliente_nome}*${valor}${args.escopo ? `, escopo: ${args.escopo}` : ""}. O Caio e o grupo interno do cliente são avisados.${assinado ? `\n⚠️ Já existe um contrato ASSINADO de ${assinado}. Só confirme se for renovação ou um contrato a mais.` : ""}`,
       },
     };
   }
@@ -4120,7 +4126,6 @@ async function executarReenviarContrato(args, { pool, instanceName, diretor }) {
   if (!ehSocio(diretor)) return { sucesso: false, erro: "Contrato é só com o Caio ou o Conrado." };
   return reenviarContrato(args, {
     pool,
-    diretor,
     porVoz: diretor.porVoz === true,
     // Só para quem pediu, só pelo chip da conversa: sem tentar outros chips com documento assinado.
     mandarArquivo: ({ base64, nome }) =>

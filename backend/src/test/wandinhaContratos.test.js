@@ -20,7 +20,6 @@ import { sendMediaMessageViaEvolution, sendTextMessageViaEvolution } from "../se
 const CAIO = "5534911110002";
 const CONRADO = "5534911110001";
 const EQUIPE = "5534911110009";
-const LINK_GD = "https://assina.exemplo/pessoal-gd-123";
 const LINK_CLIENTE = "https://assina.exemplo/cliente-456";
 const PEDIDO = "preciso do contrato da Dalva perfumaria pra assinar e encaminhar pra cliente";
 const ambiente = { ...process.env };
@@ -111,15 +110,26 @@ describe.each([["Caio", CAIO], ["Conrado", CONRADO]])("pedido das 14:52, vindo d
     await linkNaoVazou(LINK_CLIENTE);
   });
 
-  it("falta a GD assinar: o link pessoal só vai para quem assina", async () => {
-    await criar({ assinatura: { link_gd: LINK_GD } }, { status: "aguardando_assinatura", provider_id: "doc1" });
-    await pedir(phone);
-    if (quem === "Caio") expect(recebido(phone)).toContain(LINK_GD);
-    else {
-      expect(recebido(phone)).not.toContain(LINK_GD);
-      expect(recebido(phone)).toContain("só vai para Caio");
-    }
-    await linkNaoVazou(LINK_GD);
+  it("assinatura da GD parou no meio: manda para a tela de contratos, sem prometer link", async () => {
+    await criar({}, { status: "aguardando_assinatura", provider_id: "doc1" });
+    const r = await pedir(phone);
+    expect(r.resposta).toContain("parou no meio. Abre a tela de contratos");
+    expect(r.resposta).not.toContain(MARCA_DO_LINK);
+  });
+
+  it("aprovado e sem documento: diz que falta assinar, não pergunta se tem algo a corrigir", async () => {
+    await criar({ aprovacao: { sha256_pdf: "abc" }, ajuste_espera_por: "Conrado" });
+    const r = await pedir(phone);
+    expect(r.resposta).toContain("aprovado, falta assinar");
+    expect(r.resposta).toContain("Não gerei outro");
+    expect(r.resposta).not.toMatch(/corrigir|\/pdf/);
+  });
+
+  it("recusado: conta o motivo e não manda o link antigo", async () => {
+    await criar({ assinatura: { situacao: "recusado", erro: "O cliente recusou: valor diferente." } }, { status: "aguardando_assinatura", provider_id: "d", sign_url: LINK_CLIENTE });
+    const r = await pedir(phone);
+    expect(r.resposta).toContain("assinatura recusada. Motivo: O cliente recusou: valor diferente.");
+    expect(recebido(phone)).not.toContain(LINK_CLIENTE);
   });
 
   it("assinado: manda o PDF final como arquivo", async () => {
@@ -169,9 +179,12 @@ describe("contrato: limites", () => {
     expect(recebido(EQUIPE)).not.toContain(LINK_CLIENTE);
   });
 
-  it("contrato comercial do Vexo e contrato de teste não aparecem", async () => {
+  it("arquivado, comercial do Vexo e de teste não aparecem; o de teste, só se pedirem", async () => {
     await criar({}, { owner_company: "vexo" });
+    await criar();
+    await db.exec("UPDATE public.gd_contracts SET arquivado = true WHERE owner_company <> 'vexo'");
     await criar({ teste: true });
+    expect((await pedir(CAIO, "me manda o contrato [TESTE] Dalva", { cliente: "[TESTE] Dalva" })).resposta).toContain("/pdf");
     expect((await pedir(CAIO)).resposta).toContain("Não achei contrato");
   });
 
@@ -199,6 +212,14 @@ describe("contrato: limites", () => {
     expect(await total()).toBe(1);
     await processarMensagemHeloisa({ phone: CAIO, texto: "sim", pool });
     expect(await total()).toBe(2);
+  });
+
+  it("já tem um assinado: avisa e só gera outro depois do sim", async () => {
+    await criar({}, { status: "assinado", signed_file_path: "k/a.pdf" });
+    ia = [chama("gerar_contrato_gomes", { cliente_nome: "Dalva Perfumaria", valor: 1500 }), fala("Gerei!")];
+    const r = await processarMensagemHeloisa({ phone: CAIO, texto: "gera um contrato novo da Dalva Perfumaria de 1500", pool });
+    expect(r.resposta).toContain("Já existe um contrato ASSINADO de Dalva Perfumaria");
+    expect(Number((await db.query("SELECT count(*) c FROM public.gd_contracts")).rows[0].c)).toBe(1);
   });
 
   it("situação e nome", () => {
