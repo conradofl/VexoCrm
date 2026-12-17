@@ -1,4 +1,11 @@
 {
+  "redirects": [
+    {
+      "source": "/(home|institucional){/}?",
+      "destination": "https://www.vexoia.com/",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     {
       "source": "/api/:path*",
