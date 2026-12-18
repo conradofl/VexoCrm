@@ -190,7 +190,7 @@ describe("Heloísa — Agenda Caio (Horários & Edição) e Consultas Vexo OS (C
           if (sql.includes("leads_clients")) {
             return {
               rows: [
-                { id: "nous-gestao", name: "Nous Gestão Financeira" },
+                { id: "nous-gestao", name: "Nous Gestão Financeira", operacao: "gd" },
               ],
             };
           }
@@ -209,7 +209,7 @@ describe("Heloísa — Agenda Caio (Horários & Edição) e Consultas Vexo OS (C
         query: vi.fn().mockImplementation(async (sql, params) => {
           if (sql.includes("leads_clients")) {
             return {
-              rows: [{ id: "nous-gestao", name: "Nous Gestão" }],
+              rows: [{ id: "nous-gestao", name: "Nous Gestão", operacao: "gd" }],
             };
           }
           return { rows: [] };
@@ -226,7 +226,7 @@ describe("Heloísa — Agenda Caio (Horários & Edição) e Consultas Vexo OS (C
       const mockPool = {
         query: vi.fn().mockImplementation(async (sql, params) => {
           if (sql.includes("leads_clients")) {
-            return { rows: [{ id: "nous-gestao", name: "Nous Gestão" }] };
+            return { rows: [{ id: "nous-gestao", name: "Nous Gestão", operacao: "gd" }] };
           }
           if (sql.includes("FROM public.campaigns") || sql.includes("FROM public.campaign_dispatches")) {
             return {
@@ -277,7 +277,7 @@ describe("Heloísa — Agenda Caio (Horários & Edição) e Consultas Vexo OS (C
       const mockPool = {
         query: vi.fn().mockImplementation(async (sql, params) => {
           if (sql.includes("leads_clients")) {
-            return { rows: [{ id: "nous-gestao", name: "Nous Gestão" }] };
+            return { rows: [{ id: "nous-gestao", name: "Nous Gestão", operacao: "gd" }] };
           }
           // Overview métricas
           if (sql.includes("leads") && sql.includes("COUNT")) {
@@ -323,6 +323,9 @@ describe("Heloísa — Agenda Caio (Horários & Edição) e Consultas Vexo OS (C
     it("identifica chips desconectados baseado em connection_state diferente de 'open'", async () => {
       const mockPool = {
         query: vi.fn().mockImplementation(async (sql, params) => {
+          if (sql.includes("leads_clients")) {
+            return { rows: [{ id: "nous-gestao", name: "Nous Gestão", operacao: "gd" }] };
+          }
           if (sql.includes("lead_client_evolution_instances")) {
             return {
               rows: [

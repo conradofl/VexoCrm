@@ -69,6 +69,9 @@ export function validateOnboardingPayload(body) {
   if (!str(company_name)) errors.push({ field: "company_name", message: "company_name e obrigatorio" });
   if (!str(evolution_instance)) errors.push({ field: "evolution_instance", message: "evolution_instance e obrigatorio" });
   if (!str(campaign_name)) errors.push({ field: "campaign_name", message: "campaign_name e obrigatorio" });
+  if (!["gd", "conrado"].includes(str(body.operacao))) {
+    errors.push({ field: "operacao", message: "operacao e obrigatoria: gd (cliente GD em parceria) ou conrado (Vexo direto)" });
+  }
   if (!Array.isArray(templates)) errors.push({ field: "templates", message: "templates deve ser um array" });
   else if (templates.length === 0) errors.push({ field: "templates", message: "E necessario pelo menos 1 template" });
 
@@ -159,11 +162,11 @@ export function registerOnboardingRoutes(app, requireFirebaseAuth, requireIntern
       await client.query("BEGIN");
 
       const leadClientResult = await client.query(
-        `INSERT INTO leads_clients (id, name)
-         VALUES ($1, $2)
+        `INSERT INTO leads_clients (id, name, operacao)
+         VALUES ($1, $2, $3)
          ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
-         RETURNING id, name, created_at`,
-        [operationalClientId, str(company_name)]
+         RETURNING id, name, operacao, created_at`,
+        [operationalClientId, str(company_name), str(body.operacao)]
       );
       const leadClient = leadClientResult.rows[0];
       const leadsTable = await ensureLeadClientTable(client, operationalClientId, "generico");

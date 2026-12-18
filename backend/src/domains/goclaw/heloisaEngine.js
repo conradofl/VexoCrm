@@ -11,6 +11,7 @@
 
 import { pgDatabasePool } from "../../services/database.js";
 import { criarRascunhoVex } from "../../services/vexCampanha.js";
+import { empresaDaGd, idsDasEmpresasGd } from "./wandinhaEmpresas.js";
 import { phoneDigits, toWhatsappNumberBr } from "../../services/canonicalPhone.js";
 import {
   sendTextMessageViaEvolution,
@@ -1713,49 +1714,13 @@ export async function executarAtualizarCompromisso(
   }
 }
 
+/**
+ * Empresa pedida pela Wandinha, só entre as da GD (leads_clients.operacao = 'gd').
+ * Devolve { clientId, clientName } ou { erro }. Sem nome devolve { clientId: null }.
+ */
 export async function resolveTenantOuEmpresa(empresaNome, pool = pgDatabasePool) {
   if (!empresaNome) return { clientId: null, clientName: null };
-
-  const termo = String(empresaNome).trim();
-  const termoNorm = termo.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-
-  if (pool && typeof pool.query === "function") {
-    try {
-      let buscaTermo = termo;
-      if (termoNorm === "nus") {
-        buscaTermo = "nous";
-      }
-
-      const { rows } = await pool.query(
-        `SELECT id, name FROM public.leads_clients WHERE name ILIKE $1 OR id ILIKE $1 LIMIT 1`,
-        [`%${buscaTermo}%`]
-      );
-
-      if (rows && rows.length > 0) {
-        return { clientId: rows[0].id, clientName: rows[0].name };
-      }
-
-      const { rows: tenantRows } = await pool.query(
-        `SELECT id, name FROM public.tenants WHERE name ILIKE $1 OR id ILIKE $1 LIMIT 1`,
-        [`%${buscaTermo}%`]
-      );
-      if (tenantRows && tenantRows.length > 0) {
-        return { clientId: tenantRows[0].id, clientName: tenantRows[0].name };
-      }
-    } catch (e) {
-      console.warn("[Heloísa] Aviso ao resolver tenant:", e.message);
-    }
-  }
-
-  // Fallbacks estáticos
-  if (/^(nus|nous|nous\s+gestao)$/i.test(termoNorm)) {
-    return { clientId: "nous-gestao", clientName: "Nous Gestão Financeira" };
-  }
-  if (/^(geracao\s*digital|gd)$/i.test(termoNorm)) {
-    return { clientId: "geracao-digital", clientName: "Geração Digital" };
-  }
-
-  return { clientId: termoNorm.replace(/\s+/g, "-"), clientName: termo };
+  return empresaDaGd(empresaNome, pool);
 }
 
 export async function executarConsultarCampanhasVexo(
@@ -1763,8 +1728,10 @@ export async function executarConsultarCampanhasVexo(
   pool = pgDatabasePool
 ) {
   try {
+    if (!empresa_nome) return { sucesso: false, corrigivel: true, erro: "De qual empresa da GD você quer ver as campanhas?" };
     const tenantInfo = await resolveTenantOuEmpresa(empresa_nome, pool);
-    const clientId = tenantInfo?.clientId || "nous-gestao";
+    if (tenantInfo.erro) return { sucesso: false, corrigivel: true, erro: tenantInfo.erro };
+    const clientId = tenantInfo.clientId;
 
     let campanhas = [];
     if (pool && typeof pool.query === "function") {
@@ -1788,7 +1755,7 @@ export async function executarConsultarCampanhasVexo(
           WHERE error_message IS NOT NULL
           ORDER BY id DESC LIMIT 1
         ) d ON d.campaign_id = c.id
-        WHERE (c.client_id = $1 OR c.client_id IS NULL)
+        WHERE c.client_id = $1
       `;
       const params = [clientId];
       if (status) {
@@ -1859,8 +1826,10 @@ export async function executarConsultarDashboardVexo(
   pool = pgDatabasePool
 ) {
   try {
+    if (!empresa_nome) return { sucesso: false, corrigivel: true, erro: "De qual empresa da GD você quer ver o painel?" };
     const tenantInfo = await resolveTenantOuEmpresa(empresa_nome, pool);
-    const clientId = tenantInfo?.clientId || "nous-gestao";
+    if (tenantInfo.erro) return { sucesso: false, corrigivel: true, erro: tenantInfo.erro };
+    const clientId = tenantInfo.clientId;
 
     let m = {
       waiting_count: 0,
@@ -1943,20 +1912,17 @@ export async function executarConsultarChipsWhatsapp(
 ) {
   try {
     const tenantInfo = empresa_nome ? await resolveTenantOuEmpresa(empresa_nome, pool) : null;
-    const clientId = tenantInfo?.clientId || null;
+    if (tenantInfo?.erro) return { sucesso: false, corrigivel: true, erro: tenantInfo.erro };
+    const empresas = tenantInfo?.clientId ? [tenantInfo.clientId] : await idsDasEmpresasGd(pool);
 
     let rows = [];
-    if (pool && typeof pool.query === "function") {
+    if (pool && typeof pool.query === "function" && empresas.length) {
       let sql = `
         SELECT id, name, phone, number, active, connection_state
         FROM public.lead_client_evolution_instances
-        WHERE 1=1
+        WHERE client_id = ANY($1::text[])
       `;
-      const params = [];
-      if (clientId) {
-        params.push(clientId);
-        sql += ` AND client_id = $${params.length}`;
-      }
+      const params = [empresas];
       sql += ` ORDER BY name ASC`;
 
       const res = await pool.query(sql, params);
@@ -1990,7 +1956,7 @@ export async function executarConsultarChipsWhatsapp(
     const chipsConectados = listaConectados.length;
     const chipsDesconectados = listaCaidos.length;
 
-    let msg = `📱 *Auditoria de Chips WhatsApp - ${tenantInfo?.clientName || "Operação"}*\n\n`;
+    let msg = `📱 *Auditoria de Chips WhatsApp - ${tenantInfo?.clientName || "empresas da GD"}*\n\n`;
     msg += `• Total de Chips: ${totalChips}\n`;
     msg += `• Conectados (Ativos): ${chipsConectados}\n`;
     msg += `• Desconectados (Caídos): ${chipsDesconectados}\n`;
@@ -2931,66 +2897,53 @@ export async function executarConsultarOperacao({ tipo }, pool = pgDatabasePool)
 
 export async function executarAuditarGeralVexo({ tenant_id }, pool = pgDatabasePool) {
   try {
-    const tid = tenant_id ? String(tenant_id).trim() : null;
+    // Só empresas da GD (leads_clients.operacao = 'gd'). Sem empresa: soma todas as da GD.
+    let empresa = null;
+    if (tenant_id && String(tenant_id).trim()) {
+      empresa = await empresaDaGd(tenant_id, pool);
+      if (empresa.erro) return { sucesso: false, corrigivel: true, erro: empresa.erro };
+    }
+    const empresas = empresa ? [empresa.clientId] : await idsDasEmpresasGd(pool);
+    if (!empresas.length) return { sucesso: false, erro: "Não consegui ler as empresas da GD agora. Tenta de novo em alguns minutos." };
 
     // 1. Leads por estágio
-    let leadsQuery = `
-      SELECT COALESCE(stage, 'sem_estagio') as estagio, COUNT(*)::int as total
-      FROM public.leads
-    `;
-    const leadsParams = [];
-    if (tid) {
-      leadsQuery += ` WHERE client_id = $1 `;
-      leadsParams.push(tid);
-    }
-    leadsQuery += ` GROUP BY stage ORDER BY total DESC LIMIT 15`;
-    const { rows: leadsPorEstagio } = await pool.query(leadsQuery, leadsParams).catch(() => ({ rows: [] }));
+    const { rows: leadsPorEstagio } = await pool
+      .query(
+        `SELECT COALESCE(stage, 'sem_estagio') as estagio, COUNT(*)::int as total
+         FROM public.leads WHERE client_id = ANY($1::text[])
+         GROUP BY stage ORDER BY total DESC LIMIT 15`,
+        [empresas]
+      )
+      .catch(() => ({ rows: [] }));
 
     // Leads parados
-    let leadsParadosQuery = `
-      SELECT COUNT(*)::int as total
-      FROM public.leads
-      WHERE (status = 'parado' OR status = 'sem_resposta' OR status = 'alerta')
-    `;
-    const paradosParams = [];
-    if (tid) {
-      leadsParadosQuery += ` AND client_id = $1 `;
-      paradosParams.push(tid);
-    }
-    const { rows: [leadsParados] } = await pool.query(leadsParadosQuery, paradosParams).catch(() => ({ rows: [{ total: 0 }] }));
+    const { rows: [leadsParados] } = await pool
+      .query(
+        `SELECT COUNT(*)::int as total FROM public.leads
+         WHERE (status = 'parado' OR status = 'sem_resposta' OR status = 'alerta') AND client_id = ANY($1::text[])`,
+        [empresas]
+      )
+      .catch(() => ({ rows: [{ total: 0 }] }));
 
     // 2. Campanhas
-    let campQuery = `
-      SELECT COALESCE(status, 'rascunho') as status, COUNT(*)::int as total
-      FROM public.campaigns
-    `;
-    const campParams = [];
-    if (tid) {
-      campQuery += ` WHERE client_id = $1 `;
-      campParams.push(tid);
-    }
-    campQuery += ` GROUP BY status ORDER BY total DESC`;
-    const { rows: campanhasPorStatus } = await pool.query(campQuery, campParams).catch(() => ({ rows: [] }));
+    const { rows: campanhasPorStatus } = await pool
+      .query(
+        `SELECT COALESCE(status, 'rascunho') as status, COUNT(*)::int as total
+         FROM public.campaigns WHERE client_id = ANY($1::text[])
+         GROUP BY status ORDER BY total DESC`,
+        [empresas]
+      )
+      .catch(() => ({ rows: [] }));
 
     // 3. Chips / Instâncias WhatsApp
-    let chipsQuery = `
-      SELECT name, client_id, active, COALESCE(connection_state, 'desconhecido') as status_conexao
-      FROM public.lead_client_evolution_instances
-    `;
-    const chipsParams = [];
-    if (tid) {
-      chipsQuery += ` WHERE client_id = $1 `;
-      chipsParams.push(tid);
-    }
-    chipsQuery += ` ORDER BY active DESC, name ASC LIMIT 10`;
-    const { rows: chips } = await pool.query(chipsQuery, chipsParams).catch(async () => {
-      try {
-        const { rows } = await pool.query(`SELECT name, client_id, active FROM public.tenant_whatsapp_instances LIMIT 10`);
-        return { rows };
-      } catch {
-        return { rows: [] };
-      }
-    });
+    const { rows: chips } = await pool
+      .query(
+        `SELECT name, client_id, active, COALESCE(connection_state, 'desconhecido') as status_conexao
+         FROM public.lead_client_evolution_instances WHERE client_id = ANY($1::text[])
+         ORDER BY active DESC, name ASC LIMIT 10`,
+        [empresas]
+      )
+      .catch(() => ({ rows: [] }));
 
     // 4. Clientes GD
     let totalClientesGd = 0;
@@ -3003,7 +2956,7 @@ export async function executarAuditarGeralVexo({ tenant_id }, pool = pgDatabaseP
 
     return {
       sucesso: true,
-      tenant: tid || "Todos os Tenants do Vexo OS (Visão Global)",
+      tenant: empresa ? empresa.clientName : "Todas as empresas da GD",
       leadsPorEstagio,
       leadsParados: Number(leadsParados?.total || 0),
       campanhasPorStatus,
@@ -3023,22 +2976,26 @@ export async function executarConsultarClienteOuLead({ termo_busca, tenant_id },
     const termo = String(termo_busca || "").trim();
     if (!termo) return { sucesso: false, erro: "Termo de busca é obrigatório." };
 
-    const tid = tenant_id ? String(tenant_id).trim() : null;
     const termoLike = `%${termo}%`;
 
-    // 1. Busca em public.leads
-    let leadsSql = `
-      SELECT id, client_id, COALESCE(nome, '') as nome, COALESCE(phone, telefone, '') as telefone, COALESCE(stage, status, '') as estagio
-      FROM public.leads
-      WHERE (nome ILIKE $1 OR phone ILIKE $1 OR telefone ILIKE $1)
-    `;
-    const leadsParams = [termoLike];
-    if (tid) {
-      leadsSql += ` AND client_id = $2`;
-      leadsParams.push(tid);
+    // 1. Leads, só das empresas da GD (leads_clients.operacao = 'gd')
+    let empresas;
+    if (tenant_id && String(tenant_id).trim()) {
+      const empresa = await empresaDaGd(tenant_id, pool);
+      if (empresa.erro) return { sucesso: false, corrigivel: true, erro: empresa.erro };
+      empresas = [empresa.clientId];
+    } else {
+      empresas = await idsDasEmpresasGd(pool);
     }
-    leadsSql += ` ORDER BY id DESC LIMIT 5`;
-    const { rows: leadsEncontrados } = await pool.query(leadsSql, leadsParams);
+    const { rows: leadsEncontrados } = empresas.length
+      ? await pool.query(
+          `SELECT id, client_id, COALESCE(nome, '') as nome, COALESCE(phone, telefone, '') as telefone, COALESCE(stage, status, '') as estagio
+           FROM public.leads
+           WHERE (nome ILIKE $1 OR phone ILIKE $1 OR telefone ILIKE $1) AND client_id = ANY($2::text[])
+           ORDER BY id DESC LIMIT 5`,
+          [termoLike, empresas]
+        )
+      : { rows: [] };
 
     // 2. Clientes da GD
     const clientesGd = await buscarClientesGd(termo, pool);
@@ -3430,7 +3387,7 @@ export const HELOISA_TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          cliente: { type: "string", description: "Nome do cliente/empresa (ex: UDI Capas, Nous Gestão, Tinge Brasil)" },
+          cliente: { type: "string", description: "Nome do cliente da GD (ex: UDI Capas, Tinge Brasil)" },
           objetivo: { type: "string", description: "O que a campanha quer (ex: trazer cliente antigo de volta, vender a promoção de Natal)" },
           oferta: { type: "string", description: "Oferta ou conteúdo que vai depois da resposta (preço, condição, prazo)" },
           publico_tag: { type: "string", description: "Tag dos leads na empresa do cliente (ex: Clientes CL). Use esta OU publico_planilha" },
@@ -3638,11 +3595,11 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "auditar_geral_vexo",
-      description: "Audita status de leads por estágio, leads parados, status de campanhas e chips de WhatsApp de qualquer tenant ou do Vexo OS inteiro (Nous Gestão, Tinge Brasil, Udi Capas, Geração Digital, etc.).",
+      description: "Audita status de leads por estágio, leads parados, status de campanhas e chips de WhatsApp das empresas clientes da GD (uma ou todas as da GD). Empresa fora da GD é recusada.",
       parameters: {
         type: "object",
         properties: {
-          tenant_id: { type: "string", description: "ID ou slug do tenant (opcional; se omitido, audita a operação inteira)" },
+          tenant_id: { type: "string", description: "Nome ou id da empresa da GD (opcional; se omitido, soma todas as empresas da GD)" },
         },
       },
     },
@@ -3764,12 +3721,12 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "consultar_cliente_ou_lead",
-      description: "Pesquisa por nome, telefone ou empresa em todos os leads e clientes de qualquer tenant do Vexo OS.",
+      description: "Pesquisa por nome, telefone ou empresa nos leads das empresas da GD e nos clientes e contratos da GD.",
       parameters: {
         type: "object",
         properties: {
           termo_busca: { type: "string", description: "Nome, telefone ou empresa do lead/cliente a consultar" },
-          tenant_id: { type: "string", description: "Tenant específico (opcional)" },
+          tenant_id: { type: "string", description: "Empresa da GD específica (opcional)" },
         },
         required: ["termo_busca"],
       },
@@ -3779,11 +3736,11 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "consultar_campanhas_vexo",
-      description: "Consulta campanhas ativas, pausadas ou concluídas no Vexo OS de uma empresa/tenant (ex: Nous Gestão, NUS), detalhando disparos enviados, respostas recebidas, chip utilizado e motivo de pausa.",
+      description: "Consulta campanhas ativas, pausadas ou concluídas de uma empresa da GD no Vexo OS, detalhando disparos enviados, respostas recebidas, chip utilizado e motivo de pausa.",
       parameters: {
         type: "object",
         properties: {
-          empresa_nome: { type: "string", description: "Nome da empresa cliente ou tenant (ex: 'Nous Gestão', 'NUS', 'Tinge Brasil')" },
+          empresa_nome: { type: "string", description: "Nome da empresa cliente da GD (ex: 'Tinge Brasil')" },
           status: { type: "string", description: "Filtro de status opcional ('ativa', 'pausada', 'concluida')" },
         },
       },
@@ -3797,7 +3754,7 @@ export const HELOISA_TOOLS = [
       parameters: {
         type: "object",
         properties: {
-          empresa_nome: { type: "string", description: "Nome da empresa cliente ou tenant (ex: 'Nous Gestão', 'NUS')" },
+          empresa_nome: { type: "string", description: "Nome da empresa cliente da GD" },
         },
       },
     },
@@ -3806,11 +3763,11 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "consultar_chips_whatsapp",
-      description: "Audita a conexão de chips da Evolution API no Vexo OS para um cliente ou geral, identificando chips desconectados (connection_state diferente de 'open').",
+      description: "Audita a conexão de chips da Evolution API das empresas da GD (uma ou todas), identificando chips desconectados (connection_state diferente de 'open').",
       parameters: {
         type: "object",
         properties: {
-          empresa_nome: { type: "string", description: "Nome da empresa cliente ou tenant opcional (ex: 'Nous Gestão', 'NUS')" },
+          empresa_nome: { type: "string", description: "Nome da empresa cliente da GD (opcional; sem nome, lista os chips de todas as da GD)" },
         },
       },
     },
@@ -4747,9 +4704,9 @@ export async function processarVozHeloisa({
     : [];
 
   if (!systemPrompt) {
-    systemPrompt = `Você é a Wandinha, copiloto inteligente e secretária executiva do Vexo OS e da Geração Digital, trabalhando lado a lado com ${cleanUserName} (e Caio). Você possui autoridade e acesso total para consultar qualquer tenant da plataforma.`;
+    systemPrompt = `Você é a Wandinha, copiloto inteligente e secretária executiva do Vexo OS e da Geração Digital, trabalhando lado a lado com ${cleanUserName} (e Caio). Você consulta só as empresas da operação da GD; empresas da operação do Conrado ficam fora.`;
   } else {
-    systemPrompt = `Você é a Wandinha, copiloto inteligente e secretária executiva do Vexo OS e da Geração Digital, trabalhando lado a lado com ${cleanUserName} (e Caio). Você possui autoridade e acesso total para consultar qualquer tenant da plataforma.\n\n` + systemPrompt;
+    systemPrompt = `Você é a Wandinha, copiloto inteligente e secretária executiva do Vexo OS e da Geração Digital, trabalhando lado a lado com ${cleanUserName} (e Caio). Você consulta só as empresas da operação da GD; empresas da operação do Conrado ficam fora.\n\n` + systemPrompt;
   }
 
   systemPrompt += `\n\n=== CONTEXTO DA SESSÃO DE VOZ (WIDGET FLUTUANTE VEXO OS) ===
@@ -4774,7 +4731,7 @@ ${compromissosTexto}
    - Você está no meio de uma conversa contínua. NUNCA comece suas respostas se reapresentando (ex: NUNCA diga "Oi, eu sou a Wandinha, sua secretária...").
    - Se o usuário fez uma pergunta ou pedido, NUNCA repita saudações ("Oi", "Olá", "Tudo bem?"). Dê seguimento IMEDIATO e DIRETO ao que ele acabou de falar.
    - Se o usuário perguntar o que você faz ou suas capacidades, responda DIRETO, por exemplo:
-     "Consigo auditar qualquer tenant do Vexo, buscar leads e clientes, cadastrar novos contatos, agendar reuniões e mandar mensagens no WhatsApp pro Caio ou pra equipe. O que você quer que eu veja agora?"
+     "Consigo auditar as empresas clientes da GD no Vexo, buscar leads e clientes da GD, cuidar da agenda, abrir demandas no Trello e mandar mensagens e follow-ups no WhatsApp, sempre com a sua confirmação antes de enviar. O que você quer que eu veja agora?"
    - Apenas faça uma saudação se for o primeiríssimo contato absoluto da conversa E o usuário tiver falado apenas um cumprimento isolado (ex: "Oi", "Wandinha").
 3. ZERO AFETAÇÃO E ZERO FRASES MELOSAS:
    - NUNCA use frases artificiais como "com um toque de amizade", "com todo carinho", "anotei com muito carinho" ou "meu querido".

@@ -15,15 +15,17 @@ const TOKEN_UDI = "u".repeat(40);
 const TOKEN_NOUS = "n".repeat(40);
 const ENV = { PORT: "3001", CAMPAIGN_AGENT_TOKENS: `udi-capas=${TOKEN_UDI},nous-gestao=${TOKEN_NOUS}` };
 const EMPRESAS = [
-  { id: "udi-capas", name: "UDI Capas" },
-  { id: "nous-gestao", name: "Nous Gestao" },
-  { id: "vexo-adm", name: "Vexo Adm" },
+  { id: "udi-capas", name: "UDI Capas", operacao: "gd" },
+  { id: "nous-gestao", name: "Nous Gestao", operacao: "gd" },
+  { id: "tinge-brasil", name: "Tinge Brasil", operacao: "gd" },
+  { id: "vexo-adm", name: "Vexo Adm", operacao: "conrado" },
 ];
 
 function poolFalso({ gd = [], empresas = EMPRESAS, planilhas = [] } = {}) {
   return {
-    query: vi.fn(async (sql) => {
+    query: vi.fn(async (sql, params = []) => {
       if (sql.includes("gd_clientes")) return { rows: gd };
+      if (sql.includes("leads_clients") && sql.includes("WHERE id")) return { rows: empresas.filter((e) => e.id === params[0]) };
       if (sql.includes("leads_clients")) return { rows: empresas };
       if (sql.includes("lead_imports")) return { rows: planilhas };
       return { rows: [] };
@@ -53,7 +55,10 @@ describe("Vex: empresa do cliente", () => {
   });
 
   it("prefere a ligação gravada em gd_clientes", async () => {
-    const pool = poolFalso({ gd: [{ nome: "Vox2You", cliente_client_id: "vox-2-you" }] });
+    const pool = poolFalso({
+      gd: [{ nome: "Vox2You", cliente_client_id: "vox-2-you" }],
+      empresas: [...EMPRESAS, { id: "vox-2-you", name: "Vox2You", operacao: "gd" }],
+    });
     expect(await resolverEmpresaDoCliente(pool, "vox2you")).toEqual({ clientId: "vox-2-you", nome: "Vox2You" });
   });
 
@@ -130,9 +135,17 @@ describe("Vex: rascunho pela porta do agente", () => {
 
   it("empresa sem token: recusa e não chama a porta", async () => {
     const fetchImpl = fetchFalso();
-    const r = await criarRascunhoVex({ cliente: "Vexo Adm", publico_tag: "x" }, { pool: poolFalso(), env: ENV, fetchImpl, llm: llmBom });
+    const r = await criarRascunhoVex({ cliente: "Tinge Brasil", publico_tag: "x" }, { pool: poolFalso(), env: ENV, fetchImpl, llm: llmBom });
     expect(r.ok).toBe(false);
     expect(r.erro).toMatch(/não tem token/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("empresa da operação do Conrado: recusa, mesmo achando pelo nome", async () => {
+    const fetchImpl = fetchFalso();
+    const r = await criarRascunhoVex({ cliente: "Vexo Adm", publico_tag: "x" }, { pool: poolFalso(), env: ENV, fetchImpl, llm: llmBom });
+    expect(r.ok).toBe(false);
+    expect(r.erro).toMatch(/não é empresa da operação da GD/);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

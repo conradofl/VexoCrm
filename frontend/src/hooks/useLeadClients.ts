@@ -22,6 +22,8 @@ export interface LeadClientTableStatus {
 export interface CreateLeadClientPayload {
   id: string;
   name: string;
+  /** De qual operação é a empresa: "gd" = cliente GD em parceria, "conrado" = Vexo direto. */
+  operacao: "gd" | "conrado";
   chatbotModel?: string;
   segmentationConfig?: LeadClientSegmentationConfig;
   n8nSettings?: LeadClientN8nSettingsPayload;

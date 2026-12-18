@@ -40,10 +40,12 @@ export function CreateTenantDialog({ onTenantCreated }: CreateTenantDialogProps)
   const [planTier, setPlanTier] = useState<"essencial" | "avancado" | "modular">("essencial");
   const [modulosAvulsos, setModulosAvulsos] = useState<string[]>([]);
   const [tenantIdEdited, setTenantIdEdited] = useState(false);
+  // De qual operação é a empresa (leads_clients.operacao). Obrigatório e sem padrão: quem cria escolhe.
+  const [operacao, setOperacao] = useState<"" | "gd" | "conrado">("");
   const canManageTenants = hasPermission("tenants.manage");
   const canManageN8n = isAdminUser;
   const tablePreviewName = tenantId ? `leads_${tenantId.replace(/-/g, "_")}` : "leads_tenant_id";
-  const canSubmitTenant = canManageTenants && Boolean(name.trim()) && Boolean(tenantId.trim()) && !createTenant.isPending;
+  const canSubmitTenant = canManageTenants && Boolean(name.trim()) && Boolean(tenantId.trim()) && Boolean(operacao) && !createTenant.isPending;
 
   useEffect(() => {
     if (!tenantIdEdited) {
@@ -70,6 +72,11 @@ export function CreateTenantDialog({ onTenantCreated }: CreateTenantDialogProps)
       return;
     }
 
+    if (!operacao) {
+      setFormError("Escolha de qual operação é a empresa.");
+      return;
+    }
+
     try {
       const payload = createTenantSchema.parse({
         name,
@@ -87,6 +94,7 @@ export function CreateTenantDialog({ onTenantCreated }: CreateTenantDialogProps)
       const createdTenant = await createTenant.mutateAsync({
         id: payload.id!,
         name: payload.name!,
+        operacao,
         // Persona do agente: toda empresa nasce em "generico" (template que existe em chatbot_templates). A persona
         // é escolhida depois, na tela do agente, que só oferece template real. Explícito de propósito.
         chatbotModel: "generico",
@@ -123,6 +131,7 @@ export function CreateTenantDialog({ onTenantCreated }: CreateTenantDialogProps)
       setDispatchWebhookToken("");
       setInboundBearerToken("");
       setTenantIdEdited(false);
+      setOperacao("");
       setCreateDialogOpen(false);
     } catch (submissionError) {
       if (submissionError instanceof ZodError) {
@@ -214,6 +223,40 @@ export function CreateTenantDialog({ onTenantCreated }: CreateTenantDialogProps)
               disabled={!canManageTenants || createTenant.isPending}
             />
           </div>
+
+          <fieldset className="space-y-2" aria-describedby="operacao-ajuda">
+            <legend className="text-xs font-semibold text-foreground">Esta empresa é de qual operação?</legend>
+            <p id="operacao-ajuda" className="text-xs text-muted-foreground">
+              Define quem enxerga a empresa. A Wandinha da GD só acessa empresas marcadas como cliente GD.
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {([
+                { valor: "gd", titulo: "Cliente GD em parceria", texto: "Cliente da Geração Digital com a Vexo" },
+                { valor: "conrado", titulo: "Vexo direto", texto: "Cliente só da Vexo, sem a GD" },
+              ] as const).map((op) => (
+                <label
+                  key={op.valor}
+                  className={`flex cursor-pointer items-start gap-2 rounded-lg border p-3 text-sm transition-colors ${
+                    operacao === op.valor ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="operacao"
+                    value={op.valor}
+                    checked={operacao === op.valor}
+                    onChange={() => setOperacao(op.valor)}
+                    disabled={!canManageTenants || createTenant.isPending}
+                    className="mt-1"
+                  />
+                  <span>
+                    <span className="block font-medium text-foreground">{op.titulo}</span>
+                    <span className="block text-xs text-muted-foreground">{op.texto}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
           <div className="space-y-2">
             <label className="text-xs font-semibold text-foreground">Plano do Cliente</label>

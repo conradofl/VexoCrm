@@ -13,8 +13,8 @@ let db, pool;
 beforeAll(async () => {
   db = await createPgliteDb(`
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
-    CREATE TABLE public.leads_clients (id TEXT PRIMARY KEY, name TEXT);
-    INSERT INTO public.leads_clients VALUES ('geracao-digital', 'GD');
+    CREATE TABLE public.leads_clients (id TEXT PRIMARY KEY, name TEXT, operacao TEXT NOT NULL);
+    INSERT INTO public.leads_clients VALUES ('geracao-digital', 'GD', 'gd');
     CREATE TABLE public.gd_proposals (id UUID PRIMARY KEY, prospect_name TEXT);
     CREATE TABLE public.gd_contracts (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), proposal_id UUID, dados JSONB DEFAULT '{}', status TEXT, provider_id TEXT,
       sign_url TEXT, arquivado BOOLEAN, owner_company TEXT, signed_file_path TEXT, signed_file_name TEXT, created_at TIMESTAMPTZ DEFAULT now());

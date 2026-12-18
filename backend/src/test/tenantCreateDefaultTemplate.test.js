@@ -20,7 +20,7 @@ import { normalizeTenantKey } from "../services/tenant.js";
 
 const SCHEMA = `
   SET TimeZone = 'UTC';
-  CREATE TABLE public.leads_clients (id TEXT PRIMARY KEY, name TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  CREATE TABLE public.leads_clients (id TEXT PRIMARY KEY, name TEXT, operacao TEXT NOT NULL CHECK (operacao IN ('gd', 'conrado')), created_at TIMESTAMPTZ NOT NULL DEFAULT now());
   CREATE TABLE public.campaigns (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
   CREATE TABLE public.leads (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), client_id TEXT, telefone TEXT, nome TEXT);
 `;
@@ -86,7 +86,7 @@ async function servidor() {
       "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY column_name",
       [tabela]
     )).rows.map((r) => r.column_name);
-  return { criar, colunas, settingsGravados, ddl };
+  return { criar, colunas, settingsGravados, ddl, db };
 }
 
 // pglite sobe um Postgres em WASM por banco; com a suíte inteira em paralelo, 5 s não bastam
@@ -95,7 +95,7 @@ const SLOW = 60_000;
 describe("criação de empresa: template de persona padrão", () => {
   it("[OBRIGATÓRIO] sem chatbotModel no corpo: chatbot_model = 'generico'", async () => {
     const s = await servidor();
-    const r = await s.criar({ name: "Condomínio Alfa", id: "condominio-alfa" });
+    const r = await s.criar({ name: "Condomínio Alfa", id: "condominio-alfa", operacao: "gd" });
     expect(r.status).toBe(201);
     expect(s.settingsGravados).toHaveLength(1);
     expect(s.settingsGravados[0].payload.chatbotModel).toBe("generico");
@@ -103,7 +103,7 @@ describe("criação de empresa: template de persona padrão", () => {
 
   it("o que a tela manda agora (chatbotModel: 'generico') grava 'generico'", async () => {
     const tela = await servidor();
-    const r = await tela.criar({ name: "Condomínio Beta", id: "condominio-beta", chatbotModel: "generico" });
+    const r = await tela.criar({ name: "Condomínio Beta", id: "condominio-beta", operacao: "conrado", chatbotModel: "generico" });
     expect(r.status).toBe(201);
     expect(tela.settingsGravados[0].payload.chatbotModel).toBe("generico");
   }, SLOW);
@@ -112,9 +112,28 @@ describe("criação de empresa: template de persona padrão", () => {
     const s = await servidor();
     const antes = await s.colunas();
     for (const modelo of ["generico", "outlier", "energia-solar"]) {
-      expect((await s.criar({ name: `Empresa ${modelo}`, id: `empresa-${modelo}`, chatbotModel: modelo })).status).toBe(201);
+      expect((await s.criar({ name: `Empresa ${modelo}`, id: `empresa-${modelo}`, operacao: "gd", chatbotModel: modelo })).status).toBe(201);
     }
     expect(s.ddl).toEqual([]);
     expect(await s.colunas()).toEqual(antes);
+  }, SLOW);
+
+  it("[operação, 18/12] sem operacao, ou com valor fora de gd/conrado, dá 400 e não cria empresa", async () => {
+    const s = await servidor();
+    for (const operacao of [undefined, "", "outra"]) {
+      const r = await s.criar({ name: "Padaria Beta", id: "padaria-beta", operacao });
+      expect(r.status).toBe(400);
+      expect(r.json.error.code).toBe("OPERACAO_OBRIGATORIA");
+    }
+    expect((await s.db.query("SELECT count(*)::int n FROM public.leads_clients")).rows[0].n).toBe(0);
+    expect(s.settingsGravados).toEqual([]);
+  }, SLOW);
+
+  it("[operação, 18/12] a operação escolhida é gravada na empresa", async () => {
+    const s = await servidor();
+    expect((await s.criar({ name: "Padaria Beta", id: "padaria-beta", operacao: "conrado" })).status).toBe(201);
+    expect((await s.criar({ name: "Ótica Gama", id: "otica-gama", operacao: "gd" })).status).toBe(201);
+    const { rows } = await s.db.query("SELECT id, operacao FROM public.leads_clients ORDER BY id");
+    expect(rows).toEqual([{ id: "otica-gama", operacao: "gd" }, { id: "padaria-beta", operacao: "conrado" }]);
   }, SLOW);
 });
