@@ -10,6 +10,7 @@ import { registerAudioLibraryRoutes } from "../audioLibrary/routes.js";
 import { registerTrafficRoutes } from "../traffic/routes.js";
 import { registerTrafficGoclawRoutes } from "../traffic/goclawRead.js";
 import { registerAnalystRoutes } from "../analyst/overview.js";
+import { registerDiarioRoutes } from "../diario/diario.js";
 import { registerOnboardingRoutes } from "../onboarding/routes.js";
 import { registerEventosRoutes } from "./eventos/routes.js";
 import { registerAuthRoutes } from "./auth/routes.js";
@@ -94,6 +95,9 @@ export function registerAllDomainRoutes(app) {
 
   // ─── Porta de leitura da Analista geral (robô do dono): token próprio, só GET, só agregados ───
   registerAnalystRoutes(app);
+
+  // ─── Diário de eventos dos agentes (Etapa 1): só grava; token por operação; papel do banco por operação ───
+  registerDiarioRoutes(app);
 
   // ─── Módulo de Onboarding (criação transacional de empresa + campanha + templates) ───
   registerOnboardingRoutes(app, requireFirebaseAuth, requireInternalAccess);
