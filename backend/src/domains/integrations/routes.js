@@ -494,17 +494,16 @@ export function registerIntegrationsRoutes(app, deps) {
       }
 
       try {
-        let { data: tenant } = await supabase
+        // Salvar configuração não cria empresa: empresa nova só pela tela de empresas, com a operação escolhida.
+        const { data: tenant } = await supabase
           .from("leads_clients")
           .select("id")
           .eq("id", authorizedClientId)
           .maybeSingle();
 
         if (!tenant) {
-          await supabase
-            .from("leads_clients")
-            .insert({ id: authorizedClientId, name: authorizedClientId })
-            .catch(() => {});
+          sendError(res, 404, "EMPRESA_NAO_CADASTRADA", "Empresa não cadastrada. Cadastre na tela de empresas antes de configurar.");
+          return;
         }
 
         const existing = await getLeadClientN8nSettings(authorizedClientId);
@@ -537,42 +536,34 @@ export function registerIntegrationsRoutes(app, deps) {
     }
   );
 
+  // Empresa nova nasce só pela tela de empresa nova, que obriga a escolher a operação
+  // (leads_clients.operacao, planta de 18/12/2026). Ligar ou listar chip não cria mais empresa.
   async function ensureTenantExistsForEvolutionRoute(tenantId, res) {
     if (!tenantId) return false;
+    if (!pgDatabasePool) return true;
 
-    // 1. Check/upsert tenant in Supabase
+    let existe = false;
     try {
-      const { data: tenant } = await supabase
-        .from("leads_clients")
-        .select("id")
-        .eq("id", tenantId)
-        .maybeSingle();
-
-      if (!tenant) {
-        await supabase
-          .from("leads_clients")
-          .upsert({ id: tenantId, name: tenantId }, { onConflict: "id" })
-          .catch((e) => console.warn("[evolution-route] Supabase tenant auto-creation warning:", e.message));
-      }
-    } catch (e) {
-      console.warn("[evolution-route] Supabase tenant check warning:", e.message);
-    }
-
-    // 2. Check/upsert tenant in Postgres
-    try {
-      if (pgDatabasePool) {
-        // leads_clients vem das migrations (20260304000001); o CREATE aqui saiu no untangle (26/11/2026).
-
-        await pgDatabasePool.query(
-          `INSERT INTO public.leads_clients (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`,
-          [tenantId]
-        ).catch(() => {});
-      }
+      const { rows } = await pgDatabasePool.query(
+        `SELECT 1 FROM public.leads_clients WHERE id = $1 LIMIT 1`,
+        [tenantId]
+      );
+      existe = rows.length > 0;
     } catch (e) {
       console.warn("[evolution-route] Postgres tenant check warning:", e.message);
+      return true;
     }
+    if (existe) return true;
 
-    return true;
+    if (res && !res.headersSent) {
+      sendError(
+        res,
+        404,
+        "EMPRESA_NAO_CADASTRADA",
+        "Empresa não cadastrada. Cadastre na tela de empresa nova antes de ligar o chip."
+      );
+    }
+    return false;
   }
 
   app.get(
@@ -592,7 +583,6 @@ export function registerIntegrationsRoutes(app, deps) {
       }
 
       try {
-        await ensureTenantExistsForEvolutionRoute(tenantId, res).catch(() => {});
         const instances = await getLeadClientEvolutionInstances(tenantId);
         const items = Array.isArray(instances) ? instances.map(maskEvolutionInstance).filter(Boolean) : [];
 

@@ -120,6 +120,8 @@ import {
 import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
 import { isLeadOwnerRotationEnabled, operatorOrClauses } from "../../services/leadOwnerRotation.js";
 
+const OPERACOES_DA_EMPRESA = ["gd", "conrado"];
+
 /**
  * A CAUSA de um erro, para o corpo das respostas 500 das rotas de lista e de importação do Banco. Sem isso o 500 só diz "falhou" e o erro
  * real (coluna inexistente, collation ausente, tipo errado…) fica em log que o painel apaga em minutos. Só campos que o Postgres/Node
@@ -718,6 +720,13 @@ export function registerLeadsRoutes(app, deps) {
       return;
     }
 
+    // De qual operação é a empresa (leads_clients.operacao): escolha obrigatória, sem padrão.
+    const operacao = normalizeString(req.body?.operacao);
+    if (!OPERACOES_DA_EMPRESA.includes(operacao)) {
+      sendError(res, 400, "OPERACAO_OBRIGATORIA", "Escolha de qual operação é a empresa: cliente GD em parceria ou Vexo direto.");
+      return;
+    }
+
     if (n8nSettings && !req.authAccess?.isAdmin) {
       sendError(res, 403, "FORBIDDEN", "Admin permission required to configure n8n webhooks");
       return;
@@ -744,8 +753,9 @@ export function registerLeadsRoutes(app, deps) {
         .insert({
           id: tenantId,
           name,
+          operacao,
         })
-        .select("id, name, created_at")
+        .select("id, name, operacao, created_at")
         .single();
 
       if (error) {

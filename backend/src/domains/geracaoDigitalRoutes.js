@@ -111,10 +111,20 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
 
     try {
       // 0. Core CRM Tables (leads_clients, lead_client_n8n_settings, leads, lead_conversations, lead_messages)
+      // A empresa da GD nasce marcada como operação 'gd' (leads_clients.operacao, 18/12/2026). Este seed roda junto
+      // com as migrations no boot: se a coluna ainda não existir, cai no INSERT sem ela e a migration marca depois.
+      await dbPool
+        .query(
+          `INSERT INTO public.leads_clients (id, name, operacao) VALUES ('geracao-digital', 'Geração Digital', 'gd')
+           ON CONFLICT (id) DO NOTHING`
+        )
+        .catch((err) => {
+          if (!/operacao/.test(String(err?.message))) throw err;
+          return dbPool.query(
+            `INSERT INTO public.leads_clients (id, name) VALUES ('geracao-digital', 'Geração Digital') ON CONFLICT (id) DO NOTHING`
+          );
+        });
       await dbPool.query(`
-        INSERT INTO public.leads_clients (id, name)
-        VALUES ('geracao-digital', 'Geração Digital')
-        ON CONFLICT (id) DO NOTHING;
         INSERT INTO public.lead_client_n8n_settings (client_id, active, chatbot_enabled)
         VALUES ('geracao-digital', true, false)
         ON CONFLICT (client_id) DO NOTHING;

@@ -41,6 +41,7 @@ describe("criar empresa — persona do agente", () => {
   it("[OBRIGATÓRIO] empresa nova é criada com chatbotModel 'generico' (não 'energia-solar', que não existe)", async () => {
     abrirDialogo();
     fireEvent.change(screen.getByLabelText(/Nome da empresa/i), { target: { value: "Condomínio Alfa" } });
+    fireEvent.click(screen.getByRole("radio", { name: /Cliente GD em parceria/i }));
     fireEvent.click(screen.getByRole("button", { name: /Criar empresa e tabela/i }));
 
     await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));

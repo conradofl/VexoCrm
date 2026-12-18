@@ -35,6 +35,21 @@ const compacto = (s) => normalizarNome(s).replace(/ /g, "");
  * Devolve { clientId, nome } ou { erro }. Nunca inventa empresa.
  */
 export async function resolverEmpresaDoCliente(pool, nomeCliente) {
+  const achada = await acharEmpresaDoCliente(pool, nomeCliente);
+  if (achada.erro) return achada;
+  // Só empresa da operação da GD (leads_clients.operacao = 'gd'): a Wandinha não mexe na operação do Conrado.
+  try {
+    const { rows } = await pool.query("SELECT operacao FROM public.leads_clients WHERE id = $1", [achada.clientId]);
+    if (rows[0]?.operacao !== "gd") {
+      return { erro: `"${achada.nome}" não é empresa da operação da GD, então não monto campanha para ela.` };
+    }
+  } catch {
+    return { erro: "Não consegui conferir a empresa agora. Tenta de novo em alguns minutos." };
+  }
+  return achada;
+}
+
+async function acharEmpresaDoCliente(pool, nomeCliente) {
   const alvo = compacto(nomeCliente);
   if (!alvo) return { erro: "Diga para qual cliente é a campanha." };
   const casa = (nome) => {

@@ -3,6 +3,7 @@ import { validateOnboardingPayload, parseInterpretResponse, checkInterpretFields
 
 const VALID_PAYLOAD = {
   company_name: "Solar Prime",
+  operacao: "gd",
   evolution_instance: "solar-prime-evo",
   campaign_name: "Pós-agendamento",
   templates: [
@@ -87,6 +88,7 @@ describe("validateOnboardingPayload", () => {
   it("aceita payload mínimo sem campos opcionais", () => {
     const minimal = {
       company_name: "Empresa",
+      operacao: "conrado",
       evolution_instance: "inst-evo",
       campaign_name: "Campanha",
       templates: [
