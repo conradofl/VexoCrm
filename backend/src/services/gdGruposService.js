@@ -7,18 +7,27 @@
  *  - clique duplo, reenvio ou queda no meio não repete grupo: trava por cliente, número do grupo salvo assim que nasce e,
  *    antes de criar, procura no WhatsApp um grupo com o mesmo nome;
  *  - `grupo_cliente_jid` que não é endereço de grupo (ex.: AGUARDANDO_APROVACAO) segura o grupo do cliente.
+ *
+ * Convenção da GD (Conrado, 18/12/2026): o Caio costuma criar o grupo do cliente com o número dele. Por isso dá para
+ * ligar à ficha um grupo que já existe, pelo link de convite, desde que a Wandinha esteja dentro. Quando o grupo nasce
+ * pelo botão, o Caio e o Conrado viram admins. Comunidade é sempre à mão (grupo oculto só entra manualmente).
  */
 import { isFixedAdminIdentity } from "../access/claims.js";
 import { GD_CALENDAR_AGENCIA } from "./gdCalendarService.js";
 import { GD_COLABORADORES } from "../domains/gdClientes/gdColaboradoresMemoria.js";
 import {
-  createEvolutionGroup, getEvolutionGroupInviteCode, linkEvolutionGroupToCommunity, sendTextMessageViaEvolution, updateEvolutionGroupPicture,
+  createEvolutionGroup, getEvolutionGroupInviteCode, sendTextMessageViaEvolution, updateEvolutionGroupPicture,
 } from "./evolution.js";
 
 /** Chip da Wandinha da GD. Os chips do Caio e do Gabriel são pessoais e não criam grupo. */
 export const CHIP_DOS_GRUPOS = "vexo-adm-wandinha-gd";
 const chipDosGrupos = () => String(process.env.GD_ONBOARDING_EVOLUTION_INSTANCE || "").trim() || CHIP_DOS_GRUPOS;
-const COMUNIDADE_INTERNA = "GD — Operação Interna";
+
+/** O que fica à mão depois que o grupo existe. Grupo oculto só entra na comunidade manualmente. */
+export const A_MAO = {
+  interno: "Coloque o grupo interno na comunidade GD Operação Interna.",
+  cliente: "Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto.",
+};
 const ORDEM_GRUPOS_CRIADOS = 70;
 
 export class ErroGrupos extends Error {
@@ -77,11 +86,48 @@ async function equipe(db) {
 
 // No grupo do cliente, a sugestão é só quem conversa com ele. Produção recebe o pedido pelo Trello.
 const FALA_COM_CLIENTE = /propriet|^ti\b|gerente de opera/i;
+// Caio (proprietário) e Conrado (TI) entram em todo grupo criado pelo botão e viram admins.
+const ADMIN_DO_GRUPO = /propriet|^ti\b/i;
 
-function evolution(caminho) {
+function evolution(caminho, init = {}) {
   const base = String(process.env.EVOLUTION_API_URL || "").replace(/\/+$/, "");
   if (!base) throw new Error("endereço do WhatsApp não configurado");
-  return fetch(`${base}${caminho}`, { headers: { apikey: process.env.EVOLUTION_API_KEY || "" }, signal: AbortSignal.timeout(30_000) });
+  const headers = { apikey: process.env.EVOLUTION_API_KEY || "", ...(init.body ? { "Content-Type": "application/json" } : {}) };
+  return fetch(`${base}${caminho}`, { ...init, headers, signal: AbortSignal.timeout(30_000) });
+}
+
+/** Código do link https://chat.whatsapp.com/XXXX. Qualquer outra coisa é recusada. */
+export function codigoDoConvite(link) {
+  const m = String(link || "").trim().match(/^(?:https?:\/\/)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,40})\/?(?:\?.*)?$/);
+  return m ? m[1] : null;
+}
+
+/** Grupo que o link abre, visto pelo chip. Lança erro se o link não existir ou tiver sido trocado. */
+export async function grupoDoConvite(chip, codigo) {
+  const res = await evolution(`/group/inviteInfo/${encodeURIComponent(chip)}?inviteCode=${encodeURIComponent(codigo)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const g = await res.json();
+  if (!grupoReal(g?.id)) throw new Error("resposta sem endereço de grupo");
+  return { jid: g.id, nome: String(g.subject || "").trim(), pessoas: Number(g.size) || (Array.isArray(g.participants) ? g.participants.length : null) };
+}
+
+/** Endereços dos grupos em que o chip está. Lança erro se não der para saber. */
+export async function gruposDoChip(chip) {
+  const res = await evolution(`/group/fetchAllGroups/${encodeURIComponent(chip)}?getParticipants=false`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const lista = await res.json();
+  if (!Array.isArray(lista)) throw new Error("resposta inesperada");
+  return lista.map((g) => g.id).filter(grupoReal);
+}
+
+/** Torna admins do grupo. Só funciona com quem já está no grupo e quando o chip é admin. */
+export async function promoverAdmins({ instanceName, groupJid, participants }) {
+  const res = await evolution(`/group/updateParticipant/${encodeURIComponent(instanceName)}?groupJid=${encodeURIComponent(groupJid)}`, {
+    method: "POST",
+    body: JSON.stringify({ action: "promote", participants }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return true;
 }
 
 export async function chipConectado(chip) {
@@ -128,6 +174,7 @@ export async function previaDosGrupos({ db, clienteId, access, chipOk = chipCone
       cliente: { nome: nomes.cliente, ja_existe: grupoReal(cliente.grupo_cliente_jid), pessoas: pessoas.map((p) => ({ ...p, sugerida: FALA_COM_CLIENTE.test(p.funcao || "") })) },
     },
     textos: textosPadrao(cliente),
+    a_mao: A_MAO,
   };
 }
 
@@ -176,7 +223,7 @@ export async function criarGruposConfirmados({ pool, clienteId, access, pedido, 
 
 async function criar({ db, clienteId, access, pedido, servicos }) {
   const s = {
-    criarGrupo: createEvolutionGroup, convite: getEvolutionGroupInviteCode, enviar: sendTextMessageViaEvolution, comunidade: linkEvolutionGroupToCommunity,
+    criarGrupo: createEvolutionGroup, convite: getEvolutionGroupInviteCode, enviar: sendTextMessageViaEvolution, promover: promoverAdmins,
     foto: null, trocarFoto: updateEvolutionGroupPicture, criarPasta: null, chipOk: chipConectado, acharGrupo: acharGrupoPorNome, ...servicos,
   };
   const chip = chipDosGrupos();
@@ -188,10 +235,13 @@ async function criar({ db, clienteId, access, pedido, servicos }) {
   if (!faltam.length) return { status: "already_created", criados: [], avisos: [], cliente };
 
   // 1. Tudo que pode dar errado é conferido antes de criar qualquer coisa.
-  const permitidas = new Set((await equipe(db)).map((p) => p.telefone));
+  const time = await equipe(db);
+  const permitidas = new Set(time.map((p) => p.telefone));
+  const admins = time.filter((p) => ADMIN_DO_GRUPO.test(p.funcao || "")).map((p) => p.telefone);
+  const comAdmins = (lista) => [...new Set([...lista, ...admins])];
   const plano = {};
   if (faltam.includes("interno")) {
-    plano.interno = { pessoas: lerPessoas(pedido.pessoas_interno, permitidas, "grupo interno"), textos: [lerTexto(pedido.textos?.interno, "grupo interno")], descricao: `Grupo interno da equipe Geração Digital. Cliente: ${cliente.nome}.` };
+    plano.interno = { pessoas: comAdmins(lerPessoas(pedido.pessoas_interno, permitidas, "grupo interno")), textos: [lerTexto(pedido.textos?.interno, "grupo interno")], descricao: `Grupo interno da equipe Geração Digital. Cliente: ${cliente.nome}.` };
   }
   if (faltam.includes("cliente")) {
     if (cliente.grupo_cliente_jid) throw new ErroGrupos(409, "CLIENTE_SEGURADO", "O grupo deste cliente está segurado até a aprovação dos textos.");
@@ -200,7 +250,7 @@ async function criar({ db, clienteId, access, pedido, servicos }) {
     if (digitos(pedido.cliente_telefone) !== tel) throw new ErroGrupos(409, "DADOS_MUDARAM", "O telefone do cliente mudou depois que você abriu a tela. Confira de novo.");
     const horarios = lerTexto(pedido.textos?.horarios, "horários", false);
     plano.cliente = {
-      pessoas: [...lerPessoas(pedido.pessoas_cliente, permitidas, "grupo do cliente"), tel],
+      pessoas: [...comAdmins(lerPessoas(pedido.pessoas_cliente, permitidas, "grupo do cliente")), tel],
       textos: [lerTexto(pedido.textos?.boas_vindas, "boas-vindas"), ...(horarios ? [horarios] : [])],
       descricao: `Canal de atendimento da Geração Digital. Cliente: ${cliente.nome}.`,
     };
@@ -216,6 +266,7 @@ async function criar({ db, clienteId, access, pedido, servicos }) {
   // 2. Cria um por vez e salva na hora: se algo cair no meio, a próxima tentativa só faz o que falta.
   const avisos = [];
   const criados = [];
+  const aMao = [];
   const tentar = async (rotulo, fn) => { try { return await fn(); } catch (err) { console.warn(`[gd-grupos] ${rotulo}:`, err.message); avisos.push(`${rotulo}.`); return null; } };
   let identidadeId = null;
   if (pedido.criar_pasta === true && !cliente.drive_url && s.criarPasta) {
@@ -240,6 +291,7 @@ async function criar({ db, clienteId, access, pedido, servicos }) {
     const url = (await tentar(`O link de convite do ${rotulo} não foi gerado`, () => s.convite({ instanceName: chip, groupJid: jid })))?.inviteUrl;
     if (url) await db.query(`UPDATE public.gd_clientes SET grupo_${g}_url = $1 WHERE id = $2`, [url, clienteId]);
     criados.push({ grupo: g, jid, url: url || null, ja_existia: Boolean(existentes[g]) });
+    aMao.push(A_MAO[g]);
     if (existentes[g]) {
       avisos.push(`O ${rotulo} já existia no WhatsApp e foi ligado à ficha. As mensagens não foram enviadas: confira e mande à mão se faltar.`);
       continue;
@@ -248,28 +300,89 @@ async function criar({ db, clienteId, access, pedido, servicos }) {
       const ok = await tentar(`A mensagem ${i + 1} do ${rotulo} pode não ter saído. Confira no WhatsApp antes de reenviar`, async () => { await s.enviar({ instanceName: chip, number: jid, text }); return true; });
       if (!ok) break;
     }
-    if (g === "interno") {
-      await tentar("O grupo interno não entrou na comunidade da equipe", () => s.comunidade({ instanceName: chip, groupJid: jid, communityName: COMUNIDADE_INTERNA, communityJid: process.env.GD_COMUNIDADE_INTERNA_JID || null }));
-    } else if (s.foto) {
+    if (admins.length) {
+      await tentar(`O Caio e o Conrado não viraram admins do ${rotulo}. Promova à mão no WhatsApp`, () => s.promover({ instanceName: chip, groupJid: jid, participants: admins }));
+    }
+    if (g === "cliente" && s.foto) {
       await tentar("A foto do grupo do cliente não foi aplicada", () => s.foto({ clientName: cliente.nome, groupJid: jid, instanceName: chip, identidadeFolderId: identidadeId, logoUrl: null, evolutionUpdater: s.trocarFoto, driveUploader: s.enviarArquivo }));
     }
   }
 
-  // 3. Etapa só anda com os dois grupos prontos, e nunca volta.
-  cliente = await lerCliente(db, clienteId);
+  cliente = await avancarEtapa({ db, clienteId, access, textos: pedido.textos || {}, tentar, motivo: "Grupos criados com a confirmação de um diretor." });
+  console.log(`[gd-grupos] cliente ${clienteId}: ${criados.map((c) => c.grupo).join(" e ")} por ${access.uid || "diretor"}`);
+  return { status: "created", criados, avisos, a_mao: aMao, cliente };
+}
+
+/** Etapa só anda com os dois grupos prontos, e nunca volta. */
+async function avancarEtapa({ db, clienteId, access, textos, tentar, motivo }) {
+  let cliente = await lerCliente(db, clienteId);
   if (grupoReal(cliente.grupo_interno_jid) && grupoReal(cliente.grupo_cliente_jid)) {
     await db.query("UPDATE public.gd_clientes SET onboarding_concluido_em = COALESCE(onboarding_concluido_em, now()) WHERE id = $1", [clienteId]);
     if (Number(cliente.ordem_da_etapa) < ORDEM_GRUPOS_CRIADOS) {
       await tentar("Os grupos foram criados, mas a etapa não mudou. Mude na ficha", () => db.query(
         "SELECT public.gd_registrar_evento($1, 'GRUPOS_CRIADOS', now(), false, 'fluxo', 'humano', $2, $3, $4::jsonb)",
-        [clienteId, access.uid || access.email || "diretor", "Grupos criados com a confirmação de um diretor.",
-          JSON.stringify({ grupo_interno: { jid: cliente.grupo_interno_jid }, grupo_cliente: { jid: cliente.grupo_cliente_jid }, textos: pedido.textos || {} })]
+        [clienteId, access.uid || access.email || "diretor", motivo,
+          JSON.stringify({ grupo_interno: { jid: cliente.grupo_interno_jid }, grupo_cliente: { jid: cliente.grupo_cliente_jid }, textos })]
       ));
     }
     cliente = await lerCliente(db, clienteId);
   }
-  console.log(`[gd-grupos] cliente ${clienteId}: ${criados.map((c) => c.grupo).join(" e ")} por ${access.uid || "diretor"}`);
-  return { status: "created", criados, avisos, cliente };
+  return cliente;
+}
+
+/**
+ * Liga à ficha um grupo que já existe (ex.: o Caio criou com o número dele), pelo link de convite.
+ * Não envia nada. Exige a Wandinha dentro do grupo: sem ela, nenhum aviso chegaria lá.
+ * pedido: { grupo: "interno"|"cliente", link, confirmado }. Sem `confirmado`, só mostra o que achou.
+ */
+export async function ligarGrupoExistente({ db, clienteId, access, pedido, servicos = {} }) {
+  const s = { chipOk: chipConectado, doConvite: grupoDoConvite, doChip: gruposDoChip, ...servicos };
+  if (!ehDiretorGd(access)) throw new ErroGrupos(403, "SO_DIRETOR", "Só o Caio ou o Conrado podem ligar um grupo à ficha.");
+  const g = pedido?.grupo;
+  if (g !== "interno" && g !== "cliente") throw new ErroGrupos(422, "SEM_GRUPO", "Diga se é o grupo interno ou o grupo do cliente.");
+  const rotulo = g === "interno" ? "grupo interno" : "grupo do cliente";
+  const codigo = codigoDoConvite(pedido.link);
+  if (!codigo) throw new ErroGrupos(422, "LINK_INVALIDO", "Cole o link de convite do grupo (começa com https://chat.whatsapp.com/).");
+  const cliente = await lerCliente(db, clienteId);
+  const chip = chipDosGrupos();
+  if (!(await s.chipOk(chip))) throw new ErroGrupos(409, "CHIP_DESCONECTADO", "O WhatsApp da Wandinha está desconectado. Reconecte em Conexões e tente de novo.");
+  let grupo;
+  try {
+    grupo = await s.doConvite(chip, codigo);
+  } catch (err) {
+    throw new ErroGrupos(404, "LINK_NAO_ACHADO", `Este link não abre nenhum grupo (${err.message}). Ele pode ter sido trocado: copie o link de novo no WhatsApp.`);
+  }
+  let dentro;
+  try {
+    dentro = (await s.doChip(chip)).includes(grupo.jid);
+  } catch (err) {
+    throw new ErroGrupos(502, "NAO_CONFERIU", `Não consegui conferir se a Wandinha está no grupo (${err.message}). Nada foi gravado.`);
+  }
+  if (!dentro) throw new ErroGrupos(409, "WANDINHA_FORA", `A Wandinha não está no grupo "${grupo.nome}". Adicione o número dela e tente de novo. Nada foi gravado.`);
+  const { rows: outros } = await db.query(
+    "SELECT nome FROM public.gd_clientes WHERE id <> $1 AND (grupo_interno_jid = $2 OR grupo_cliente_jid = $2) LIMIT 1", [clienteId, grupo.jid]
+  );
+  if (outros[0]) throw new ErroGrupos(409, "GRUPO_DE_OUTRO", `Este grupo já está ligado a outro cliente (${outros[0].nome}). Nada foi gravado.`);
+  const atual = cliente[`grupo_${g}_jid`];
+  if (grupoReal(atual) && atual !== grupo.jid) throw new ErroGrupos(409, "JA_TEM_GRUPO", `Este cliente já tem outro ${rotulo} ligado. Nada foi gravado.`);
+  const esperado = nomesDosGrupos(cliente)[g];
+  const achado = { ...grupo, nome_esperado: esperado, nome_confere: grupo.nome.toUpperCase() === esperado };
+  if (atual === grupo.jid) return { status: "already_linked", grupo: achado, a_mao: [A_MAO[g]], cliente };
+  if (pedido.confirmado !== true) return { status: "previa", grupo: achado, a_mao: [A_MAO[g]], cliente };
+
+  // Nome da coluna vem da lista fixa ("interno"/"cliente"), nunca do texto do pedido.
+  // Só grava por cima de vazio ou de trava (ex.: AGUARDANDO_APROVACAO): um diretor ligar o grupo é a liberação.
+  const { rowCount } = await db.query(
+    `UPDATE public.gd_clientes SET grupo_${g}_jid = $1, grupo_${g}_url = $2
+      WHERE id = $3 AND (grupo_${g}_jid IS NULL OR grupo_${g}_jid !~ '^[0-9-]+@g\\.us$')`,
+    [grupo.jid, `https://chat.whatsapp.com/${codigo}`, clienteId]
+  );
+  if (!rowCount) throw new ErroGrupos(409, "DADOS_MUDARAM", "A ficha mudou enquanto você conferia. Atualize a tela.");
+  const avisos = [];
+  const tentar = async (r, fn) => { try { return await fn(); } catch (err) { console.warn(`[gd-grupos] ${r}:`, err.message); avisos.push(`${r}.`); return null; } };
+  const depois = await avancarEtapa({ db, clienteId, access, textos: {}, tentar, motivo: "Grupo já existente ligado à ficha por um diretor." });
+  console.log(`[gd-grupos] cliente ${clienteId}: ${g} ligado a grupo existente por ${access.uid || "diretor"}`);
+  return { status: "linked", grupo: achado, avisos, a_mao: [A_MAO[g]], cliente: depois };
 }
 
 /** Cliente GD dono do contrato. Nunca por nome parecido: o erro seria falar com o cliente errado. */
