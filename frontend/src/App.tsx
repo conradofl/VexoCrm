@@ -10,16 +10,15 @@ import { MainLayout } from "@/components/MainLayout";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import { getDefaultClientRoute, isInternalPageAllowedForClient } from "@/lib/access";
 import { findFirstOpenableInternalPage } from "@/lib/pages";
-import { isCrmDomain } from "./lib/domainRouting";
 import { useOptionalCrmClient } from "@/hooks/useCrmClient";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { NewVersionBanner } from "@/components/NewVersionBanner";
+import { RedirecionaSite } from "@/components/RedirecionaSite";
 import Dashboard from "./pages/Dashboard";
 import ClientPortalDashboard from "./pages/ClientPortalDashboard";
 import ClientPortalLeads from "./pages/ClientPortalLeads";
 import ClientPortalPlanilhas from "./pages/ClientPortalPlanilhas";
 import ClientPortalWhatsApp from "./pages/ClientPortalWhatsApp";
-import LandingPage from "./pages/LandingPage";
 import Leads from "./pages/Leads";
 import BancoDeDados from "./pages/BancoDeDados";
 import LeadsParados from "./pages/LeadsParados";
@@ -109,12 +108,7 @@ function ClientIndexRedirect() {
 
 export function RootRouteHandler() {
   const { isAuthenticated, defaultRoute } = useAuth();
-  // Se o usuário acessou pelo domínio do CRM (crm.vexoia.com)
-  if (isCrmDomain()) {
-    return <Navigate to={isAuthenticated ? defaultRoute : "/login"} replace />;
-  }
-  // Se acessou pelo domínio institucional (vexoia.com ou localhost)
-  return <LandingPage />;
+  return <Navigate to={isAuthenticated ? defaultRoute : "/login"} replace />;
 }
 
 const App = () => (
@@ -128,8 +122,8 @@ const App = () => (
         <AuthProvider>
           <Routes>
             <Route path="/" element={<RootRouteHandler />} />
-            <Route path="/home" element={<LandingPage />} />
-            <Route path="/institucional" element={<LandingPage />} />
+            <Route path="/home" element={<RedirecionaSite />} />
+            <Route path="/institucional" element={<RedirecionaSite />} />
             <Route path="/login" element={<Login />} />
             <Route path="/cadastro-cliente" element={<ClientSignup />} />
             <Route path="/crm/login" element={<Navigate to="/login" replace />} />
