@@ -6,6 +6,7 @@ import { resolve } from "path";
 import { createPgliteDb } from "./helpers/pgliteDb.js";
 import { GD_DONO, registerGdClientesRoutes } from "../domains/gdClientes/routes.js";
 import { createEvolutionGroup, getEvolutionGroupInviteCode } from "../services/evolution.js";
+import { codigoDoConvite, grupoDoConvite, promoverAdmins } from "../services/gdGruposService.js";
 
 const MIGRATION = readFileSync(
   resolve("supabase/migrations/20261102120000_create_gd_estados_clientes.sql"),
@@ -85,6 +86,9 @@ let mockBrandingAvatarGenerator;
 let mockChip;
 let mockAcharGrupo;
 let mockPasta;
+let mockPromover;
+let mockConvite;
+let mockDoChip;
 
 function poolDe(pg) {
   const query = async (sql, params) => pg.query(sql, params);
@@ -148,6 +152,9 @@ beforeAll(async () => {
   mockChip = vi.fn();
   mockAcharGrupo = vi.fn();
   mockPasta = vi.fn();
+  mockPromover = vi.fn();
+  mockConvite = vi.fn();
+  mockDoChip = vi.fn();
 
   const app = express();
   app.use(express.json());
@@ -165,6 +172,9 @@ beforeAll(async () => {
     chipConferidor: (...args) => mockChip(...args),
     grupoLocalizador: (...args) => mockAcharGrupo(...args),
     driveFolderSetup: (...args) => mockPasta(...args),
+    adminsPromotor: (...args) => mockPromover(...args),
+    grupoDoConviteLeitor: (...args) => mockConvite(...args),
+    gruposDoChipLeitor: (...args) => mockDoChip(...args),
   });
 
   server = http.createServer(app);
@@ -225,7 +235,41 @@ describe("Grupos do cliente GD: só com a confirmação de um diretor", () => {
     mockEvolutionInviteGetter.mockReset().mockResolvedValue({ inviteUrl: "https://chat.whatsapp.com/convite" });
     mockChip.mockReset().mockResolvedValue(true);
     mockAcharGrupo.mockReset().mockResolvedValue(null);
+    mockPromover.mockReset().mockResolvedValue(true);
+    mockEvolutionCommunityLinker.mockClear();
     vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it("grupo criado pelo botão: Caio e Conrado entram e viram admins; comunidade fica como lista à mão", async () => {
+    const id = await criarClienteExemplo({ nome: "Admins Garantidos" });
+    gruposOk();
+    const r = await criar(id, pedidoBom({ pessoas_interno: [EQUIPE.santana], pessoas_cliente: [EQUIPE.santana] }));
+    expect(r.status).toBe(201);
+    expect(mockEvolutionGroupCreator.mock.calls.map(([a]) => a.participants)).toEqual([
+      [EQUIPE.santana, EQUIPE.caio, EQUIPE.conrado],
+      [EQUIPE.santana, EQUIPE.caio, EQUIPE.conrado, "5534988887777"],
+    ]);
+    expect(mockPromover.mock.calls.map(([a]) => [a.groupJid, a.participants])).toEqual([
+      ["120363000001@g.us", [EQUIPE.caio, EQUIPE.conrado]],
+      ["120363000002@g.us", [EQUIPE.caio, EQUIPE.conrado]],
+    ]);
+    expect(mockEvolutionCommunityLinker).not.toHaveBeenCalled();
+    expect(r.json.a_mao).toEqual([
+      "Coloque o grupo interno na comunidade GD Operação Interna.",
+      "Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto.",
+    ]);
+    const previa = await chamar("GET", `/api/gd/clientes/${id}/onboarding/previa`, { perfil: "caio" });
+    expect(previa.json.a_mao.cliente).toContain("oculto");
+  });
+
+  it("promover admin que falha vira aviso e não desfaz o grupo", async () => {
+    const id = await criarClienteExemplo({ nome: "Admin Falha" });
+    gruposOk();
+    mockPromover.mockRejectedValue(new Error("HTTP 400"));
+    const r = await criar(id, pedidoBom({ grupos: ["interno"] }));
+    expect(r.status).toBe(201);
+    expect(r.json.avisos.join(" ")).toContain("não viraram admins do grupo interno");
+    expect((await ficha(id)).grupo_interno_jid).toBe("120363000001@g.us");
   });
 
   it("a prévia mostra grupos, pessoas, textos e número, e não cria nem envia nada", async () => {
@@ -476,6 +520,86 @@ describe("Grupos do cliente GD: só com a confirmação de um diretor", () => {
   });
 });
 
+describe("Ligar à ficha um grupo que já existe, pelo link de convite", () => {
+  const LINK = "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv";
+  const JID = "120363433000001@g.us";
+  const ligar = (id, body, opcoes = {}) => chamar("POST", `/api/gd/clientes/${id}/onboarding/ligar-grupo`, { perfil: "caio", body, ...opcoes });
+
+  beforeEach(() => {
+    mockChip.mockReset().mockResolvedValue(true);
+    mockConvite.mockReset().mockResolvedValue({ jid: JID, nome: "MÁQUINA DE VENDAS: LIGAR ALFA", pessoas: 12 });
+    mockDoChip.mockReset().mockResolvedValue([JID]);
+    mockEvolutionMessageSender.mockReset();
+    mockEvolutionGroupCreator.mockReset();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  it("sem confirmar só mostra o grupo achado e não grava nada", async () => {
+    const id = await criarClienteExemplo({ nome: "Ligar Alfa" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_cliente_jid = 'AGUARDANDO_APROVACAO' WHERE id = $1`, [id]);
+    const r = await ligar(id, { grupo: "cliente", link: LINK });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ status: "previa", grupo: { jid: JID, nome: "MÁQUINA DE VENDAS: LIGAR ALFA", pessoas: 12, nome_confere: true } });
+    expect(mockConvite).toHaveBeenCalledWith("vexo-adm", "AbCdEfGhIjKlMnOpQrStUv");
+    expect((await ficha(id)).grupo_cliente_jid).toBe("AGUARDANDO_APROVACAO");
+  });
+
+  it("confirmado: grava endereço e link no lugar da trava, sem enviar nada", async () => {
+    const id = await criarClienteExemplo({ nome: "Ligar Beta" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_cliente_jid = 'AGUARDANDO_APROVACAO' WHERE id = $1`, [id]);
+    const r = await ligar(id, { grupo: "cliente", link: LINK, confirmado: true });
+    expect(r.json).toMatchObject({ status: "linked", grupo: { nome_confere: false }, a_mao: ["Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto."] });
+    expect(await ficha(id)).toMatchObject({ grupo_cliente_jid: JID, grupo_cliente_url: LINK, estado_atual: "ASSINADO" });
+    expect(mockEvolutionMessageSender).not.toHaveBeenCalled();
+    expect(mockEvolutionGroupCreator).not.toHaveBeenCalled();
+    expect((await ligar(id, { grupo: "cliente", link: LINK, confirmado: true })).json.status).toBe("already_linked");
+  });
+
+  it("com os dois grupos ligados, a etapa vai para Grupos criados", async () => {
+    const id = await criarClienteExemplo({ nome: "Ligar Gama" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_interno_jid = '120363000009@g.us' WHERE id = $1`, [id]);
+    mockConvite.mockResolvedValue({ jid: "120363000010@g.us", nome: "MÁQUINA DE VENDAS: LIGAR GAMA", pessoas: 4 });
+    mockDoChip.mockResolvedValue(["120363000010@g.us"]);
+    const r = await ligar(id, { grupo: "cliente", link: LINK, confirmado: true });
+    expect(r.json.cliente.estado_atual).toBe("GRUPOS_CRIADOS");
+  });
+
+  it.each([
+    ["Wandinha fora do grupo", () => mockDoChip.mockResolvedValue(["120363999999@g.us"]), {}, 409, "WANDINHA_FORA"],
+    ["link que não é de convite", null, { link: "https://exemplo.com/abc" }, 422, "LINK_INVALIDO"],
+    ["link trocado ou apagado", () => mockConvite.mockRejectedValue(new Error("HTTP 404")), {}, 404, "LINK_NAO_ACHADO"],
+    ["chip desconectado", () => mockChip.mockResolvedValue(false), {}, 409, "CHIP_DESCONECTADO"],
+    ["não conferiu a Wandinha", () => mockDoChip.mockRejectedValue(new Error("HTTP 500")), {}, 502, "NAO_CONFERIU"],
+    ["grupo sem tipo", null, { grupo: "outro" }, 422, "SEM_GRUPO"],
+  ])("não grava: %s", async (nome, preparar, mais, status, codigo) => {
+    const id = await criarClienteExemplo({ nome: `Ligar Trava ${nome}` });
+    preparar?.();
+    const r = await ligar(id, { grupo: "cliente", link: LINK, confirmado: true, ...mais });
+    expect([r.status, r.json.error.code]).toEqual([status, codigo]);
+    expect((await ficha(id)).grupo_cliente_jid).toBeNull();
+  });
+
+  it("só o Caio ou o Conrado ligam grupo", async () => {
+    const id = await criarClienteExemplo({ nome: "Ligar Sem Diretor" });
+    const r = await ligar(id, { grupo: "cliente", link: LINK, confirmado: true }, { perfil: "equipeGd" });
+    expect([r.status, r.json.error.code]).toEqual([403, "SO_DIRETOR"]);
+    expect(mockConvite).not.toHaveBeenCalled();
+  });
+
+  it("grupo de outro cliente ou cliente que já tem outro grupo: recusa", async () => {
+    const dono = await criarClienteExemplo({ nome: "Ligar Dono" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_cliente_jid = $2 WHERE id = $1`, [dono, JID]);
+    const outro = await criarClienteExemplo({ nome: "Ligar Outro" });
+    expect((await ligar(outro, { grupo: "cliente", link: LINK, confirmado: true })).json.error.code).toBe("GRUPO_DE_OUTRO");
+    const comGrupo = await criarClienteExemplo({ nome: "Ligar Com Grupo" });
+    await db.query(`UPDATE public.gd_clientes SET grupo_interno_jid = '120363000077@g.us' WHERE id = $1`, [comGrupo]);
+    mockConvite.mockResolvedValue({ jid: "120363000078@g.us", nome: "PASTA: X", pessoas: 3 });
+    mockDoChip.mockResolvedValue(["120363000078@g.us"]);
+    expect((await ligar(comGrupo, { grupo: "interno", link: LINK, confirmado: true })).json.error.code).toBe("JA_TEM_GRUPO");
+    expect((await ficha(comGrupo)).grupo_interno_jid).toBe("120363000077@g.us");
+  });
+});
+
 describe("Evolution Service Group Helpers (createEvolutionGroup / getEvolutionGroupInviteCode)", () => {
   // A blindagem do evolution.js devolve resposta falsa em teste e nem chama o fetchFn.
   // Aqui o fetchFn é de mentira e o baseUrl é de teste, então liberamos só neste bloco
@@ -537,5 +661,30 @@ describe("Evolution Service Group Helpers (createEvolutionGroup / getEvolutionGr
     expect(res.success).toBe(true);
     expect(res.inviteCode).toBe("ABC123xyz");
     expect(res.inviteUrl).toBe("https://chat.whatsapp.com/ABC123xyz");
+  });
+});
+
+describe("Chamadas ao WhatsApp para ligar grupo e promover admins", () => {
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.EVOLUTION_API_URL; });
+
+  it("lê só links de convite do WhatsApp", () => {
+    expect(codigoDoConvite("https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv")).toBe("AbCdEfGhIjKlMnOpQrStUv");
+    expect(codigoDoConvite(" chat.whatsapp.com/invite/AbCdEfGhIjKl?x=1 ")).toBe("AbCdEfGhIjKl");
+    expect(codigoDoConvite("https://exemplo.com/AbCdEfGhIjKl")).toBeNull();
+    expect(codigoDoConvite("")).toBeNull();
+  });
+
+  it("acha o grupo pelo código e promove com action promote", async () => {
+    process.env.EVOLUTION_API_URL = "https://evo.teste/";
+    const fetchFalso = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ id: "120363000001@g.us", subject: " PASTA: X ", size: 5 }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchFalso);
+    expect(await grupoDoConvite("chip-a", "Cod123")).toEqual({ jid: "120363000001@g.us", nome: "PASTA: X", pessoas: 5 });
+    expect(fetchFalso.mock.calls[0][0]).toBe("https://evo.teste/group/inviteInfo/chip-a?inviteCode=Cod123");
+    await promoverAdmins({ instanceName: "chip-a", groupJid: "120363000001@g.us", participants: ["5534900000001"] });
+    const [url, init] = fetchFalso.mock.calls[1];
+    expect(url).toBe("https://evo.teste/group/updateParticipant/chip-a?groupJid=120363000001%40g.us");
+    expect([init.method, JSON.parse(init.body)]).toEqual(["POST", { action: "promote", participants: ["5534900000001"] }]);
   });
 });

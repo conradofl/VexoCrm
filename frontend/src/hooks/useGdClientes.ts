@@ -142,6 +142,7 @@ export interface PreviaDosGrupos {
   segurado: boolean;
   grupos: { interno: GrupoDaPrevia; cliente: GrupoDaPrevia };
   textos: { interno: string; boas_vindas: string; horarios: string };
+  a_mao?: { interno: string; cliente: string };
 }
 
 /** O que será criado e enviado. Só leitura, sempre fresco: telefone e chip mudam. */
@@ -166,11 +167,27 @@ export function useCriarGruposWhatsapp() {
         cliente_telefone: string | null; textos: PreviaDosGrupos["textos"]; criar_pasta: boolean;
       };
     }) =>
-      chamar<{ status: "created" | "already_created"; avisos: string[]; cliente: GdCliente }>(`/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
+      chamar<{ status: "created" | "already_created"; avisos: string[]; a_mao?: string[]; cliente: GdCliente }>(`/api/gd/clientes/${clienteId}/onboarding/whatsapp-groups`, {
         method: "POST",
         body: JSON.stringify(pedido),
       }),
     onSuccess: () => qc.invalidateQueries({ queryKey: CHAVE_CLIENTES }),
+  });
+}
+
+export interface GrupoLigado { jid: string; nome: string; pessoas: number | null; nome_esperado: string; nome_confere: boolean }
+
+/** Liga à ficha um grupo criado à mão, pelo link de convite. Sem `confirmado`, só confere. Não envia nada. */
+export function useLigarGrupoExistente() {
+  const chamar = useChamar();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ clienteId, pedido }: { clienteId: string; pedido: { grupo: "interno" | "cliente"; link: string; confirmado: boolean } }) =>
+      chamar<{ status: "previa" | "linked" | "already_linked"; grupo: GrupoLigado; avisos: string[]; a_mao: string[]; cliente: GdCliente }>(
+        `/api/gd/clientes/${clienteId}/onboarding/ligar-grupo`,
+        { method: "POST", body: JSON.stringify(pedido) }
+      ),
+    onSuccess: (r) => { if (r.status !== "previa") qc.invalidateQueries({ queryKey: CHAVE_CLIENTES }); },
   });
 }
 

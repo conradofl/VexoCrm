@@ -66,7 +66,9 @@ import { CAMPOS_OPCIONAIS, CampoInvalido, GD_DONO, lerNome } from "./campos.js";
 import { gerarPortalToken, hashPortalToken } from "./portalTokens.js";
 import { temSufixoSecreto } from "./portalSlug.js";
 import { resolveCandidateEvolutionInstances } from "../geracaoDigitalContracts/contractEvolutionResolver.js";
-import { acharGrupoPorNome, chipConectado, clienteDoContrato, criarGruposConfirmados, ErroGrupos, previaDosGrupos } from "../../services/gdGruposService.js";
+import {
+  acharGrupoPorNome, chipConectado, clienteDoContrato, criarGruposConfirmados, ErroGrupos, grupoDoConvite, gruposDoChip, ligarGrupoExistente, previaDosGrupos, promoverAdmins,
+} from "../../services/gdGruposService.js";
 import { INSTANCIA_PADRAO_GD_COMERCIAL, INSTANCIA_PADRAO_VEXO_ADM } from "../../services/defaultInstances.js";
 
 export { GD_DONO, gerarPortalToken, hashPortalToken };
@@ -448,6 +450,9 @@ export function registerGdClientesRoutes(app, {
   chatMiner = minerarConversasWhatsApp,
   agentBuilder = construirEAtivarAgenteInbound,
   chipConferidor = chipConectado,
+  grupoDoConviteLeitor = grupoDoConvite,
+  gruposDoChipLeitor = gruposDoChip,
+  adminsPromotor = promoverAdmins,
   grupoLocalizador = acharGrupoPorNome,
 } = {}) {
   const guarda = [requireFirebaseAuth, requireGdClientesAccess];
@@ -963,13 +968,30 @@ export function registerGdClientesRoutes(app, {
         servicos: {
           criarGrupo: evolutionGroupCreator, convite: evolutionInviteGetter, enviar: evolutionMessageSender, comunidade: evolutionCommunityLinker,
           foto: brandingAvatarGenerator, trocarFoto: evolutionPictureUpdater, enviarArquivo: driveFileUploader, criarPasta: driveFolderSetup,
-          chipOk: chipConferidor, acharGrupo: grupoLocalizador,
+          chipOk: chipConferidor, acharGrupo: grupoLocalizador, promover: adminsPromotor,
         },
       });
       const cliente = await lerCliente(pool(), req.params.id);
-      res.status(r.status === "created" ? 201 : 200).json({ status: r.status, criados: r.criados, avisos: r.avisos, cliente });
+      res.status(r.status === "created" ? 201 : 200).json({ status: r.status, criados: r.criados, avisos: r.avisos, a_mao: r.a_mao || [], cliente });
     } catch (err) {
       errosDosGrupos(res, err, "POST /api/gd/clientes/:id/onboarding/whatsapp-groups");
+    }
+  });
+
+  // Liga um grupo que já existe (criado à mão) pelo link de convite. Não envia nada. Sem `confirmado`, só confere.
+  app.post("/api/gd/clientes/:id/onboarding/ligar-grupo", ...guarda, async (req, res) => {
+    try {
+      exigirUuid(req.params.id);
+      const r = await ligarGrupoExistente({
+        db: pool(),
+        clienteId: req.params.id,
+        access: req.authAccess,
+        pedido: req.body || {},
+        servicos: { chipOk: chipConferidor, doConvite: grupoDoConviteLeitor, doChip: gruposDoChipLeitor },
+      });
+      res.json({ status: r.status, grupo: r.grupo, avisos: r.avisos || [], a_mao: r.a_mao, cliente: r.cliente });
+    } catch (err) {
+      errosDosGrupos(res, err, "POST /api/gd/clientes/:id/onboarding/ligar-grupo");
     }
   });
 
