@@ -118,4 +118,44 @@ describe("Confirmação dos grupos", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("não foi confirmado");
     expect(onFechar).not.toHaveBeenCalled();
   });
+
+  it("grupo segurado criado à mão: confere o link, mostra o grupo e só liga no segundo clique, sem enviar nada", async () => {
+    atual = previa({ segurado: true, a_mao: { interno: "Coloque o grupo interno na comunidade GD Operação Interna.", cliente: "Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto." } });
+    const ligacoes: any[] = [];
+    vi.mocked(fetchApi).mockImplementation(async (url: any, init: any) => {
+      if (init?.method !== "POST") return resposta(atual);
+      const corpo = JSON.parse(init.body);
+      if (String(url).includes("ligar-grupo")) {
+        ligacoes.push(corpo);
+        return resposta({ status: corpo.confirmado ? "linked" : "previa", grupo: { jid: "1@g.us", nome: "MÁQUINA DE VENDAS: LOJA DE MENTIRA", pessoas: 12, nome_esperado: "MÁQUINA DE VENDAS: LOJA DE MENTIRA", nome_confere: true }, avisos: [], a_mao: [], cliente: {} });
+      }
+      posts.push(corpo);
+      return resposta({ status: "created", avisos: [], cliente: {} }, 201);
+    });
+    abrir();
+    expect(await screen.findByText(/como grupo oculto/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Já criou o grupo do cliente à mão? Ligar pelo link"));
+    fireEvent.change(screen.getByLabelText("Link de convite do grupo do cliente"), { target: { value: "https://chat.whatsapp.com/AbCdEfGhIjKl" } });
+    fireEvent.click(screen.getByText("Conferir o link"));
+    expect(await screen.findByText(/12 pessoas\. A Wandinha está nele/)).toBeTruthy();
+    expect(ligacoes).toEqual([{ grupo: "cliente", link: "https://chat.whatsapp.com/AbCdEfGhIjKl", confirmado: false }]);
+    fireEvent.click(screen.getByText("Ligar este grupo à ficha"));
+    await waitFor(() => expect(ligacoes).toHaveLength(2));
+    expect(ligacoes[1].confirmado).toBe(true);
+    expect(posts).toEqual([]);
+  });
+
+  it("Wandinha fora do grupo: mostra o motivo e não liga", async () => {
+    atual = previa({ segurado: true });
+    vi.mocked(fetchApi).mockImplementation(async (_url: any, init: any) => {
+      if (init?.method !== "POST") return resposta(atual);
+      return resposta({ error: { code: "WANDINHA_FORA", message: "A Wandinha não está no grupo. Adicione o número dela e tente de novo." } }, 409);
+    });
+    abrir();
+    fireEvent.click(await screen.findByText("Já criou o grupo do cliente à mão? Ligar pelo link"));
+    fireEvent.change(screen.getByLabelText("Link de convite do grupo do cliente"), { target: { value: "https://chat.whatsapp.com/AbCdEfGhIjKl" } });
+    fireEvent.click(screen.getByText("Conferir o link"));
+    expect((await screen.findAllByRole("alert")).some((a) => /Wandinha não está no grupo/.test(a.textContent || ""))).toBe(true);
+    expect(screen.queryByText("Ligar este grupo à ficha")).toBeNull();
+  });
 });

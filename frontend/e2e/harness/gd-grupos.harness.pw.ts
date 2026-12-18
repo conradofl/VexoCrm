@@ -25,8 +25,10 @@ const previa = {
 const cliente = { id: ID, nome: "Loja de Mentira", cnpj: null, aprovador_nome: "Fulana de Teste", aprovador_telefone: "5534911112222", estado_atual: "ASSINADO", estado_desde: "2026-12-17T12:00:00Z", escopo: [], grupo_interno_jid: null, grupo_cliente_jid: null };
 const contrato = { id: "k1", status: "gerado", dados: { razao_social: "Loja de Mentira" }, created_at: "2026-12-17T12:00:00Z", proposal_id: null, arquivado: false };
 
-async function preparar(page: Page, mudar: Partial<typeof previa> = {}) {
+let ligacoes: any[] = [];
+async function preparar(page: Page, mudar: Partial<typeof previa> & Record<string, unknown> = {}) {
   const posts: any[] = [];
+  ligacoes = [];
   await page.route("**/api/**", async (rota) => {
     const url = rota.request().url();
     const metodo = rota.request().method();
@@ -35,6 +37,11 @@ async function preparar(page: Page, mudar: Partial<typeof previa> = {}) {
       posts.push(rota.request().postDataJSON());
       await new Promise((r) => setTimeout(r, 300));
       return json({ status: "created", avisos: [], cliente }, 201);
+    }
+    if (url.includes("/onboarding/ligar-grupo")) {
+      const corpo = rota.request().postDataJSON();
+      ligacoes.push(corpo);
+      return json({ status: corpo.confirmado ? "linked" : "previa", grupo: { jid: "1@g.us", nome: "MÁQUINA DE VENDAS: LOJA DE MENTIRA", pessoas: 12, nome_esperado: "MÁQUINA DE VENDAS: LOJA DE MENTIRA", nome_confere: true }, avisos: [], a_mao: ["Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto."], cliente });
     }
     if (url.includes("/onboarding/previa")) return json({ ...previa, ...mudar });
     if (url.includes("/do-contrato/")) return json({ cliente: { id: ID, nome: cliente.nome, falta_grupo: true } });
@@ -104,6 +111,31 @@ for (const [aparelho, tamanho] of [["computador", { width: 1280, height: 800 }],
       await page.screenshot({ path: `${FOTOS}/gd-grupos-${aparelho}-ficha.png` });
       await janela.getByRole("button", { name: "Agora não" }).click();
       await expect(janela).toBeHidden();
+      expect(posts).toHaveLength(0);
+    });
+
+    test("grupo segurado criado à mão: liga pelo link, sem enviar nada", async ({ page }) => {
+      const posts = await preparar(page, { segurado: true, a_mao: { interno: "Coloque o grupo interno na comunidade GD Operação Interna.", cliente: "Coloque o grupo do cliente na comunidade Máquinas de Vendas GD, como grupo oculto." } });
+      await page.goto(`${PAGINA}?cena=ficha`);
+      await page.getByRole("button", { name: "Loja de Mentira", exact: true }).first().click();
+      await page.getByRole("button", { name: "Criar grupos…" }).click();
+      const janela = page.getByRole("dialog").filter({ hasText: "Criar os grupos do cliente" });
+      await janela.getByRole("button", { name: "Já criou o grupo do cliente à mão? Ligar pelo link" }).click();
+      const campo = janela.getByLabel("Link de convite do grupo do cliente");
+      await campo.fill("https://chat.whatsapp.com/AbCdEfGhIjKl");
+      await janela.getByRole("button", { name: "Conferir o link" }).click();
+      await expect(janela.getByText(/12 pessoas\. A Wandinha está nele/)).toBeVisible();
+      const ligar = janela.getByRole("button", { name: "Ligar este grupo à ficha" });
+      await ligar.scrollIntoViewIfNeeded();
+      await expect(ligar).toBeInViewport();
+      expect(await janela.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: `${FOTOS}/gd-grupos-${aparelho}-ligar.png` });
+      await ligar.click();
+      await expect.poll(() => ligacoes.length).toBe(2);
+      expect(ligacoes.map((l) => l.confirmado)).toEqual([false, true]);
+      await expect(janela.getByText(/como grupo oculto/).first()).toBeAttached();
+      await page.screenshot({ path: `${FOTOS}/gd-grupos-${aparelho}-ligado.png` });
       expect(posts).toHaveLength(0);
     });
 
