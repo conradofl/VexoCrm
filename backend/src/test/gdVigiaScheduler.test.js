@@ -126,7 +126,7 @@ describe("GD Vigia Scheduler - Agendador e Trava de Concorrência", () => {
       const runnerMock = vi.fn().mockResolvedValue({
         periodo: "checkin",
         relatorio: { resumo: { ativos: 22 } },
-        despacho: { slack: { enviado: true }, whatsapp: { enviado: true } },
+        despacho: { whatsapp: { enviado: true } },
       });
 
       const store = createInMemoryVigiaRunsStore();

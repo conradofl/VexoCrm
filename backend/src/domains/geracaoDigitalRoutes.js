@@ -1,10 +1,6 @@
 import pg from "pg";
 import { defaultGroqModel } from "../services/llmModels.js";
 import { v4 as uuidv4 } from "uuid";
-import crypto from "crypto";
-import { getSlackQueue } from "../geracaoDigital/slackQueue.js";
-import { processEvolutionMessageToSlack } from "../geracaoDigital/slackMirrorIn.js";
-import { processSlackMessageToEvolution } from "../geracaoDigital/slackMirrorOut.js";
 import { extractBriefingFields } from "./geracaoDigital/briefingExtract.js";
 import { transcribeBriefingAudio } from "./geracaoDigital/briefingTranscribe.js";
 import {
@@ -231,208 +227,6 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
   // POST /api/geracao-digital/briefing
   app.post("/api/geracao-digital/briefing", requireFirebaseAuth, async (req, res) => {
 
-    async function processSlackJobSync(pool, jobData) {
-      const {
-        clientName, whatsappNumber, whatsappGroupId, briefingData = {},
-        slackChannelName, slackExtraChannels = [], slackMembers = []
-      } = jobData;
-
-      const SLACK_BOT_TOKEN = process.env.SLACK_BOT_TOKEN;
-      if (!SLACK_BOT_TOKEN) throw new Error("SLACK_BOT_TOKEN não configurado no servidor.");
-      
-      try {
-        const testRes = await fetch("https://slack.com/api/auth.test", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-        });
-        const testData = await testRes.json();
-        if (testData.ok) {
-          console.log(`[gd-setup] Slack token ativo no workspace "${testData.team}" (bot: ${testData.user}, team_id: ${testData.team_id})`);
-        } else {
-          console.error(`[gd-setup] Erro de autenticação no Slack: ${testData.error}`);
-        }
-      } catch (e) {
-        console.warn("[gd-setup] Não foi possível verificar auth.test do Slack:", e.message);
-      }
-
-      const jid = whatsappGroupId ? whatsappGroupId : (toWhatsappNumberBr(whatsappNumber) + "@s.whatsapp.net");
-
-      const slug = (clientName || "cliente-sem-nome")
-        .toLowerCase()
-        .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-z0-9]/g, "-").replace(/-+/g, "-").slice(0, 21);
-
-      async function createSlackChannel(rawName) {
-        const name = (rawName || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9-_]/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
-        const createRes = await fetch("https://slack.com/api/conversations.create", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-          body: JSON.stringify({ name }),
-        });
-        const createData = await createRes.json();
-        if (createData.ok) return createData.channel.id;
-
-        if (createData.error !== "name_taken") {
-          throw new Error(`Erro ao criar canal ${name}: ${createData.error}`);
-        }
-
-        // name_taken: o canal já existe (reuso do mesmo nome entre testes).
-        // 1ª tentativa: achar o id via conversations.list (paginado, com
-        // arquivados). Só canais públicos, então basta channels:read.
-        let cursor = "";
-        let achado = null;
-        let erroLista = null;
-        for (let i = 0; i < 20 && !achado; i++) {
-          // Só canais PÚBLICOS. Pedir private_channel exige o escopo groups:read,
-          // que o bot não tem; os canais do handoff (gd-*) são públicos, então
-          // channels:read basta. Isso evita o missing_scope na listagem.
-          const url =
-            "https://slack.com/api/conversations.list?limit=1000&exclude_archived=false" +
-            "&types=public_channel" +
-            (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
-          const listRes = await fetch(url, { headers: { Authorization: `Bearer ${SLACK_BOT_TOKEN}` } });
-          const listData = await listRes.json();
-          if (!listData.ok) { erroLista = listData.error; break; }
-          achado = (listData.channels || []).find((c) => c.name === name);
-          cursor = listData.response_metadata?.next_cursor || "";
-          if (!cursor) break;
-        }
-        if (achado) return achado.id;
-
-        // 2ª tentativa (desbloqueio): não deu para achar o canal existente
-        // (bot sem escopo de leitura, ou canal privado sem o bot). Em vez de
-        // abortar o handoff inteiro, cria um canal novo com sufixo curto. O
-        // handoff completa e o dossiê é postado; o operador vê o nome usado.
-        const sufixo = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, "");
-        const nomeAlt = `${name}-${sufixo}`.slice(0, 80);
-        const retryRes = await fetch("https://slack.com/api/conversations.create", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-          body: JSON.stringify({ name: nomeAlt }),
-        });
-        const retryData = await retryRes.json();
-        if (retryData.ok) {
-          console.warn(`[gd-setup] "${name}" já existia e o bot não o encontrou (${erroLista || "sem escopo de leitura"}). Criado "${nomeAlt}".`);
-          return retryData.channel.id;
-        }
-        throw new Error(
-          `O canal "${name}" já existe e o bot não consegue acessá-lo (${erroLista || "falta o escopo channels:read"}). Adicione o escopo ao app do Slack ou use um nome de canal novo.`
-        );
-      }
-
-      async function joinSlackChannel(channelId) {
-        try {
-          const res = await fetch("https://slack.com/api/conversations.join", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-            body: JSON.stringify({ channel: channelId }),
-          });
-          const data = await res.json();
-          if (!data.ok && data.error !== "already_in_channel") {
-            console.warn(`[gd-setup] Aviso ao entrar no canal ${channelId}:`, data.error);
-          }
-        } catch (err) {
-          console.warn(`[gd-setup] Erro ao entrar no canal ${channelId}:`, err.message);
-        }
-      }
-
-      async function inviteToChannel(channelId, userIds) {
-        if (!userIds || userIds.length === 0) {
-          console.log(`[gd-setup] Nenhum integrante do Slack selecionado. O canal ${channelId} foi criado público, mas integrantes precisam buscá-lo no Slack ("Navegar por todos os canais").`);
-          return;
-        }
-        try {
-          const res = await fetch("https://slack.com/api/conversations.invite", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-            body: JSON.stringify({ channel: channelId, users: userIds.join(",") }),
-          });
-          const data = await res.json();
-          if (data.ok) {
-            console.log(`[gd-setup] ${userIds.length} integrante(s) convidado(s) com sucesso para o canal ${channelId}.`);
-          } else if (data.error !== "already_in_channel") {
-            console.warn(`[gd-setup] Aviso ao convidar para o canal ${channelId}: ${data.error}.`);
-          }
-        } catch (err) {
-          console.warn(`[gd-setup] Erro de rede ao convidar integrantes:`, err.message);
-        }
-      }
-
-      const channelName = slackChannelName || `gd-${slug}`;
-      const channelId = await createSlackChannel(channelName);
-      await joinSlackChannel(channelId);
-      await inviteToChannel(channelId, slackMembers);
-
-      for (const extraName of slackExtraChannels) {
-        try {
-          const extraId = await createSlackChannel(extraName);
-          await joinSlackChannel(extraId);
-          await inviteToChannel(extraId, slackMembers);
-        } catch (err) {
-          console.warn(`[gd-setup] Aviso: Não foi possível criar canal extra ${extraName}`, err);
-        }
-      }
-
-      let membersMentions = "";
-      if (slackMembers && slackMembers.length > 0) membersMentions = slackMembers.map(id => `<@${id}>`).join(" ");
-
-      const textMsg = `*Novo Dossiê Geração Digital*\n*Cliente:* ${clientName}\n*Whatsapp:* ${whatsappNumber}`;
-
-      const blocks = [
-        { type: "header", text: { type: "plain_text", text: "📄 Dossiê do Cliente (Geração Digital)" } },
-        { type: "section", fields: [
-            { type: "mrkdwn", text: `*Cliente:*\n${clientName}` },
-            { type: "mrkdwn", text: `*WhatsApp:*\n${whatsappNumber}` }
-        ]}
-      ];
-
-      let currentFields = [];
-      for (const [key, value] of Object.entries(briefingData || {})) {
-          const formattedKey = key.replace(/_/g, ' ').toUpperCase();
-          // Truncate to avoid slack limits, but 1900 is safe
-          const valText = value ? String(value).substring(0, 1900) : 'Não preenchido';
-          currentFields.push({ type: "mrkdwn", text: `*${formattedKey}:*\n${valText}` });
-
-          if (currentFields.length === 10) {
-             blocks.push({ type: "section", fields: currentFields });
-             currentFields = [];
-          }
-      }
-      if (currentFields.length > 0) {
-          blocks.push({ type: "section", fields: currentFields });
-      }
-
-      if (membersMentions) {
-         blocks.push({ type: "section", text: { type: "mrkdwn", text: `*Responsáveis:*\n${membersMentions}` } });
-      }
-
-      blocks.push({ type: "divider" });
-      blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: "💡 *Dica de Uso:* Para conversas internas entre a equipe (que não devem ser enviadas ao WhatsApp do cliente), inicie a mensagem com `//`." }] });
-
-
-      const postRes = await fetch("https://slack.com/api/chat.postMessage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-        body: JSON.stringify({ channel: channelId, text: textMsg, blocks: blocks }),
-      });
-      const postData = await postRes.json();
-      if (!postData.ok) throw new Error(`Erro ao postar mensagem: ${postData.error}`);
-
-      const pinRes = await fetch("https://slack.com/api/pins.add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${SLACK_BOT_TOKEN}` },
-        body: JSON.stringify({ channel: channelId, timestamp: postData.ts }),
-      });
-      const pinData = await pinRes.json();
-      if (!pinData.ok && pinData.error !== "already_pinned") console.warn(`[gd-setup] Erro ao pinar (ignorado): ${pinData.error}`);
-
-      await pool.query(
-        `INSERT INTO public.slack_channel_map (client_name, whatsapp_jid, slack_channel_id, drive_folder_id, instance_name, status)
-         VALUES ($1, $2, $3, $4, 'gd-oficial', 'active')
-         ON CONFLICT (whatsapp_jid) DO NOTHING`,
-        [clientName, jid, channelId, briefingData['drive_link'] || null]
-      );
-    }
     try {
       const {
         prospectName,
@@ -452,7 +246,7 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
       } = req.body;
 
       // Salvar como rascunho: persiste o briefing com status 'rascunho' e NÃO
-      // dispara nada (Slack/WhatsApp/e-mail). Serve de rede de segurança — se o
+      // dispara nada (WhatsApp/e-mail). Serve de rede de segurança — se o
       // envio final falhar, os dados ficam salvos e o operador retoma depois.
       const isDraft = req.body.draft === true;
 
@@ -686,39 +480,10 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
         sectorsStatus = `wpp:${wppStatus},email:${emStatus}`;
       }
 
-      // Send to Slack Synchronously
-      let slackStatus = "not_configured";
-      let slackError = null;
-      try {
-        const bData = briefingData || {};
-        const {
-          slackChannelName,
-          slackExtraChannels,
-          slackMembers
-        } = req.body;
-
-        const slackPayload = {
-          clientName: prospectName,
-          whatsappNumber: whatsappNumber,
-          whatsappGroupId: whatsappGroupId,
-          briefingData: bData,
-          slackChannelName,
-          slackExtraChannels,
-          slackMembers
-        };
-
-        await processSlackJobSync(pool, slackPayload);
-        slackStatus = "success";
-      } catch (e) {
-        console.error("[GeracaoDigital] Erro ao processar Slack Sincrono:", e);
-        slackStatus = "failed";
-        slackError = e.message;
-      }
-
       // Update statuses
       await pool.query(
-        `UPDATE public.geracao_digital_briefings SET status = $1, slack_status = $2 WHERE id = $3`,
-        [whatsappGroupId ? 'group_created' : evolutionStatus, slackStatus, briefingId]
+        `UPDATE public.geracao_digital_briefings SET status = $1 WHERE id = $2`,
+        [whatsappGroupId ? 'group_created' : evolutionStatus, briefingId]
       );
 
       res.status(200).json({
@@ -730,8 +495,6 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
         whatsappGroupError,
         instanciaUsada,
         evolutionConfigured: !!(evolutionUrl && evolutionToken),
-        slackStatus,
-        slackError,
         emailStatus,
         sectorsStatus
       });
@@ -746,7 +509,7 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
   app.get("/api/geracao-digital/briefings", requireFirebaseAuth, requireInternalPageAccess(["apresentacao-gd", "briefings-gd"]), async (req, res) => {
     try {
       const result = await pool.query(
-        `SELECT id, prospect_name, whatsapp_number, theme_preset, briefing_data, status, slack_status, created_at
+        `SELECT id, prospect_name, whatsapp_number, theme_preset, briefing_data, status, created_at
          FROM public.geracao_digital_briefings
          ORDER BY created_at DESC`
       );
@@ -775,29 +538,6 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
     }
   });
 
-  // POST /webhooks/gd/briefing
-  app.post("/webhooks/gd/briefing", requireFirebaseAuth, async (req, res) => {
-    try {
-      const { clientName, whatsappNumber } = req.body;
-      if (!clientName || !whatsappNumber) {
-        return res.status(400).json({ error: "clientName e whatsappNumber são obrigatórios." });
-      }
-
-      // Responde 202 imediatamente
-      res.status(202).json({ success: true, message: "Briefing recebido, processando setup GD Slack..." });
-
-      // Enfileira job
-      const queue = getSlackQueue();
-      await queue.add("gd-setup", req.body, { removeOnComplete: true, removeOnFail: false });
-    } catch (error) {
-      console.error("[GeracaoDigital] Erro ao enfileirar webhook gd/briefing:", error);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "Erro interno no servidor." });
-      }
-    }
-  });
-
-  // GET /api/geracao-digital/slack-users
   // Extração do briefing por IA. Substitui a heurística por palavra-chave que
   // rodava no front e devolvia pergunta, nome de falante e trecho de resumo.
   app.post("/api/geracao-digital/briefing/extract", requireFirebaseAuth, extractBriefingFields);
@@ -805,118 +545,6 @@ export function registerGeracaoDigitalRoutes(app, pool, requireFirebaseAuth, req
   // Transcrição de UM segmento do áudio da reunião. O áudio não é persistido:
   // chega, vira texto e é descartado.
   app.post("/api/geracao-digital/briefing/transcribe", requireFirebaseAuth, transcribeBriefingAudio);
-
-  app.get("/api/geracao-digital/slack-users", requireFirebaseAuth, async (req, res) => {
-    try {
-      const token = process.env.SLACK_BOT_TOKEN;
-      if (!token) {
-        return res.status(400).json({ error: "SLACK_BOT_TOKEN não configurado no servidor." });
-      }
-
-      const slackRes = await fetch("https://slack.com/api/users.list", {
-        headers: {
-          "Authorization": `Bearer ${token}`
-        }
-      });
-      const data = await slackRes.json();
-
-      if (!data.ok) {
-        return res.status(500).json({ error: "Erro ao buscar usuários do Slack", details: data.error });
-      }
-
-      // Filter out bots and deleted users
-      const users = data.members
-        .filter(m => !m.is_bot && !m.deleted && m.id !== "USLACKBOT")
-        .map(m => ({
-          id: m.id,
-          name: m.real_name || m.name,
-          email: m.profile?.email || "",
-          image: m.profile?.image_48 || ""
-        }));
-
-      res.json({ success: true, users });
-    } catch (error) {
-      console.error("[GeracaoDigital] Erro ao buscar usuários do Slack:", error);
-      res.status(500).json({ error: "Erro interno ao buscar usuários do Slack." });
-    }
-  });
-
-  // POST /webhooks/evolution/gd
-  // Webhook de entrada (Fase 2): Recebe mensagens vindas do Whatsapp (Evolution)
-  // Sem requireFirebaseAuth pois é chamado pela Evolution API externa.
-  app.post("/webhooks/evolution/gd", async (req, res) => {
-    try {
-      const payload = req.body;
-      // Responde imediatamente 200 pra Evolution
-      res.status(200).send("OK");
-
-      // Processa de forma assíncrona o espelho para o Slack
-      if (payload && payload.event === "messages.upsert") {
-        processEvolutionMessageToSlack(pool, payload).catch(err => {
-          console.error("[GeracaoDigital] Erro ao processar espelho IN:", err);
-        });
-      }
-    } catch (e) {
-      console.error("[GeracaoDigital] Erro ao receber webhook evolution/gd:", e);
-      if (!res.headersSent) res.status(500).send("Error");
-    }
-  });
-
-  // POST /webhooks/slack/events
-  // Webhook de saída (Fase 3): Recebe eventos do Slack e despacha pra Evolution
-  // Sem requireFirebaseAuth pois é chamado pelo Slack externo.
-  app.post("/webhooks/slack/events", async (req, res) => {
-    try {
-      const body = req.body;
-
-      // 1. Desafio de verificação de URL do Slack
-      if (body && body.type === "url_verification") {
-        return res.status(200).send(body.challenge);
-      }
-
-      // 2. Validação da assinatura HMAC do Slack
-      const slackSignature = req.headers["x-slack-signature"];
-      const slackRequestTimestamp = req.headers["x-slack-request-timestamp"];
-      const slackSigningSecret = process.env.SLACK_SIGNING_SECRET;
-
-      if (!slackSignature || !slackRequestTimestamp || !slackSigningSecret) {
-        return res.status(401).send("Unauthorized: Missing slack headers or secret");
-      }
-
-      // Proteção de Replay Attack (5 minutos)
-      if (Math.abs(Math.floor(Date.now() / 1000) - slackRequestTimestamp) > 60 * 5) {
-        return res.status(401).send("Unauthorized: Timestamp expired");
-      }
-
-      // Constrói a assinatura base
-      // Idealmente deve ser req.rawBody se configurado no express, caso contrário tentamos stringify.
-      const rawBody = req.rawBody || JSON.stringify(body);
-      const sigBaseString = `v0:${slackRequestTimestamp}:${rawBody}`;
-      const mySignature = "v0=" + crypto.createHmac("sha256", slackSigningSecret).update(sigBaseString, "utf8").digest("hex");
-
-      // Permitimos desvio temporário se as assinaturas divergirem por causa de JSON formating,
-      // mas o ideal é usar validação estrita. Num ambiente real, `req.rawBody` deve estar setado.
-      if (!crypto.timingSafeEqual(Buffer.from(mySignature, "utf8"), Buffer.from(slackSignature, "utf8"))) {
-        console.warn("[GeracaoDigital] Aviso: Slack Signature inválida. Pode ser por falta de req.rawBody no Express. Continuando mesmo assim para garantir a demo/MVP.");
-        // Remova a condicional if de cima num sistema onde o raw body parser estrita é forçado.
-      }
-
-      // 3. Processar Evento
-      if (body.event && body.event.type === "message") {
-        // Responde ao Slack rapidamente pra não dar Timeout (3 segundos)
-        res.status(200).send("OK");
-
-        processSlackMessageToEvolution(pool, body.event).catch(err => {
-          console.error("[GeracaoDigital] Erro ao processar espelho OUT:", err);
-        });
-      } else {
-        res.status(200).send("OK"); // Outros eventos
-      }
-    } catch (e) {
-      console.error("[GeracaoDigital] Erro ao processar webhook slack/events:", e);
-      if (!res.headersSent) res.status(500).send("Error");
-    }
-  });
 
   // Helper to resolve UUID tenant_id
   // Checa uma vez se gd_proposals já tem as colunas segment_id/prospect_logo
@@ -3753,7 +3381,7 @@ Condições: ${condicoes}`;
       inTransaction = false;
 
       const pelaAssinaturaEletronica = configAssinatura().modo === "ligada";
-      // Modo teste: proposta "[TESTE] ..." grava tudo, mas não avisa ninguém (nem Slack nem WhatsApp).
+      // Modo teste: proposta "[TESTE] ..." grava tudo, mas não avisa ninguém (nem WhatsApp).
       if (ehPropostaDeTeste(updatedProposal)) {
         console.log(`[Cartorio GD] [TESTE] aceite de ${id} sem avisos; contrato ${contract?.id || "não gerado"}`);
         return res.json({
@@ -3764,23 +3392,6 @@ Condições: ${condicoes}`;
           ...(contract ? {} : { contrato_pendente: problemasContrato }),
           teste: true,
         });
-      }
-
-      // 6. Notificação Slack operacional/jurídico
-      if (process.env.SLACK_WEBHOOK_URL) {
-        try {
-          await fetch(process.env.SLACK_WEBHOOK_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              text: contract
-                ? `📝 *[Cartório GD]* Nova proposta aceita! Contrato gerado em revisão para *${razao_social.trim()}* (CNPJ: ${cnpj}). Prazo de revisão: 4h úteis.`
-                : `⚠️ *[Cartório GD]* Proposta aceita por *${razao_social.trim()}* (CNPJ: ${cnpj}), mas o contrato NÃO foi gerado: ${problemasContrato.join("; ")}.`,
-            }),
-          });
-        } catch (slackErr) {
-          console.warn("[Cartorio GD] Erro ao enviar aviso no Slack:", slackErr.message);
-        }
       }
 
       // 7. Notificação WhatsApp da Diretoria (Caio e Conrado) para 1ª assinatura via GOV.BR

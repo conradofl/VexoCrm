@@ -3517,7 +3517,7 @@ export function registerChatbotRoutes(app, deps) {
           horaReal: messageData.messageTimestamp,
           chegada: new Date(startTime).toISOString(),
         });
-        // Alerta no Slack quando a Evolution começa a entregar com atraso (services/inboundDelayAlert.js). Nunca lança.
+        // Alerta no WhatsApp do Conrado quando a Evolution começa a entregar com atraso (services/inboundDelayAlert.js). Nunca lança.
         void registrarIdadeDaEntrada({ clientId, idadeMs: atrasoEntregaMs });
       }
     }

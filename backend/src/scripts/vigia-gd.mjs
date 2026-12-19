@@ -6,7 +6,7 @@
  * Script do Vigia da Geração Digital & Vexo OS.
  * Realiza a leitura autenticada dos estados dos clientes via rota /api/gd/clientes/vigia,
  * calcula o tempo de permanência em relação ao SLA de cada estado e classifica gargalos.
- * Gera briefings humanizados via GoClaw (Gemini 3 Flash) e despacha via Slack e WhatsApp.
+ * Gera briefings humanizados via GoClaw (Gemini 3 Flash) e despacha no WhatsApp.
  *
  * Uso:
  *   node backend/src/scripts/vigia-gd.mjs
@@ -20,7 +20,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { sendSlackMessage } from "../services/trelloSlackReporter.js";
 import { sendTextMessageViaEvolution } from "../services/evolution.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -418,7 +417,7 @@ export function gerarPromptGoClaw({ relatorio, periodo }) {
 
   const system = [
     "Você é o Vigia Operacional da Geração Digital & Vexo OS.",
-    "Seu papel é emitir um briefing executivo, ágil e conversado sobre o status da carteira de clientes GD para envio direto no Slack e WhatsApp da diretoria (Conrado e Caio).",
+    "Seu papel é emitir um briefing executivo, ágil e conversado sobre o status da carteira de clientes GD para envio direto no WhatsApp da diretoria (Conrado e Caio).",
     "Diretrizes obrigatórias:",
     "1. Tom de voz direto, profissional, assertivo e sem floreios ou enrolações.",
     "2. Se houver demandas ATRASADAS ou em ALERTA, aponte exatamente quem deve ser cobrado (Cliente, Equipe GD ou Caio), qual é a empresa e há quanto tempo está no estado.",
@@ -553,20 +552,16 @@ export async function gerarBriefingGoClaw({
 }
 
 /**
- * Despacha o briefing do Vigia para o Slack (#01-ops-geral) e WhatsApp (Evolution API).
+ * Despacha o briefing do Vigia no WhatsApp (Evolution API).
  */
 export async function despacharVigia({
   briefingTexto,
   relatorio,
   dryRun = true,
   periodo = "checkin",
-  slackSender = sendSlackMessage,
   evolutionSender = sendTextMessageViaEvolution,
   config = {},
 }) {
-  const slackChannel = config.slackChannel || process.env.GD_VIGIA_SLACK_CHANNEL || "01-ops-geral";
-  const slackToken = config.slackToken || process.env.SLACK_BOT_TOKEN;
-
   const rawWhatsapp = config.whatsappNumbers != null
     ? config.whatsappNumbers
     : (process.env.GD_VIGIA_WHATSAPP_NUMBERS || "");
@@ -579,11 +574,6 @@ export async function despacharVigia({
   if (dryRun) {
     return {
       dryRun: true,
-      slack: {
-        enviado: false,
-        canal: slackChannel,
-        motivo: "dry-run ativo (--dispatch não fornecido)",
-      },
       whatsapp: {
         enviado: false,
         destinatarios: whatsappNumbers,
@@ -593,27 +583,7 @@ export async function despacharVigia({
     };
   }
 
-  // 1. Despacho real para o Slack
-  const slackResult = { canal: slackChannel, enviado: false };
-  if (!slackToken) {
-    slackResult.erro = "SLACK_BOT_TOKEN não configurado no ambiente.";
-    console.warn(`[Vigia Slack] Não enviado: ${slackResult.erro}`);
-  } else {
-    try {
-      const resp = await slackSender({
-        text: briefingTexto,
-        channel: slackChannel,
-        token: slackToken,
-      });
-      slackResult.enviado = true;
-      slackResult.resposta = resp;
-    } catch (err) {
-      slackResult.erro = err.message;
-      console.error(`[Vigia Slack] Erro ao enviar para #${slackChannel}:`, err.message);
-    }
-  }
-
-  // 2. Despacho real para o WhatsApp via Evolution
+  // Despacho real para o WhatsApp via Evolution
   const whatsappResults = [];
   if (whatsappNumbers.length === 0) {
     console.warn("[Vigia WhatsApp] Nenhum destinatário válido configurado em GD_VIGIA_WHATSAPP_NUMBERS.");
@@ -645,7 +615,6 @@ export async function despacharVigia({
 
   return {
     dryRun: false,
-    slack: slackResult,
     whatsapp: {
       enviado: whatsappResults.some((r) => r.enviado),
       destinatarios: whatsappResults,
@@ -911,10 +880,9 @@ async function main() {
 
   if (!isDispatch) {
     console.log("ℹ️  Modo DRY-RUN ativo. Nenhuma mensagem foi despachada para canais externos.");
-    console.log("   Para realizar o envio real para Slack e WhatsApp, execute com a flag --dispatch.");
+    console.log("   Para realizar o envio real no WhatsApp, execute com a flag --dispatch.");
   } else {
     console.log("🚀 Resultado do Despacho:");
-    console.log(`• Slack:    ${resultado.despacho.slack.enviado ? "✅ Enviado" : `❌ Falhou (${resultado.despacho.slack.erro || "não enviado"})`}`);
     const zapTotal = resultado.despacho.whatsapp.destinatarios?.length || 0;
     const zapSucesso = resultado.despacho.whatsapp.destinatarios?.filter((d) => d.enviado).length || 0;
     console.log(`• WhatsApp: ${zapSucesso}/${zapTotal} enviados com sucesso.`);

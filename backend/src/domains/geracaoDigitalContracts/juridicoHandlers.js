@@ -1,11 +1,12 @@
 // Envio do contrato para o setor jurídico.
 //
-// Fluxo: gera o PDF (mesma fonte do download), sobe no canal do Slack do
-// jurídico e avisa no WhatsApp. O jurídico revisa e assina com a ferramenta
-// própria dele — o sistema não assina nada.
+// Fluxo: gera o PDF (mesma fonte do download) e avisa o jurídico no WhatsApp com
+// o link do contrato. O jurídico revisa e assina com a ferramenta própria dele;
+// o sistema não assina nada.
 //
 // Config por tenant fica em tenant_modules.config.gd.juridico:
-//   { slack_channel_id, whatsapp_number, evolution_instance }
+//   { whatsapp_number, evolution_instance }
+// (uma chave antiga slack_channel_id pode existir no banco: fica guardada, ninguém lê.)
 import { pgDatabasePool as db } from "../../services/database.js";
 import { resolveTenantUuid } from "./tenantResolver.js";
 import { sendError } from "../../services/httpInfra.js";
@@ -15,8 +16,6 @@ import { extractEvolutionInstanceSlug, sendTextMessageViaEvolution, sendTextViaE
 import { buildContractPdfBuffer } from "./contractHandlers.js";
 import { resolveCandidateEvolutionInstances } from "./contractEvolutionResolver.js";
 import { INSTANCIA_JURIDICO_SEM_ENV, instanciaGdDoEnv } from "../../services/defaultInstances.js";
-
-const SLACK_API = "https://slack.com/api";
 
 export async function getTenantContratadaConfig(tenantId) {
   const { contratada } = await readGdConfig(tenantId);
@@ -57,7 +56,6 @@ export async function getJuridicoSettings(req, res) {
     res.json({
       success: true,
       data: {
-        slack_channel_id: juridico.slack_channel_id || "",
         whatsapp_number: juridico.whatsapp_number || "",
         evolution_instance: juridico.evolution_instance || "",
         contratada,
@@ -74,7 +72,6 @@ export async function saveJuridicoSettings(req, res) {
     const tenantId = await resolveTenantUuid(req, res);
     if (!tenantId) return;
     const {
-      slack_channel_id,
       whatsapp_number,
       evolution_instance,
       contratada: reqContratada,
@@ -100,7 +97,7 @@ export async function saveJuridicoSettings(req, res) {
       gd: {
         ...(config.gd || {}),
         juridico: {
-          slack_channel_id: String(slack_channel_id ?? currentJuridico.slack_channel_id ?? "").trim(),
+          ...currentJuridico,
           whatsapp_number: String(whatsapp_number ?? currentJuridico.whatsapp_number ?? "").trim(),
           evolution_instance: String(evolution_instance ?? currentJuridico.evolution_instance ?? "").trim(),
         },
@@ -160,74 +157,6 @@ export async function listEvolutionInstances(req, res) {
   }
 }
 
-// O Slack recusa postar em canal onde o app não é membro (not_in_channel). Em
-// canal PÚBLICO o próprio bot entra sozinho — evita ter que convidar na mão a
-// cada canal novo. Em canal privado isso não funciona: aí o convite é manual.
-async function ensureBotInChannel({ token, channelId }) {
-  try {
-    const r = await fetch(`${SLACK_API}/conversations.join`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json; charset=utf-8",
-      },
-      body: JSON.stringify({ channel: channelId }),
-    });
-    const data = await r.json();
-    if (!data.ok && data.error !== "already_in_channel" && data.error !== "is_archived") {
-      // Canal privado / falta de escopo: segue mesmo assim — o upload dirá o motivo real.
-      console.warn("[juridico] conversations.join falhou:", data.error);
-    }
-  } catch (e) {
-    console.warn("[juridico] conversations.join erro:", e?.message || e);
-  }
-}
-
-// Upload do PDF no Slack (fluxo atual: getUploadURLExternal -> PUT -> complete).
-async function uploadPdfToSlack({ token, channelId, filename, buffer, comment }) {
-  await ensureBotInChannel({ token, channelId });
-  const urlRes = await fetch(`${SLACK_API}/files.getUploadURLExternal`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: new URLSearchParams({ filename, length: String(buffer.length) }),
-  });
-  const urlData = await urlRes.json();
-  if (!urlData.ok) throw new Error(`Slack getUploadURLExternal: ${urlData.error}`);
-
-  const putRes = await fetch(urlData.upload_url, { method: "POST", body: buffer });
-  if (!putRes.ok) throw new Error(`Slack upload falhou (HTTP ${putRes.status})`);
-
-  const completeRes = await fetch(`${SLACK_API}/files.completeUploadExternal`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json; charset=utf-8",
-    },
-    body: JSON.stringify({
-      files: [{ id: urlData.file_id, title: filename }],
-      channel_id: channelId,
-      initial_comment: comment,
-    }),
-  });
-  const completeData = await completeRes.json();
-  if (!completeData.ok) {
-    // Traduz os erros mais comuns do Slack para algo acionável na tela.
-    const dicas = {
-      not_in_channel:
-        "O app do Slack não está no canal do jurídico. Se o canal for privado, convide o app nele (/invite @app). Se for público, o app precisa do escopo channels:join.",
-      channel_not_found:
-        "Canal do Slack não encontrado. Confira o ID em 'Destino do Jurídico' (está na URL do canal, ex: C0BHT4FDY4E).",
-      missing_scope:
-        "O app do Slack não tem permissão para enviar arquivos. Adicione o escopo files:write (e channels:join) e reinstale o app.",
-      invalid_auth: "Token do Slack inválido no servidor (SLACK_BOT_TOKEN).",
-    };
-    throw new Error(dicas[completeData.error] || `Slack: ${completeData.error}`);
-  }
-}
-
 async function sendWhatsapp({ number, text, instance }) {
   const status = await sendTextViaEvolutionUrl({
     url: process.env.GD_EVOLUTION_URL,
@@ -247,7 +176,6 @@ export async function sendContractToJuridico(req, res) {
     const { id } = req.params;
 
     const { juridico } = await readGdConfig(tenantId);
-    const channelId = juridico.slack_channel_id;
 
     let built;
     try {
@@ -269,52 +197,13 @@ export async function sendContractToJuridico(req, res) {
       `• Prazo: ${dados.prazo_dias || "-"} dias\n` +
       `Revisar e enviar ao cliente para assinatura.`;
 
-    if (channelId && process.env.SLACK_BOT_TOKEN) {
-      try {
-        await uploadPdfToSlack({
-          token: process.env.SLACK_BOT_TOKEN,
-          channelId,
-          filename: `contrato-${empresa.replace(/[^\w\-]+/g, "-").toLowerCase()}.pdf`,
-          buffer: pdfData,
-          comment: resumo,
-        });
-
-        // ETAPA 2: Mensagem SEPARADA enviada logo abaixo do contrato
-        const nomeEmpresa = (dados.razao_social || dados.empresa || "").trim() || "Empresa não informada";
-        const nomeCliente = (dados.representante || dados.cliente || "").trim() || "Cliente não informado";
-        const whatsappCliente = (dados.telefone || dados.telefone2 || dados.whatsapp || "").trim() || "WhatsApp não informado";
-
-        const mensagemDadosDetalhados =
-          `📋 *Dados do Cliente (Contrato)*\n` +
-          `• *Empresa:* ${nomeEmpresa}\n` +
-          `• *Cliente:* ${nomeCliente}\n` +
-          `• *WhatsApp:* ${whatsappCliente}`;
-
-        try {
-          await fetch(`${SLACK_API}/chat.postMessage`, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${process.env.SLACK_BOT_TOKEN}`,
-              "Content-Type": "application/json; charset=utf-8",
-            },
-            body: JSON.stringify({
-              channel: channelId,
-              text: mensagemDadosDetalhados,
-            }),
-          });
-        } catch (slackMsgErr) {
-          console.warn("[sendContractToJuridico] Erro ao enviar mensagem de dados no Slack:", slackMsgErr?.message || slackMsgErr);
-        }
-      } catch (slackErr) {
-        console.warn("[sendContractToJuridico] Falha ao enviar para o Slack:", slackErr?.message || slackErr);
-      }
-    } else {
-      console.log("[sendContractToJuridico] Slack não configurado, pulando envio Slack e priorizando WhatsApp.");
-    }
-
     const pdfUrl = `https://crm.vexoia.com/api/gd/contracts/${id}/pdf`;
+    // Os dados de contato do cliente iam numa mensagem à parte no Slack; agora vão no mesmo aviso do WhatsApp
+    // (Conrado, 19/12/2026: "as mensagens sempre por whats"). Só jurídico e diretoria recebem; nunca o cliente.
+    const whatsappCliente = (dados.telefone || dados.telefone2 || dados.whatsapp || "").trim() || "não informado";
     const mensagemWhatsApp =
-      `${resumo}\n\n` +
+      `${resumo}\n` +
+      `• WhatsApp do cliente: ${whatsappCliente}\n\n` +
       `👉 *Visualizar / Baixar Contrato para Revisão:*\n` +
       `${pdfUrl}`;
 
@@ -410,7 +299,7 @@ export async function sendContractToJuridico(req, res) {
       [id, tenantId]
     );
 
-    res.json({ success: true, slack: channelId ? "sent" : "skipped", whatsapp: "sent" });
+    res.json({ success: true, whatsapp: "sent" });
   } catch (error) {
     console.error("[sendContractToJuridico] Error:", error);
     if (!res.headersSent) {

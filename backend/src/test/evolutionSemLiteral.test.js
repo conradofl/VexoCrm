@@ -21,8 +21,8 @@ describe("Evolution sem valor escrito no código", () => {
     expect(fontes.filter(([, s]) => s.includes("vexo-evolution-api.")).map(([p]) => p)).toEqual([]);
   });
 
-  it("evolution.js, heloisaEngine.js e slackMirrorIn.js não caem numa chave literal", () => {
-    for (const p of ["services/evolution.js", "domains/goclaw/heloisaEngine.js", "geracaoDigital/slackMirrorIn.js"]) {
+  it("evolution.js e heloisaEngine.js não caem numa chave literal", () => {
+    for (const p of ["services/evolution.js", "domains/goclaw/heloisaEngine.js"]) {
       const s = fontes.find(([nome]) => nome === p)[1];
       expect(s, p).not.toMatch(/(EVOLUTION_API_KEY|EVOLUTION_GLOBAL_KEY|GD_EVOLUTION_TOKEN)\)?\s*\|\|\s*\n?\s*"[A-Za-z0-9]{20,}"/);
     }

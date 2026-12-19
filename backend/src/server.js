@@ -88,16 +88,13 @@ import { registerEventosRoutes } from "./domains/eventos/routes.js";
 import { registerWebhooksRoutes } from "./webhooks/routes.js";
 import { startFollowupWorker, pauseFollowupWorker, stopFollowupWorker } from "./followup/worker.js";
 import { startRagWorker, pauseRagWorker, stopRagWorker } from "./rag/worker.js";
-import { startSlackWorker, pauseSlackWorker, stopSlackWorker } from "./geracaoDigital/slackWorker.js";
 import { startAutomationEngine, stopAutomationEngine } from "./followup/automationEngine.js";
 import { closeFollowupQueue } from "./followup/queue.js";
 import { closeRagQueue } from "./rag/queue.js";
-import { closeSlackQueue } from "./geracaoDigital/slackQueue.js";
 import { startDueDispatchScheduler, stopDueDispatchScheduler } from "./campaign/dueDispatchScheduler.js";
 import { startEtapaAtrasadaScheduler, stopEtapaAtrasadaScheduler } from "./campaign/etapaAtrasadaFila.js";
 import { startPrazoRespostaScheduler, stopPrazoRespostaScheduler } from "./campaign/prazoResposta.js";
 import { startVigiaEtapaScheduler, stopVigiaEtapaScheduler } from "./campaign/vigiaEtapa.js";
-import { stopTrelloSlackScheduler } from "./services/trelloSlackScheduler.js";
 import { CAMINHO_WEBHOOK_AUTENTIQUE } from "./domains/geracaoDigitalContracts/webhookRoutes.js";
 import { startAssinaturaScheduler, stopAssinaturaScheduler } from "./domains/geracaoDigitalContracts/assinaturaService.js";
 import { startGdVigiaScheduler, stopGdVigiaScheduler } from "./services/gdVigiaScheduler.js";
@@ -783,12 +780,9 @@ function startBackgroundServices() {
   startPrazoRespostaScheduler({ pool: pgDatabasePool });
   // Vigia da etapa (campaign/vigiaEtapa.js): lead respondeu e a próxima etapa não saiu em 15 min -> aviso no WhatsApp.
   startVigiaEtapaScheduler({ pool: pgDatabasePool });
-  // Relatório diário do Trello (09h00 e 18h00) segue desarmado desde 24/11/2026 para economia de tokens:
-  // sai só sob demanda, quando pedido à Heloísa.
   // Tião (Vigia de Prazos GD) religado em 30/11/2026 com o "pode" do Conrado: 09h00 e 18h00, dias úteis,
-  // só avisa a equipe (Slack + GD_VIGIA_WHATSAPP_NUMBERS) e respeita GD_VIGIA_SCHEDULE_ENABLED.
+  // só avisa a equipe no WhatsApp (GD_VIGIA_WHATSAPP_NUMBERS) e respeita GD_VIGIA_SCHEDULE_ENABLED.
   // Não gasta IA quando GOCLAW_GATEWAY_TOKEN não está no ambiente (usa o resumo fixo).
-  console.log("[daily-reports] Relatório Trello 09h00/18h00 DESARMADO (sob demanda). Tião (Vigia GD) segue GD_VIGIA_SCHEDULE_ENABLED.");
   startGdVigiaScheduler();
   startGdBriefingReminderScheduler();
   startTrafficCollectorScheduler();
@@ -813,11 +807,10 @@ function startBackgroundServices() {
   whatsappSessionManager.restorePersistedSession().catch((error) => {
     console.error("whatsapp startup restore error:", error);
   });
-  // BullMQ worker do módulo de follow-up e gd-slack
+  // BullMQ worker do módulo de follow-up e do RAG
   if (process.env.REDIS_URL || process.env.REDIS_HOST) {
     startFollowupWorker();
     startRagWorker();
-    startSlackWorker();
   } else {
     console.warn("[workers] REDIS_URL/REDIS_HOST não configurado — workers não iniciados.");
   }
@@ -903,7 +896,7 @@ async function gracefulShutdown(signal) {
         stopVigiaEtapaScheduler();
         stopAutomationEngine();
         stopAgentRecoverySweeper();
-        await Promise.allSettled([pauseFollowupWorker(), pauseRagWorker(), pauseSlackWorker()]);
+        await Promise.allSettled([pauseFollowupWorker(), pauseRagWorker()]);
         console.log(`[server] [etapa 1] novos trabalhos pausados e schedulers encerrados (${Date.now() - shutdownStart}ms).`);
       },
       // ── ETAPA 2 (em paralelo com a 3): passo em voo do lote termina e é registrado
@@ -947,13 +940,12 @@ async function gracefulShutdown(signal) {
       },
       // ── ETAPA 5: workers BullMQ, filas, Redis e, por último, o pool Postgres
       fecharInfra: async () => {
-        stopTrelloSlackScheduler();
         stopGdVigiaScheduler();
         stopAssinaturaScheduler();
         stopGdBriefingReminderScheduler();
         stopTrafficCollectorScheduler();
-        await Promise.allSettled([stopFollowupWorker(), stopRagWorker(), stopSlackWorker()]);
-        await Promise.allSettled([closeFollowupQueue(), closeRagQueue(), closeSlackQueue()]);
+        await Promise.allSettled([stopFollowupWorker(), stopRagWorker()]);
+        await Promise.allSettled([closeFollowupQueue(), closeRagQueue()]);
         await Promise.allSettled([closeRedisChat()]);
         await shutdownPgPool();
         console.log(`[server] [etapa 5] workers, filas, Redis e pool Postgres encerrados (${Date.now() - shutdownStart}ms).`);

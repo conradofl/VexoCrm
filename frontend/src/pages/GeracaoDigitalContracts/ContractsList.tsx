@@ -281,7 +281,7 @@ export function ContractsList({ isVexoCommercial = false }: { isVexoCommercial?:
     );
   }
 
-  // Envia o PDF para o canal do jurídico no Slack + aviso no WhatsApp.
+  // Avisa o jurídico no WhatsApp com o link do PDF.
   const handleEnviarJuridico = (contract: any) => {
     const empresa = contract.dados?.razao_social || "este contrato";
     if (!window.confirm(`Enviar o contrato de "${empresa}" para o jurídico revisar?`)) return;

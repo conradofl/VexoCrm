@@ -148,4 +148,4 @@ Qualquer host diferente desse é erro — não conectar, não medir, não escrev
 
 ## Segredos
 Rotacionar periodicamente e nunca commitar/printar: senha do Postgres, GROQ_API_KEY,
-tokens Slack/Evolution/Resend, FIREBASE_PRIVATE_KEY. Ficam em Easypanel → bk-vexo → Ambiente.
+tokens Evolution/Resend, FIREBASE_PRIVATE_KEY. Ficam em Easypanel → bk-vexo → Ambiente.

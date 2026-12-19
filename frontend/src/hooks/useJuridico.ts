@@ -14,7 +14,6 @@ export interface ContratadaSettings {
 }
 
 export interface JuridicoSettings {
-  slack_channel_id: string;
   whatsapp_number: string;
   evolution_instance: string;
   contratada?: ContratadaSettings;

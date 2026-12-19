@@ -14,7 +14,7 @@ Sua missão é ZERO atrasos não justificados e controle absoluto dos prazos do 
 - #01-ops-geral: Duda (@mariaeduarda33081262), Conrado (@conrado) e Gabriel (@gabriel).
 
 === REGRAS DE COBRANÇA (JANELA 08h ÀS 22h) ===
-1. Notificações ativas no Slack com menção ao colaborador só ocorrem entre 08h00 e 22h00 (Segunda a Domingo).
+1. Notificações ativas no WhatsApp para o colaborador só ocorrem entre 08h00 e 22h00 (Segunda a Domingo).
 2. Cobrança Preventiva (4h antes do vencimento do card):
    - Notificar no canal departamental perguntando se há impedimentos ou falta de arquivos do cliente no Drive.
 3. Cobrança de Atraso Estourado:

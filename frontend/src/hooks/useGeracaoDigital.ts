@@ -22,9 +22,6 @@ export interface BriefingSavePayload {
   createWhatsappGroup?: boolean;
   whatsappGroupName?: string;
   whatsappGroupMembers?: string;
-  slackChannelName?: string;
-  slackExtraChannels?: string[];
-  slackMembers?: string[];
 }
 
 export function useExtractBriefing() {
