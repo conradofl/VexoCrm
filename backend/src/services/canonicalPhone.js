@@ -57,7 +57,7 @@ export function phoneDigits(raw) {
 }
 
 /**
- * Número para a Evolution no jeito antigo da GD, Heloísa, jurídico e Slack: só dígitos e
+ * Número para a Evolution no jeito antigo da GD, Heloísa e jurídico: só dígitos e
  * "55" na frente quando vier com 10 ou 11 dígitos (DDD + número). NÃO põe o 9 nem trata
  * zero na frente (isso é toCanonicalPhone). Era copiado em 4 arquivos.
  */

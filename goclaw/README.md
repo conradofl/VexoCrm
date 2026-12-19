@@ -4,7 +4,7 @@ Arquitetura de agentes autônomos construída sobre o runtime **GoClaw** (Golang
 
 ---
 
-## 🏗️ As 4 Lanes Operacionais (100% WhatsApp · Zero Slack)
+## 🏗️ As 4 Lanes Operacionais (100% WhatsApp)
 
 1. **Lane Maestro (COO de IA)**:
    - **Modelo**: `gemini/gemini-3-flash-preview` (fallback Groq)
@@ -46,19 +46,6 @@ O binário pré-compilado oficial do GoClaw para Linux é distribuído via Forge
 curl -fsSL https://git.goclaw.org/roelfdiedericks/goclaw/releases/download/v0.1.21/goclaw_0.1.21_linux_amd64.tar.gz -o goclaw.tar.gz
 tar -xzf goclaw.tar.gz
 ./goclaw
-```
-
-### Opção 3: Conector Trello ↔ Slack Integrado (Node.js)
-Para disparar a auditoria diária do Trello e despachar direto para o Slack `#01-ops-geral`:
-```bash
-# Auditoria Matinal (09h00)
-node backend/src/scripts/trello-slack-daily-reporter.mjs --morning
-
-# Auditoria Vespertina (18h00)
-node backend/src/scripts/trello-slack-daily-reporter.mjs --evening
-
-# Simulação / Teste sem envio real (Dry-run)
-node backend/src/scripts/trello-slack-daily-reporter.mjs --morning --dry-run
 ```
 
 ---

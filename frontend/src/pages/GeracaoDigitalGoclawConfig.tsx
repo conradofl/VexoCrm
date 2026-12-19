@@ -139,7 +139,7 @@ const LANES_METADATA = [
   {
     key: "gomes",
     nome: "Gomes (Cartório & Contratos)",
-    descricao: "Emissão autônoma de propostas e minutas contratuais da GD. Publica no grupo PASTA do WhatsApp e notifica Caio no privado (Zero Slack).",
+    descricao: "Emissão autônoma de propostas e minutas contratuais da GD. Publica no grupo PASTA do WhatsApp e notifica Caio no privado.",
     tag: "Cartório & Contratos",
     cor: "emerald",
   },
@@ -181,7 +181,7 @@ const LANES_METADATA = [
   {
     key: "demandas_cron",
     nome: "Tião (Vigia de Prazos GD)",
-    descricao: "Confere os prazos dos clientes às 09h00 e às 18h00 (dias úteis) e avisa só a equipe, no Slack e no WhatsApp. Nunca escreve para cliente.",
+    descricao: "Confere os prazos dos clientes às 09h00 e às 18h00 (dias úteis) e avisa só a equipe, no WhatsApp. Nunca escreve para cliente.",
     tag: "Automação Cron",
     cor: "amber",
   },

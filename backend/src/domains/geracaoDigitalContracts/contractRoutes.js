@@ -39,7 +39,7 @@ export function registerContractRoutes(app) {
   // registro das rotas acontece antes — passar o valor capturaria null.
   const guardContratoVexo = makeVexoCommercialRowGuard(() => pgDatabasePool, "gd_contracts");
 
-  // Jurídico: configuração (canal do Slack + WhatsApp + instância) e envio.
+  // Jurídico: configuração (WhatsApp + instância) e envio.
   app.get("/api/gd/juridico-settings", requireFirebaseAuth, getJuridicoSettings);
   app.put("/api/gd/juridico-settings", requireFirebaseAuth, saveJuridicoSettings);
   app.get("/api/gd/evolution-instances", requireFirebaseAuth, listEvolutionInstances);

@@ -101,7 +101,7 @@ vi.mock("@/hooks/useJuridico", async (importOriginal) => {
   return {
     ...actual,
     useSendContractToJuridico: () => ({ mutate: vi.fn(), isPending: false }),
-    useJuridicoSettings: () => ({ data: { slackChannel: "", whatsappPhone: "" }, isLoading: false }),
+    useJuridicoSettings: () => ({ data: { whatsappPhone: "" }, isLoading: false }),
     useSaveJuridicoSettings: () => ({ mutate: vi.fn(), isPending: false }),
   };
 });

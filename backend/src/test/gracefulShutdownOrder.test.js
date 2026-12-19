@@ -3,9 +3,7 @@ import { startCampaignScheduler, stopCampaignScheduler } from "../campaign/sched
 import { stopDueDispatchScheduler } from "../domains/campaigns/routes.js";
 import { startAutomationEngine, stopAutomationEngine } from "../followup/automationEngine.js";
 import { pauseFollowupWorker, stopFollowupWorker } from "../followup/worker.js";
-import { pauseSlackWorker, stopSlackWorker } from "../geracaoDigital/slackWorker.js";
 import { closeFollowupQueue } from "../followup/queue.js";
-import { closeSlackQueue } from "../geracaoDigital/slackQueue.js";
 import { closeRedisChat } from "../hardcoded-chatbot.js";
 
 describe("Ordem Obrigatória do Shutdown Gracioso", () => {
@@ -27,13 +25,10 @@ describe("Ordem Obrigatória do Shutdown Gracioso", () => {
   it("workers BullMQ expõem métodos de pause e stop assíncronos e toleram chamadas sem worker instanciado", async () => {
     await expect(pauseFollowupWorker()).resolves.toBeUndefined();
     await expect(stopFollowupWorker()).resolves.toBeUndefined();
-    await expect(pauseSlackWorker()).resolves.toBeUndefined();
-    await expect(stopSlackWorker()).resolves.toBeUndefined();
   });
 
   it("filas BullMQ e cliente Redis expõem métodos de close e toleram encerramento seguro", async () => {
     await expect(closeFollowupQueue()).resolves.toBeUndefined();
-    await expect(closeSlackQueue()).resolves.toBeUndefined();
     await expect(closeRedisChat()).resolves.toBeUndefined();
   });
 

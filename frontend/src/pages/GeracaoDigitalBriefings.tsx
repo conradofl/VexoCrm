@@ -22,7 +22,6 @@ type BriefingData = {
   theme_preset: string;
   briefing_data: Record<string, string>;
   status: string;
-  slack_status: string;
   created_at: string;
 };
 

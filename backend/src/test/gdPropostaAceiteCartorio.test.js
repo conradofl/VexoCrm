@@ -212,7 +212,7 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
       ON CONFLICT (id) DO UPDATE SET status = 'enviada'
     `, [propId]);
 
-    // Mock do Slack Webhook
+    // Mesmo com a env antiga presente, o aceite não chama o Slack.
     process.env.SLACK_WEBHOOK_URL = "https://hooks.slack.com/services/TEST/SLACK/WEBHOOK";
     const originalFetch = globalThis.fetch;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -316,16 +316,8 @@ describe("Chat GD · Proposta e Contrato — Aceite da Proposta e Agente Cartór
     expect(dadosContrato.contratada_razao_social).toBe("Geração Digital Treinamentos");
     expect(dadosContrato.contratada_cnpj).toBe("40.508.817/0001-90");
 
-    // 5. Comprova notificação Slack disparada
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "https://hooks.slack.com/services/TEST/SLACK/WEBHOOK",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          text: "📝 *[Cartório GD]* Nova proposta aceita! Contrato gerado em revisão para *Clínica Sorriso Perfeito Ltda* (CNPJ: 00.000.000/0001-91). Prazo de revisão: 4h úteis.",
-        }),
-      })
-    );
+    // 5. Não chama o Slack
+    expect(fetchSpy.mock.calls.some(([u]) => String(u).includes("slack.com"))).toBe(false);
 
     // 6. Comprova disparos automáticos no WhatsApp da diretoria (só o Caio)
     expect(evoCalls).toHaveLength(1);

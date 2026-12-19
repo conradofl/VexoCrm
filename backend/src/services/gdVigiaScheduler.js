@@ -12,7 +12,7 @@
  * - Desligado por padrão: controlado pela env GD_VIGIA_SCHEDULE_ENABLED (default false).
  * - Trava contra execução dupla: advisory lock no Postgres (ID 843355002) e controle atômico
  *   de slots diários, prevenindo disparos múltiplos durante deploy com zero downtime.
- * - Despacho integrado para Slack (#01-ops-geral) e WhatsApp (Evolution API).
+ * - Despacho no WhatsApp (Evolution API).
  */
 
 import { executarCicloVigia } from "../scripts/vigia-gd.mjs";

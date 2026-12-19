@@ -9,7 +9,7 @@ import { useJuridicoSettings, useSaveJuridicoSettings, useEvolutionInstances } f
 
 // Configurações gerais de contratos do tenant:
 // 1. Dados da Contratada (padrão preenchido nos contratos e modelos)
-// 2. Destino do Jurídico (canal do Slack e WhatsApp de revisão)
+// 2. Destino do Jurídico (WhatsApp de revisão)
 export function JuridicoSettingsCard() {
   const { data: settings } = useJuridicoSettings();
   const { data: instances } = useEvolutionInstances();
@@ -17,7 +17,6 @@ export function JuridicoSettingsCard() {
   const [open, setOpen] = useState(false);
 
   const [form, setForm] = useState({
-    slack_channel_id: "",
     whatsapp_number: "",
     evolution_instance: "",
     contratada: {
@@ -35,7 +34,6 @@ export function JuridicoSettingsCard() {
   useEffect(() => {
     if (settings) {
       setForm({
-        slack_channel_id: settings.slack_channel_id || "",
         whatsapp_number: settings.whatsapp_number || "",
         evolution_instance: settings.evolution_instance || "",
         contratada: {
@@ -194,19 +192,7 @@ export function JuridicoSettingsCard() {
               </h4>
             </div>
 
-            <div className="grid gap-3 md:grid-cols-3">
-              <div className="space-y-1">
-                <Label className="text-xs">Canal do Slack (ID)</Label>
-                <Input
-                  value={form.slack_channel_id}
-                  onChange={(e) => setForm((f) => ({ ...f, slack_channel_id: e.target.value }))}
-                  placeholder="Ex: C0BHT4FDY4E"
-                />
-                <span className="text-[10px] text-slate-500">
-                  URL do canal: /archives/<b>C0BHT4FDY4E</b>
-                </span>
-              </div>
-
+            <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1">
                 <Label className="text-xs">WhatsApp do jurídico</Label>
                 <Input

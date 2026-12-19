@@ -3,22 +3,34 @@
 // De 15 a 20/11 a Evolution entregou respostas de lead com horas de atraso e ninguém soube até o cliente reclamar. O
 // webhook já calcula a idade real de cada resposta (services/inboundAge.js); aqui ela é contada numa janela móvel e, se
 // ATRASO_LIMITE ou mais respostas chegarem com mais de 30 min de atraso dentro de 30 min, sai um aviso no WHATSAPP do
-// Conrado (pedido dele em 26/11: o Slack não existe mais), pelo mesmo envio da Wandinha (enviarMensagemWhatsAppComFallback,
-// chips da Vexo). Destino: ADMIN_ALERT_PHONE se definida; senão o telefone do Conrado já cadastrado em
+// Conrado (pedido dele em 26/11), pelo chip de avisos da operação dele (34 99830-2176, INSTANCIA_AVISOS_CONRADO).
+// Nunca pelo chip da Wandinha, que é da GD (19/12), e sem contingência para outro chip. Destino: ADMIN_ALERT_PHONE se
+// definida; senão o telefone do Conrado já cadastrado em
 // DIRETORES_AUTORIZADOS (goclaw/heloisaEngine.js). No máximo um aviso a cada 2 h. O /health mostra os números.
 // Sem banco e sem tabela: memória do processo (um contêiner). Nunca lança.
 import { IDADE_MAXIMA_RESPOSTA_MS } from "./inboundAge.js";
+import { sendTextMessageViaEvolution } from "./evolution.js";
+import { INSTANCIA_AVISOS_CONRADO } from "./defaultInstances.js";
 
 export const ATRASO_JANELA_MS = 30 * 60 * 1000;
 export const ATRASO_LIMITE = 5;
 export const ALERTA_INTERVALO_MS = 2 * 60 * 60 * 1000;
 
 /** Envia o aviso por WhatsApp. Lança se não saiu (o erro vai para o /health). Import tardio: heloisaEngine é pesado. */
-export async function enviarAvisoWhatsApp({ texto }) {
-  const { enviarMensagemWhatsAppComFallback, DIRETORES_AUTORIZADOS } = await import("../domains/goclaw/heloisaEngine.js");
-  const numero = String(process.env.ADMIN_ALERT_PHONE || "").trim() || DIRETORES_AUTORIZADOS?.conrado?.telefone;
+export async function enviarAvisoWhatsApp({ texto, enviar = sendTextMessageViaEvolution, env = process.env } = {}) {
+  if (!String(texto || "").trim()) throw new Error("aviso vazio");
+  const { DIRETORES_AUTORIZADOS } = await import("../domains/goclaw/heloisaEngine.js");
+  const numero = String(env.ADMIN_ALERT_PHONE || "").trim() || DIRETORES_AUTORIZADOS?.conrado?.telefone;
   if (!numero) throw new Error("sem número de destino para o alerta");
-  await enviarMensagemWhatsAppComFallback({ numero, texto, tenantId: "vexo-adm" });
+  const instanceName = String(env.AVISOS_CONRADO_INSTANCIA || "").trim() || INSTANCIA_AVISOS_CONRADO;
+  if (/wandinha/i.test(instanceName)) throw new Error("aviso da operação do Conrado não sai pelo chip da Wandinha");
+  await enviar({
+    instanceName,
+    number: numero,
+    text: texto,
+    baseUrl: String(env.EVOLUTION_API_URL || "").trim() || null,
+    webhookToken: env.EVOLUTION_API_KEY || null,
+  });
 }
 
 let atrasadas = []; // { em, clientId, idadeMin }

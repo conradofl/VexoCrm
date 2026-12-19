@@ -6,7 +6,7 @@
  * interpreta intenções com Gemini 3 Flash / Groq LLM com Function Calling,
  * e executa tarefas reais no banco Vexo OS e WhatsApp da equipe.
  *
- * REGRA ABSOLUTA: ZERO SLACK. Tudo 100% WhatsApp via Evolution API.
+ * REGRA ABSOLUTA: tudo 100% WhatsApp via Evolution API.
  */
 
 import { pgDatabasePool } from "../../services/database.js";
@@ -2452,7 +2452,7 @@ export async function executarAbrirCardTrello(
 /**
  * Gomes (Cartório & Contratos):
  * Gera proposta & minuta contratual da Geração Digital, publica no grupo PASTA do WhatsApp
- * e notifica Caio no WhatsApp privado (ZERO SLACK).
+ * e notifica Caio no WhatsApp privado.
  */
 const jaTemContrato = (nome) => `Já existe contrato em aberto de ${nome}. Não gerei outro. Se quiser, eu te mando esse.`;
 
@@ -2596,7 +2596,7 @@ ${linkAssinatura}
 
 Emitido por Gomes (Cartório & Contratos) via Wandinha.`;
 
-    // 5. Ordem Estrita de Notificação via WhatsApp (ZERO SLACK)
+    // 5. Ordem Estrita de Notificação via WhatsApp
     // 1º Passo (Validação Interna): Notifica Caio no WhatsApp como 1º signatário
     const caioTelefone = process.env.CAIO_PHONE || "5534997719779";
     let notificadoCaio = false;
@@ -3692,7 +3692,7 @@ export const HELOISA_TOOLS = [
     type: "function",
     function: {
       name: "gerar_contrato_gomes",
-      description: "Gomes (Cartório & Contratos): Gera a proposta e minuta contratual formal para clientes da Geração Digital, envia para o grupo WhatsApp PASTA do cliente e alerta Caio no WhatsApp privado (Zero Slack).",
+      description: "Gomes (Cartório & Contratos): Gera a proposta e minuta contratual formal para clientes da Geração Digital, envia para o grupo WhatsApp PASTA do cliente e alerta Caio no WhatsApp privado.",
       parameters: {
         type: "object",
         properties: {
@@ -4247,7 +4247,7 @@ export async function tratarRespostaCobrancaTrello({ phone, texto, pool = pgData
   };
 }
 
-const FRASE_DE_RESERVA = `Você é Wandinha, secretária executiva e copiloto de Conrado e Caio na Geração Digital e Vexo OS (+55 34 8837-0439). ZERO SLACK, tudo WhatsApp.`;
+const FRASE_DE_RESERVA = `Você é Wandinha, secretária executiva e copiloto de Conrado e Caio na Geração Digital e Vexo OS (+55 34 8837-0439). Toda comunicação é pelo WhatsApp.`;
 const MAX_RODADAS = 10;
 const emTeste = () => process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 // A cota da Groq é por minuto: uma segunda tentativa logo depois costuma passar.

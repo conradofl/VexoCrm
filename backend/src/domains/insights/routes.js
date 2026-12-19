@@ -221,7 +221,7 @@ export function registerInsightsRoutes(app, deps) {
       llmConfig: computeLlmConfigStatus(),
       // Agendador dos lotes (tick de 30 s, ligado pelo server.js): prova de que está vivo.
       dueDispatchScheduler: getDueDispatchSchedulerStatus(),
-      // Atraso de entrega da Evolution (alerta no Slack) e fila da etapa de campanha que chegou atrasada.
+      // Atraso de entrega da Evolution (alerta no WhatsApp) e fila da etapa de campanha que chegou atrasada.
       inboundDelayAlert: getInboundDelayAlertStatus(),
       filaEtapaAtrasada: getEtapaAtrasadaFilaStatus(),
       prazoResposta: getPrazoRespostaStatus(),

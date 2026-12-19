@@ -141,7 +141,7 @@ export const DEFAULT_TEAM: TeamMember[] = [
       parent: "caio",
       bio: "Pilar de comunicação e retenção. Responsável por traduzir as necessidades do cliente para o time técnico.",
       responsibilities: ["Primeira reunião de onboarding comercial", "Alinhamento semanal de metas de entrega", "Aprovação de roteiros e layouts criativos"],
-      tools: ["Slack", "Trello", "Google Meet", "WhatsApp Business"],
+      tools: ["Trello", "Google Meet", "WhatsApp Business"],
       status: "Online",
       avatarColor: "from-purple-600 to-indigo-400"
     },

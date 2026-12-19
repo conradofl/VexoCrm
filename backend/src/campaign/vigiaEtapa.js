@@ -8,8 +8,7 @@
 //   menos de 7 dias, campanha não encerrada) e, VIGIA_ETAPA_MINUTOS depois, nenhuma mensagem saiu para ele (nem do robô,
 //   nem da equipe pelo aparelho ou pela tela).
 //
-// Cada caso vira UM aviso no WhatsApp do Conrado (o mesmo canal do alerta de atraso da Evolution: o Slack não existe
-// mais desde 26/11), agrupado por ciclo, com empresa, campanha, lead e há quanto tempo espera. A resposta avisada é
+// Cada caso vira UM aviso no WhatsApp do Conrado (o mesmo canal do alerta de atraso da Evolution), agrupado por ciclo, com empresa, campanha, lead e há quanto tempo espera. A resposta avisada é
 // marcada em lead_messages.meta.vigia_etapa_avisado_em (sem coluna nova), para um deploy não repetir o aviso.
 // Mensagem de robô (fatura, menu automático) e reação não contam como resposta. Conversa pausada por gente (atendimento
 // humano) não avisa: ali o webhook segura a etapa de propósito. Um aviso por lead e etapa. VIGIA_ETAPA_DESLIGADO=1 desliga sem deploy.

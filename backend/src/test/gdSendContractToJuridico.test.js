@@ -62,7 +62,7 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
     return { req, res, getStatus: () => statusCode, getJson: () => jsonResult };
   }
 
-  it("permite envio ao jurídico sem Slack configurado, notificando diretoria no WhatsApp e atualizando status", async () => {
+  it("envia ao jurídico, notificando diretoria no WhatsApp e atualizando status", async () => {
     const queries = [];
     mockDb = {
       query: vi.fn().mockImplementation(async (sql, params) => {
@@ -111,7 +111,6 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
     const json = getJson();
     expect(json).toEqual({
       success: true,
-      slack: "skipped",
       whatsapp: "sent",
     });
 
@@ -126,9 +125,10 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
     expect(sentCalls[0].number).toBe("5534997719779");
     expect(sentCalls[0].text).toContain("https://crm.vexoia.com/api/gd/contracts/ct-100/pdf");
     expect(sentCalls[0].text).toContain("Cliente Teste");
+    expect(sentCalls[0].text).toContain("WhatsApp do cliente:");
   });
 
-  it("quando channelId e SLACK_BOT_TOKEN existem, tenta enviar ao Slack e reporta slack: sent", async () => {
+  it("mesmo com uma chave antiga slack_channel_id e SLACK_BOT_TOKEN no ambiente, não chama o Slack", async () => {
     process.env.SLACK_BOT_TOKEN = "xoxb-test-token";
     const queries = [];
     mockDb = {
@@ -171,7 +171,7 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
     };
     _setPgDatabasePoolForTesting(mockDb);
 
-    // Mock fetch para chamadas do Slack
+    // fetch espionado: nenhuma chamada pode ir ao Slack
     const originalFetch = global.fetch;
     global.fetch = vi.fn().mockImplementation(async (url) => {
       if (url.includes("/files.getUploadURLExternal")) {
@@ -198,7 +198,8 @@ describe("sendContractToJuridico e resolveCampaignImportSelectionStrict", () => 
       expect(getStatus()).toBe(200);
       const json = getJson();
       expect(json.success).toBe(true);
-      expect(json.slack).toBe("sent");
+      expect(json.slack).toBeUndefined();
+      expect(global.fetch.mock.calls.some(([u]) => String(u).includes("slack.com"))).toBe(false);
       expect(json.whatsapp).toBe("sent");
 
       // Notificou whatsapp_number do jurídico + Caio

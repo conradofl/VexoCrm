@@ -574,8 +574,7 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
   };
   const briefingTexto = "Texto do briefing para teste";
 
-  it("em modo dryRun não invoca remetentes de rede (Slack ou Evolution)", async () => {
-    const slackMock = vi.fn();
+  it("em modo dryRun não invoca remetente de rede (Evolution)", async () => {
     const evolutionMock = vi.fn();
 
     const res = await despacharVigia({
@@ -583,24 +582,19 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
       relatorio,
       dryRun: true,
       periodo: "checkin",
-      slackSender: slackMock,
       evolutionSender: evolutionMock,
       config: {
-        slackChannel: "01-ops-geral",
-        slackToken: "slack-token-xyz",
         whatsappNumbers: "5534991234567, 5511998765432",
       },
     });
 
-    expect(slackMock).not.toHaveBeenCalled();
     expect(evolutionMock).not.toHaveBeenCalled();
     expect(res.dryRun).toBe(true);
-    expect(res.slack.enviado).toBe(false);
+    expect(res.slack).toBeUndefined();
     expect(res.whatsapp.enviado).toBe(false);
   });
 
-  it("em modo dispatch (dryRun=false) dispara Slack e cada destinatário WhatsApp", async () => {
-    const slackMock = vi.fn().mockResolvedValue({ ok: true, ts: "123456789.00" });
+  it("em modo dispatch (dryRun=false) dispara cada destinatário WhatsApp e não fala de Slack", async () => {
     const evolutionMock = vi.fn().mockResolvedValue({ success: true, waMessageId: "msg-wa-123" });
 
     const res = await despacharVigia({
@@ -608,11 +602,8 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
       relatorio,
       dryRun: false,
       periodo: "checkin",
-      slackSender: slackMock,
       evolutionSender: evolutionMock,
       config: {
-        slackChannel: "01-ops-geral",
-        slackToken: "slack-token-xyz",
         whatsappNumbers: "5534991234567, 5511998765432",
         instanceName: "TesteInstancia",
         evolutionUrl: "https://evolution-teste.com",
@@ -620,12 +611,6 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
       },
     });
 
-    expect(slackMock).toHaveBeenCalledTimes(1);
-    expect(slackMock).toHaveBeenCalledWith({
-      text: briefingTexto,
-      channel: "01-ops-geral",
-      token: "slack-token-xyz",
-    });
 
     expect(evolutionMock).toHaveBeenCalledTimes(2);
     expect(evolutionMock).toHaveBeenNthCalledWith(1, {
@@ -644,14 +629,13 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
     });
 
     expect(res.dryRun).toBe(false);
-    expect(res.slack.enviado).toBe(true);
+    expect(res.slack).toBeUndefined();
     expect(res.whatsapp.destinatarios).toHaveLength(2);
     expect(res.whatsapp.destinatarios[0].enviado).toBe(true);
     expect(res.whatsapp.destinatarios[1].enviado).toBe(true);
   });
 
   it("continua envio do WhatsApp mesmo se um dos números falhar", async () => {
-    const slackMock = vi.fn().mockResolvedValue({ ok: true });
     const evolutionMock = vi.fn()
       .mockRejectedValueOnce(new Error("Falha no envio para número 1"))
       .mockResolvedValueOnce({ success: true, waMessageId: "msg-wa-456" });
@@ -660,11 +644,8 @@ describe("despacho do Vigia: dry-run vs dispatch", () => {
       briefingTexto,
       relatorio,
       dryRun: false,
-      slackSender: slackMock,
       evolutionSender: evolutionMock,
       config: {
-        slackChannel: "01-ops-geral",
-        slackToken: "slack-token-xyz",
         whatsappNumbers: "5534991234567, 5511998765432",
       },
     });
