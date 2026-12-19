@@ -21,6 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sendTextMessageViaEvolution } from "../services/evolution.js";
+import { INSTANCIA_AVISOS_CONRADO } from "../services/defaultInstances.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -552,6 +553,21 @@ export async function gerarBriefingGoClaw({
 }
 
 /**
+ * Chip pelo qual o Tião manda o briefing: o informado na chamada, senão TIAO_EVOLUTION_INSTANCE, senão o chip
+ * de avisos do Conrado. Recusa o chip da Wandinha.
+ */
+export function resolverInstanciaTiao(instanciaInformada, env = process.env) {
+  const instancia =
+    String(instanciaInformada || "").trim() ||
+    String(env.TIAO_EVOLUTION_INSTANCE || "").trim() ||
+    INSTANCIA_AVISOS_CONRADO;
+  if (/wandinha/i.test(instancia)) {
+    throw new Error("o Tião não manda mensagem pelo chip da Wandinha (número da GD)");
+  }
+  return instancia;
+}
+
+/**
  * Despacha o briefing do Vigia no WhatsApp (Evolution API).
  */
 export async function despacharVigia({
@@ -567,7 +583,10 @@ export async function despacharVigia({
     : (process.env.GD_VIGIA_WHATSAPP_NUMBERS || "");
   const whatsappNumbers = normalizarNumerosWhatsApp(rawWhatsapp);
 
-  const evolutionInstance = config.instanceName || process.env.GD_EVOLUTION_INSTANCE || "Teste";
+  // O Tião avisa pelo chip de avisos do Conrado (34 99830-2176), nunca pelo chip da Wandinha, que é número da GD
+  // (Conrado, 19/12/2026). Por isso não lê mais GD_EVOLUTION_INSTANCE, que continua sendo o chip dos fluxos da GD.
+  // Troca sem deploy: TIAO_EVOLUTION_INSTANCE.
+  const evolutionInstance = resolverInstanciaTiao(config.instanceName);
   const evolutionUrl = config.evolutionUrl || process.env.EVOLUTION_API_URL;
   const evolutionApiKey = config.evolutionApiKey || process.env.EVOLUTION_API_KEY || process.env.GD_EVOLUTION_API_TOKEN;
 
