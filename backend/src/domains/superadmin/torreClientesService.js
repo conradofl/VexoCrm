@@ -1,6 +1,7 @@
 import { resolveChipDailyLimit } from "../../services/chipQuota.js";
 import { getDateKey } from "../../services/analytics.js";
-import { enviarMensagemWhatsAppComFallback, DIRETORES_AUTORIZADOS } from "../goclaw/heloisaEngine.js";
+import { DIRETORES_AUTORIZADOS } from "../goclaw/heloisaEngine.js";
+import { enviarPorOperacao } from "../../services/envioPorOperacao.js";
 import { GD_COLABORADORES } from "../gdClientes/gdColaboradoresMemoria.js";
 
 const inMemoryTorreStore = new Map();
@@ -1153,8 +1154,10 @@ export async function cobrarColaboradorTorreViaWandinha(
     instrucaoWandinha,
     mensagemCustomizada,
     updatedBy = "Conrado",
-  }
+  },
+  { enviar = enviarPorOperacao } = {}
 ) {
+  // Chip pela operação da empresa (leads_clients.operacao, 20/12): 'conrado' sai pelo 99830-2176, 'gd' pelo chip da GD.
   if (telefoneEmpresa !== undefined || instrucaoWandinha !== undefined) {
     await salvarConfigWandinhaTorreCliente(pool, {
       clientId,
@@ -1196,15 +1199,15 @@ export async function cobrarColaboradorTorreViaWandinha(
       `${instrucaoFinal}\n\n` +
       `Qualquer dúvida ou alinhamento, estamos à disposição!`;
 
-    const envioEmpresa = await enviarMensagemWhatsAppComFallback({
+    const envioEmpresa = await enviar({
+      pool,
+      clientId,
       numero: telefoneEmpresaFinal,
       texto: textoEmpresa,
-      tenantId: "vexo-adm",
-      pool,
     });
 
     return {
-      sucesso: Boolean(envioEmpresa?.sucesso),
+      sucesso: Boolean(envioEmpresa?.envio || envioEmpresa?.sucesso),
       destinatario: `${clientName || clientId} (WhatsApp Empresa)`,
       telefone: telefoneEmpresaFinal,
       texto: textoEmpresa,
@@ -1234,15 +1237,15 @@ export async function cobrarColaboradorTorreViaWandinha(
     `📅 *Futuro Contato Programado:* ${futuroStr}${controle.proximoAssunto ? ` (${controle.proximoAssunto})` : ""}\n\n` +
     `Por favor, execute e atualize o status na Torre de Controle.`;
 
-  const envio = await enviarMensagemWhatsAppComFallback({
+  const envio = await enviar({
+    pool,
+    clientId,
     numero: colab.telefone,
     texto,
-    tenantId: "vexo-adm",
-    pool,
   });
 
   return {
-    sucesso: Boolean(envio?.sucesso),
+    sucesso: Boolean(envio?.envio || envio?.sucesso),
     destinatario: colab.nome,
     telefone: colab.telefone,
     texto,
