@@ -35,6 +35,7 @@ import { upsertLeadByPhone, upsertLeadsBatchByPhone } from "../../services/leadU
 import { sanitizePhoneE164 } from "../../services/leadImport.js";
 import { analyzeImportDuplicates } from "../../services/leadImportDeduplication.js";
 import { summarizeChatWithAI } from "./chatInsight.js";
+import { registerSelosEmpresasRoute } from "./selosEmpresas.js";
 import {
   BASE_POTENTIAL_SEGMENTS,
   FACET_PARTS,
@@ -463,6 +464,9 @@ export function registerLeadsRoutes(app, deps) {
     }
   });
 
+  // Selos do seletor de empresas: registrado antes de /api/lead-clients/:tenantId.
+  registerSelosEmpresasRoute(app, { pgDatabasePool, requireFirebaseAuth, sendError });
+
   app.get("/api/lead-clients", requireFirebaseAuth, async (req, res) => {
     if (!ensureDb(res)) return;
 
@@ -473,7 +477,7 @@ export function registerLeadsRoutes(app, deps) {
 
     try {
       await ensureLeadsClientsTicketMedioColumn(pgDatabasePool);
-      let query = supabase.from("leads_clients").select("id, name, ticket_medio, created_at");
+      let query = supabase.from("leads_clients").select("id, name, operacao, ticket_medio, created_at");
       const scopeMode =
         req.authAccess?.scopeMode || (req.authAccess?.role === "client" ? "assigned_clients" : "all_clients");
 
@@ -506,7 +510,7 @@ export function registerLeadsRoutes(app, deps) {
       }
 
       if (!data.length) {
-        data = [{ id: "geracao-digital", name: "Geração Digital", ticket_medio: null, created_at: new Date().toISOString() }];
+        data = [{ id: "geracao-digital", name: "Geração Digital", operacao: "gd", ticket_medio: null, created_at: new Date().toISOString() }];
       }
 
       const clientIds = (data || []).map((client) => client.id).filter(Boolean);

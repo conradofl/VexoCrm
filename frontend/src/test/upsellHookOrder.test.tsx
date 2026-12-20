@@ -44,6 +44,8 @@ vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: "dark" }) }));
 // O PageShell arrasta o widget de suporte, que quer um QueryClient. Fora do
 // assunto do teste.
 vi.mock("@/components/HelpDeskWidget", () => ({ HelpDeskWidget: () => null, default: () => null }));
+// Os selos do seletor de empresas também usam o QueryClient.
+vi.mock("@/hooks/useSelosEmpresas", () => ({ useSelosEmpresas: () => ({ data: {} }) }));
 
 const TENANT_MODULAR_SEM_RELATORIOS = {
   id: "teste-modular",
