@@ -5,6 +5,8 @@ import { fetchApi, readApiErrorMessage, readApiJson } from "@/lib/api";
 export interface LeadClient {
   id: string;
   name: string;
+  /** De qual operação é a empresa: "gd" = GD parceria, "conrado" = Vexo direto. */
+  operacao?: "gd" | "conrado" | null;
   ticket_medio?: number | null;
   created_at?: string;
   leads_table?: LeadClientTableStatus;

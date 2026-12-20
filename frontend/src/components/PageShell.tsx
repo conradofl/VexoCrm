@@ -1,11 +1,12 @@
 import React, { useEffect, useState, type ReactNode } from "react";
-import { Building2, ChevronDown, Moon, Sun, Zap } from "lucide-react";
+import { ChevronDown, Moon, Sun, Zap } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/contexts/AuthContext";
 import { HelpDeskWidget } from "@/components/HelpDeskWidget";
 import { useOptionalCrmClient } from "@/hooks/useCrmClient";
 import { Badge } from "@/components/ui/badge";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { SeletorEmpresas } from "@/components/seletorEmpresas/SeletorEmpresas";
+import { useSelosEmpresas } from "@/hooks/useSelosEmpresas";
 import { resolveTenantPlan } from "@/lib/planTier";
 import { cn } from "@/lib/utils";
 
@@ -79,6 +80,8 @@ export function PageShell({
       ? [selectedClientFallback, ...crmClient.clients]
       : crmClient?.clients || [];
 
+  const { data: selos = {} } = useSelosEmpresas(Boolean(shouldShowGlobalClientSelector));
+
   const [logo, setLogo] = useState<string | null>(null);
   const [brandTitle, setBrandTitle] = useState<string | null>(null);
   const [color, setColor] = useState<string | null>(null);
@@ -131,21 +134,14 @@ export function PageShell({
   const selectedPreset = COLOR_PRESETS[(color as keyof typeof COLOR_PRESETS) || "default"] || COLOR_PRESETS.default;
 
   const globalClientSelector = shouldShowGlobalClientSelector ? (
-    <div className="flex min-w-[160px] sm:min-w-[210px] items-center gap-2">
-      <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-      <Select value={crmClient.selectedClientId || undefined} onValueChange={crmClient.setSelectedClientId} disabled={crmClient.isLoading || selectorClients.length === 0}>
-        <SelectTrigger className="h-9 rounded-lg border-slate-200 bg-white/85 shadow-[0_10px_20px_rgba(15,23,42,0.06)] dark:border-white/10 dark:bg-white/[0.04]">
-          <SelectValue placeholder={crmClient.isLoading ? "Carregando empresas" : "Selecionar empresa"} />
-        </SelectTrigger>
-        <SelectContent>
-          {selectorClients.map((client) => (
-            <SelectItem key={client.id} value={client.id}>
-              {client.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <SeletorEmpresas
+      empresas={selectorClients}
+      selecionadaId={crmClient.selectedClientId}
+      onSelecionar={crmClient.setSelectedClientId}
+      selos={selos}
+      carregando={crmClient.isLoading}
+      desabilitado={crmClient.isLoading || selectorClients.length === 0}
+    />
   ) : null;
 
   const currentPlanTier = resolveTenantPlan(crmClient?.selectedClient);
