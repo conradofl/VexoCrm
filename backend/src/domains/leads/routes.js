@@ -298,6 +298,17 @@ export function resolveServerExtractionLimit({ planTier, modulosAvulsos = [], re
 // três procedências de extração (conversas, agenda, grupos) e pela prévia
 // de grupos. Extraído de dentro de POST /api/leads/extract-wa-contacts sem
 // mudar nenhum comportamento: mesmas chamadas, mesma ordem, mesmos erros.
+// Prévia de grupos: a Evolution lista grupos com participantes numa chamada só.
+// Teto para a tela não ficar presa; 13 grupos/439 membros levaram ~3 s (Dalu, 21/12).
+const WA_GROUP_PREVIEW_TIMEOUT_MS = 45_000;
+
+// A Evolution responde 500 "Connection Closed" quando o socket do chip caiu
+// (o WhatsApp encerrou a sessão), mesmo com connectionState "open". Medido em
+// 21/12 no chip da Dalu: estado "open", 0 conversas, toda chamada de grupo 500.
+export function isEvolutionSessionClosed(text) {
+  return /connection closed/i.test(String(text || ""));
+}
+
 async function resolveEvolutionInstanceForExtraction({
   clientId,
   explicitInstanceId,
@@ -2273,13 +2284,33 @@ export function registerLeadsRoutes(app, deps) {
       if (!resolved) return;
       const { baseUrl, instanceName, apiKey, ownerDigits } = resolved;
 
-      const groupsRes = await fetch(`${baseUrl}/group/fetchAllGroups/${encodeURIComponent(instanceName)}?getParticipants=true`, {
-        headers: { apikey: apiKey },
-      });
+      let groupsRes;
+      try {
+        groupsRes = await fetch(`${baseUrl}/group/fetchAllGroups/${encodeURIComponent(instanceName)}?getParticipants=true`, {
+          headers: { apikey: apiKey },
+          signal: AbortSignal.timeout(WA_GROUP_PREVIEW_TIMEOUT_MS),
+        });
+      } catch (fetchErr) {
+        if (fetchErr?.name === "TimeoutError" || fetchErr?.name === "AbortError") {
+          sendError(res, 503, "WA_GROUPS_TIMEOUT", "O WhatsApp demorou demais para listar os grupos deste chip. Tente de novo em alguns minutos.");
+          return;
+        }
+        throw fetchErr;
+      }
 
       if (!groupsRes.ok) {
         const text = await groupsRes.text();
-        sendError(res, 502, "WA_FETCH_GROUPS_FAILED", `Erro ao buscar grupos no WhatsApp (HTTP ${groupsRes.status}): ${text.slice(0, 200)}`);
+        if (isEvolutionSessionClosed(text)) {
+          const chipName = normalizeString(resolved.instance?.name) || instanceName;
+          sendError(
+            res,
+            409,
+            "WA_CHIP_SEM_SESSAO",
+            `O chip "${chipName}" perdeu a sessão no WhatsApp: aparece como conectado, mas o WhatsApp fechou a conexão. Reconecte esse chip lendo o QR code de novo, ou escolha outro chip.`
+          );
+          return;
+        }
+        sendError(res, 503, "WA_FETCH_GROUPS_FAILED", `Erro ao buscar grupos no WhatsApp (HTTP ${groupsRes.status}): ${text.slice(0, 200)}`);
         return;
       }
 

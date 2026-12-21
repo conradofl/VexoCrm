@@ -27,8 +27,14 @@ export function sendError(res, status, code, message, details) {
   if (details) {
     body.error.details = details;
   }
-  registrarRecusa(res?.req, status, code, message);
-  res.status(status).json(body);
+  // O Traefik do EasyPanel troca TODA resposta 502 do bk-vexo pela pagina de
+  // erro dele (middleware bad-gateway-error-page), sem cabecalho de CORS: o
+  // navegador so ve "Failed to fetch" e o motivo se perde. Provado em 21/12 na
+  // previa de grupos (log do Traefik: 502 servido por http://easypanel:3000).
+  // 503 passa intacto e o front ja trata 503 igual a 502.
+  const statusEnviado = status === 502 ? 503 : status;
+  registrarRecusa(res?.req, statusEnviado, code, message);
+  res.status(statusEnviado).json(body);
 }
 
 // Mesmo formato de maskPhoneForLog (services/tenant.js), que nao da para
