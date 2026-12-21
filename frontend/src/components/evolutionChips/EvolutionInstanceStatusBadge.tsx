@@ -22,8 +22,9 @@ export function EvolutionInstanceStatusBadge({
       <Badge
         variant={data.connected ? "default" : "destructive"}
         className="text-[10px] rounded-xl shrink-0"
+        title={data.sessionLost ? "O WhatsApp encerrou a sessão deste chip. Remova a conexão e conecte de novo lendo o QR code." : undefined}
       >
-        {data.connected ? "Conectado" : "Desconectado"}
+        {data.connected ? "Conectado" : data.sessionLost ? "Sessão caiu" : "Desconectado"}
       </Badge>
       {data.ownerJid && (
         <Badge

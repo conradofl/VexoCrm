@@ -521,6 +521,8 @@ export function useDeleteLeadClientEvolutionInstance() {
 
 export interface EvolutionInstanceStatusResult {
   connected: boolean;
+  /** Evolution dizia "open", mas o socket do chip caiu (o WhatsApp encerrou a sessão). */
+  sessionLost?: boolean;
   profileName: string | null;
   ownerJid: string | null;
   error?: string;

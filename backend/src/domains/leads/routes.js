@@ -7,6 +7,7 @@
 // inline). Rotas de n8n-settings e evolution-instances de lead-clients continuam em
 // registerAllDomainRoutes.js (domínio integrations).
 
+import { isEvolutionConnectionClosedText } from "../../services/evolutionSessionProbe.js";
 import { registerCampaignAgentLeadBatchRoutes, registerCampaignAgentLeadImportRoute } from "../../campaign/agentDraft.js";
 import { notasDasPlanilhas } from "../../campaign/antiBloqueio.js";
 import { registerLeadBatchSeparationRoutes } from "./batchSeparationRoutes.js";
@@ -305,9 +306,7 @@ const WA_GROUP_PREVIEW_TIMEOUT_MS = 45_000;
 // A Evolution responde 500 "Connection Closed" quando o socket do chip caiu
 // (o WhatsApp encerrou a sessão), mesmo com connectionState "open". Medido em
 // 21/12 no chip da Dalu: estado "open", 0 conversas, toda chamada de grupo 500.
-export function isEvolutionSessionClosed(text) {
-  return /connection closed/i.test(String(text || ""));
-}
+const isEvolutionSessionClosed = isEvolutionConnectionClosedText;
 
 async function resolveEvolutionInstanceForExtraction({
   clientId,
@@ -2302,6 +2301,15 @@ export function registerLeadsRoutes(app, deps) {
         const text = await groupsRes.text();
         if (isEvolutionSessionClosed(text)) {
           const chipName = normalizeString(resolved.instance?.name) || instanceName;
+          // Mesmo sinal da rota de status: o chip deixa de aparecer como conectado.
+          if (resolved.instance?.id) {
+            await pgDatabasePool
+              .query(
+                `UPDATE public.lead_client_evolution_instances SET connection_state = 'close', updated_at = now() WHERE id = $1 AND client_id = $2`,
+                [resolved.instance.id, clientId]
+              )
+              .catch(() => {});
+          }
           sendError(
             res,
             409,

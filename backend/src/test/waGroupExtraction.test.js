@@ -237,6 +237,8 @@ describe("Extração de membros de grupo do WhatsApp", () => {
       expect(body.error).toBe("WA_CHIP_SEM_SESSAO");
       expect(body.message).toContain('"GD Grupos"');
       expect(body.message).toContain("QR code");
+      const marcou = mockDb.query.mock.calls.find(([sql]) => String(sql).includes("SET connection_state = 'close'"));
+      expect(marcou?.[1]).toEqual(["inst-1", "geracao-digital"]);
     });
 
     it("WhatsApp demorando além do teto: 503 com motivo legível, e a chamada leva sinal de corte", async () => {
