@@ -363,6 +363,7 @@ export interface EvolutionInstanceItem {
   name: string;
   active: boolean;
   is_default: boolean;
+  connection_state?: string | null;
 }
 
 export interface DynamicFilterRule {
@@ -4738,7 +4739,7 @@ export default function BancoDeDados() {
                 ) : (
                   evolutionInstances.map((inst) => (
                     <option key={inst.id} value={inst.id}>
-                      {inst.name} {inst.is_default ? "(Padrão)" : ""} ({inst.active !== false ? "Conectado" : "Desconectado"})
+                      {inst.name} {inst.is_default ? "(Padrão)" : ""} ({inst.active === false ? "Desligado" : inst.connection_state === "close" ? "Desconectado" : "Conectado"})
                     </option>
                   ))
                 )}

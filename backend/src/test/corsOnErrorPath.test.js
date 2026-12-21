@@ -60,11 +60,11 @@ describe("a politica de origem e uma so", () => {
 });
 
 describe("resposta de erro chega ao navegador", () => {
-  it("sendError devolve 502 COM cabecalho de CORS para origem permitida", () => {
+  it("sendError troca 502 por 503 (o proxy do EasyPanel engole 502) COM cabecalho de CORS", () => {
     const res = makeRes(PERMITIDA);
     sendError(res, 502, "SUMMARY_FAILED", "Não foi possível gerar o resumo", "groq timeout");
 
-    expect(res.statusCode).toBe(502);
+    expect(res.statusCode).toBe(503);
     expect(res._headers["Access-Control-Allow-Origin"]).toBe(PERMITIDA);
     expect(res._headers["Access-Control-Allow-Credentials"]).toBe("true");
     expect(res._headers["Vary"]).toBe("Origin");

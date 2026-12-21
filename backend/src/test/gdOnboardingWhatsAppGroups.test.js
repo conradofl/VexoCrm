@@ -375,7 +375,7 @@ describe("Grupos do cliente GD: só com a confirmação de um diretor", () => {
     const id = await criarClienteExemplo({ nome: "Falha no Meio" });
     mockEvolutionGroupCreator.mockResolvedValueOnce({ groupJid: "120363000011@g.us" }).mockRejectedValueOnce(new Error("tempo esgotado"));
     const r = await criar(id, pedidoBom());
-    expect([r.status, r.json.error.code]).toEqual([502, "FALHOU"]);
+    expect([r.status, r.json.error.code]).toEqual([503, "FALHOU"]) // sendError troca 502 por 503 (proxy do EasyPanel engole 502);
     expect(await ficha(id)).toMatchObject({ grupo_interno_jid: "120363000011@g.us", grupo_cliente_jid: null, estado_atual: "ASSINADO" });
     // O WhatsApp tinha criado o segundo, só a resposta se perdeu: liga à ficha, sem criar outro nem repetir mensagem.
     mockAcharGrupo.mockResolvedValue("120363000012@g.us");
@@ -569,7 +569,7 @@ describe("Ligar à ficha um grupo que já existe, pelo link de convite", () => {
     ["link que não é de convite", null, { link: "https://exemplo.com/abc" }, 422, "LINK_INVALIDO"],
     ["link trocado ou apagado", () => mockConvite.mockRejectedValue(new Error("HTTP 404")), {}, 404, "LINK_NAO_ACHADO"],
     ["chip desconectado", () => mockChip.mockResolvedValue(false), {}, 409, "CHIP_DESCONECTADO"],
-    ["não conferiu a Wandinha", () => mockDoChip.mockRejectedValue(new Error("HTTP 500")), {}, 502, "NAO_CONFERIU"],
+    ["não conferiu a Wandinha", () => mockDoChip.mockRejectedValue(new Error("HTTP 500")), {}, 503, "NAO_CONFERIU"],
     ["grupo sem tipo", null, { grupo: "outro" }, 422, "SEM_GRUPO"],
   ])("não grava: %s", async (nome, preparar, mais, status, codigo) => {
     const id = await criarClienteExemplo({ nome: `Ligar Trava ${nome}` });

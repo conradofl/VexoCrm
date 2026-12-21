@@ -14,6 +14,7 @@
 // maskSecretPresence vem de createLeadMessaging (domains/shared/leadMessaging.js). Este
 // módulo invoca a mesma factory (sem duplicar a função) e usa só maskSecretPresence.
 
+import { probeEvolutionSession } from "../../services/evolutionSessionProbe.js";
 import { createLeadMessaging } from "../shared/leadMessaging.js";
 import { resolveTenantSdrNumbers } from "../../services/sdrTarget.js";
 import { syncEvolutionInstanceChatsAndMessages, getEvolutionInstanceSyncProgress } from "../../services/evolution.js";
@@ -1324,6 +1325,16 @@ export function registerIntegrationsRoutes(app, deps) {
           }
         }
 
+        // "open" da Evolution não prova que o socket está vivo (chip da Dalu, 21/12).
+        let sessionLost = false;
+        if (connected) {
+          const sessao = await probeEvolutionSession({ baseUrl: config.baseUrl, apiKey: config.apiKey, instanceName });
+          if (sessao === "closed") {
+            connected = false;
+            sessionLost = true;
+          }
+        }
+
         const connectionStateValue = connected ? "open" : "close";
 
         if (pgDatabasePool) {
@@ -1342,6 +1353,7 @@ export function registerIntegrationsRoutes(app, deps) {
 
         res.json({
           connected,
+          ...(sessionLost ? { sessionLost: true } : {}),
           profileName,
           ownerJid,
           instanceName,

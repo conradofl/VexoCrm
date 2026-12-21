@@ -93,6 +93,7 @@ describe("Extração de membros de grupo do WhatsApp", () => {
   let originalFetch;
   let fetchCalls;
   let groupsPayloadOverride = null;
+  let fetchAllGroupsOverride = null;
 
   // Três grupos: um com mistura de válido/LID/o-próprio-chip/inválido, um
   // com participante repetido no outro grupo (dedupe), um não selecionado
@@ -157,6 +158,7 @@ describe("Extração de membros de grupo do WhatsApp", () => {
       }
 
       if (urlStr.includes("/group/fetchAllGroups/")) {
+        if (fetchAllGroupsOverride) return fetchAllGroupsOverride(opts);
         return { ok: true, status: 200, json: async () => groupsPayloadOverride || GROUPS_PAYLOAD };
       }
 
@@ -212,9 +214,60 @@ describe("Extração de membros de grupo do WhatsApp", () => {
     mockDb.leads.length = 0;
     fetchCalls = [];
     groupsPayloadOverride = null;
+    fetchAllGroupsOverride = null;
   });
 
   describe("POST /api/leads/extract-wa-groups/preview", () => {
+    const pedirPrevia = () =>
+      fetch(`${baseUrl}/api/leads/extract-wa-groups/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId: "geracao-digital", instanceName: "GD Grupos" }),
+      });
+
+    it("chip com sessão caída (Evolution 500 'Connection Closed'): 409 com motivo legível, nunca 502", async () => {
+      fetchAllGroupsOverride = async () => ({
+        ok: false,
+        status: 500,
+        text: async () => '{"status":500,"error":"Internal Server Error","response":{"message":"Connection Closed"}}',
+      });
+      const res = await pedirPrevia();
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.error).toBe("WA_CHIP_SEM_SESSAO");
+      expect(body.message).toContain('"GD Grupos"');
+      expect(body.message).toContain("QR code");
+      const marcou = mockDb.query.mock.calls.find(([sql]) => String(sql).includes("SET connection_state = 'close'"));
+      expect(marcou?.[1]).toEqual(["inst-1", "geracao-digital"]);
+    });
+
+    it("WhatsApp demorando além do teto: 503 com motivo legível, e a chamada leva sinal de corte", async () => {
+      let sinal = null;
+      fetchAllGroupsOverride = async (opts) => {
+        sinal = opts?.signal || null;
+        const err = new Error("The operation was aborted due to timeout");
+        err.name = "TimeoutError";
+        throw err;
+      };
+      const res = await pedirPrevia();
+      expect(res.status).toBe(503);
+      const body = await res.json();
+      expect(body.error).toBe("WA_GROUPS_TIMEOUT");
+      expect(sinal).toBeInstanceOf(AbortSignal);
+    });
+
+    it("outra falha da Evolution: 503 (502 o proxy do EasyPanel troca pela página dele, sem CORS)", async () => {
+      fetchAllGroupsOverride = async () => ({ ok: false, status: 500, text: async () => "erro qualquer" });
+      const res = await pedirPrevia();
+      expect(res.status).toBe(503);
+      expect((await res.json()).error).toBe("WA_FETCH_GROUPS_FAILED");
+    });
+
+    it("a prévia nunca confere número (onWhatsApp) — só lista grupos", async () => {
+      await pedirPrevia();
+      expect(fetchCalls.some((u) => u.includes("whatsappNumbers") || u.includes("onWhatsApp"))).toBe(false);
+    });
+
     it("[TESTE OBRIGATÓRIO] a prévia não grava nada — a contagem de leads não muda", async () => {
       const before = mockDb.leads.length;
       const res = await fetch(`${baseUrl}/api/leads/extract-wa-groups/preview`, {
