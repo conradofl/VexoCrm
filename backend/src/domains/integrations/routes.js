@@ -21,6 +21,7 @@ import { syncEvolutionInstanceChatsAndMessages, getEvolutionInstanceSyncProgress
 import { whatsappSessionManager } from "../../whatsapp.js";
 import { propagateTenantPermissions, isManagerOrAdmin } from "../../access/claims.js";
 import { makeChipLimitGuard } from "../../access/chipLimitGate.js";
+import { limparCacheSelos } from "../../services/selosCache.js";
 
 // Trava de backend contra o martelo em /instance/fetchInstances da Evolution (incidente
 // 15/06). Cache curto + dedupe de chamadas concorrentes: N requisições na janela viram
@@ -1336,6 +1337,9 @@ export function registerIntegrationsRoutes(app, deps) {
         }
 
         const connectionStateValue = connected ? "open" : "close";
+        // Mudou o estado gravado: avisa a tela (stateChanged) para o seletor de empresas atualizar a bolinha na hora.
+        const stateChanged = String(instanceRecord.connection_state || "").toLowerCase() !== connectionStateValue;
+        if (stateChanged) limparCacheSelos();
 
         if (pgDatabasePool) {
           await pgDatabasePool.query(
@@ -1354,6 +1358,7 @@ export function registerIntegrationsRoutes(app, deps) {
         res.json({
           connected,
           ...(sessionLost ? { sessionLost: true } : {}),
+          ...(stateChanged ? { stateChanged: true } : {}),
           profileName,
           ownerJid,
           instanceName,

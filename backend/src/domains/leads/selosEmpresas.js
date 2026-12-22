@@ -4,13 +4,12 @@
 //
 // GET /api/lead-clients/selos -> { items: [{ clientId, chipsDesconectados, esperando }] }
 
+import { selosCache as cache, limparCacheSelos } from "../../services/selosCache.js";
+
+export { limparCacheSelos };
+
+// O cache só poupa o banco entre trocas de tela: toda mudança de chip limpa ele (services/selosCache.js).
 export const SELOS_CACHE_MS = 60_000;
-
-const cache = new Map();
-
-export function limparCacheSelos() {
-  cache.clear();
-}
 
 /**
  * Conta os selos das empresas pedidas. Empresa sem chip ou sem lead volta com 0 (nunca some da lista).

@@ -121,6 +121,7 @@ import {
 } from "./funnelService.js";
 import { CSV_BOM, csvLine, formatDataHoraBR } from "../../services/planilhaPtBr.js";
 import { isLeadOwnerRotationEnabled, operatorOrClauses } from "../../services/leadOwnerRotation.js";
+import { limparCacheSelos } from "../../services/selosCache.js";
 
 const OPERACOES_DA_EMPRESA = ["gd", "conrado"];
 
@@ -2308,6 +2309,7 @@ export function registerLeadsRoutes(app, deps) {
                 `UPDATE public.lead_client_evolution_instances SET connection_state = 'close', updated_at = now() WHERE id = $1 AND client_id = $2`,
                 [resolved.instance.id, clientId]
               )
+              .then(() => limparCacheSelos())
               .catch(() => {});
           }
           sendError(

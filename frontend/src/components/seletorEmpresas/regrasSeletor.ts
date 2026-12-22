@@ -122,3 +122,32 @@ export function textoSelos(selo: SeloEmpresa | undefined): string[] {
   }
   return out;
 }
+
+/**
+ * Mesma regra da bolinha vermelha (rota /api/lead-clients/selos): chip ativo com estado gravado diferente de
+ * "open"/"unknown" está fora do ar. Sem estado ainda ("unknown") não conta como caído.
+ */
+export function chipForaDoAr(chip: { active?: boolean | null; connection_state?: string | null }): boolean {
+  if (chip?.active === false) return false;
+  const estado = String(chip?.connection_state || "").trim().toLowerCase();
+  return Boolean(estado) && estado !== "open" && estado !== "unknown";
+}
+
+/** Faixa da tela de chips: total cadastrado (conta para o limite do plano) e quantos estão fora do ar. */
+export function contarChipsDaEmpresa(
+  chips: Array<{ active?: boolean | null; connection_state?: string | null }> | null | undefined
+): { total: number; conectados: number; desconectados: number } {
+  const lista = Array.isArray(chips) ? chips : [];
+  const desconectados = lista.filter(chipForaDoAr).length;
+  return { total: lista.length, conectados: lista.length - desconectados, desconectados };
+}
+
+/** "4 chips de 4 · 3 conectados, 1 desconectado". */
+export function textoFaixaDeChips(c: { total: number; conectados: number; desconectados: number }, limite: string): string {
+  const base = `${c.total} ${c.total === 1 ? "chip" : "chips"} de ${limite}`;
+  if (!c.total) return base;
+  if (!c.desconectados) return `${base} · ${c.conectados === 1 ? "conectado" : "todos conectados"}`;
+  const con = `${c.conectados} ${c.conectados === 1 ? "conectado" : "conectados"}`;
+  const des = `${c.desconectados} ${c.desconectados === 1 ? "desconectado" : "desconectados"}`;
+  return `${base} · ${con}, ${des}`;
+}
