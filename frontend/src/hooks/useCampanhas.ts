@@ -101,6 +101,9 @@ export interface CampaignDispatch {
   finished_at: string | null;
   error_message: string | null;
   evolution_instance_id?: string | null;
+  /** Pessoas por lote (o servidor já devolve; o resumo de configuração usa). */
+  limit_per_run?: number | null;
+  dispatch_options?: { minWaitSeconds?: number | null; maxWaitSeconds?: number | null } | null;
   created_at: string;
   updated_at: string;
 }
