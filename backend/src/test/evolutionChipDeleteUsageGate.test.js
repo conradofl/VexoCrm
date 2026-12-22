@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPgliteDb } from "./helpers/pgliteDb.js";
 import { deleteLeadClientEvolutionInstance } from "../services/evolution.js";
+import { contarSelosEmpresas, limparCacheSelos } from "../domains/leads/selosEmpresas.js";
 
 const SCHEMA = `
   CREATE TABLE public.lead_client_evolution_instances (
@@ -10,6 +11,7 @@ const SCHEMA = `
     dispatch_webhook_url text,
     is_default boolean DEFAULT false,
     active boolean DEFAULT true,
+    connection_state text,
     created_at timestamptz DEFAULT now()
   );
 
@@ -89,6 +91,25 @@ describe("SPEC 3: Trava de Exclusão de Chip em Uso por Lote Ativo", () => {
       expect(fetchCalls).toHaveLength(0);
     }
   );
+
+  it("Chip desconectado excluído some da bolinha do seletor de empresas na hora, sem esperar o cache (22/12)", async () => {
+    limparCacheSelos();
+    const clientId = "vexo-adm";
+    const chipId = "5d2f4a10-0000-4000-8000-00000000c1a0";
+    await db.query(
+      `INSERT INTO public.lead_client_evolution_instances (id, client_id, name, dispatch_webhook_url, connection_state)
+       VALUES ($1, $2, 'Extracao', 'https://evo.vexo.com/message/sendText/vexo-adm-conrado-extracao', 'close'),
+              ('5d2f4a10-0000-4000-8000-00000000c1a1', $2, 'Secretario', 'https://evo.vexo.com/message/sendText/vexo-adm-secretario', 'close')`,
+      [chipId, clientId]
+    );
+    const pool = { query: (sql, params) => db.query(sql, params) };
+    expect((await contarSelosEmpresas(pool, [clientId]))[0].chipsDesconectados).toBe(2);
+
+    await deleteLeadClientEvolutionInstance(clientId, chipId, db);
+
+    // Antes: o cache de 60 s seguia mostrando 2. Agora a exclusão limpa o cache e a conta já é 1.
+    expect((await contarSelosEmpresas(pool, [clientId]))[0].chipsDesconectados).toBe(1);
+  });
 
   it("Permite exclusão de chip se usado apenas por lote finalizado ('done'), limpando referências em agentes", async () => {
     const chipId = "c983602b-81f1-4f12-a1b2-c3d4e5f6a7b8";

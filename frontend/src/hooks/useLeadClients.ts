@@ -523,6 +523,8 @@ export interface EvolutionInstanceStatusResult {
   connected: boolean;
   /** Evolution dizia "open", mas o socket do chip caiu (o WhatsApp encerrou a sessão). */
   sessionLost?: boolean;
+  /** O servidor mudou o estado gravado do chip nesta consulta. */
+  stateChanged?: boolean;
   profileName: string | null;
   ownerJid: string | null;
   error?: string;
@@ -530,6 +532,7 @@ export interface EvolutionInstanceStatusResult {
 
 export function useLeadClientEvolutionInstanceStatus(tenantId: string, instanceId: string) {
   const { isAuthenticated, getIdToken } = useAuth();
+  const queryClient = useQueryClient();
 
   return useQuery({
     queryKey: ["lead-clients", tenantId, "evolution-instances", instanceId, "status"],
@@ -543,8 +546,15 @@ export function useLeadClientEvolutionInstanceStatus(tenantId: string, instanceI
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (!res.ok) throw new Error("Falha ao consultar status da Evolution");
-      
-      return await res.json();
+
+      const result: EvolutionInstanceStatusResult = await res.json();
+      // O servidor gravou um estado novo (chip caiu ou voltou): atualiza a bolinha do seletor de empresas e a contagem
+      // de chips da empresa sem recarregar. "exact" para não refazer o status dos outros chips (cada um consulta a Evolution).
+      if (result?.stateChanged) {
+        queryClient.invalidateQueries({ queryKey: ["lead-clients", "selos"], exact: true });
+        queryClient.invalidateQueries({ queryKey: ["lead-clients"], exact: true });
+      }
+      return result;
     },
     staleTime: 60 * 1000,
     retry: 1,

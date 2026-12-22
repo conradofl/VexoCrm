@@ -5,7 +5,11 @@ import type { SeloEmpresa } from "@/components/seletorEmpresas/regrasSeletor";
 
 /**
  * Selos do seletor de empresas: chips desconectados e pessoas esperando resposta, por empresa.
- * Cache leve: 60 s no navegador, sem refazer ao trocar de aba. Se a rota falhar, o seletor abre sem selos.
+ * Cache leve: 60 s no navegador. Se a rota falhar, o seletor abre sem selos.
+ *
+ * Tempo real (22/12): refaz a cada 60 s com a aba visível. A rota só lê o banco (nenhuma chamada à Evolution), e o
+ * banco é atualizado pelo diário do chip a cada 5 min, pela tela de chips e na exclusão. Excluir, criar ou ver um chip
+ * mudar de estado também refaz na hora (invalidação de ["lead-clients"]).
  */
 export function useSelosEmpresas(enabled = true) {
   const { isInternalUser, getIdToken } = useAuth();
@@ -15,6 +19,8 @@ export function useSelosEmpresas(enabled = true) {
     staleTime: 60_000,
     gcTime: 5 * 60_000,
     refetchOnWindowFocus: false,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
     retry: false,
     queryFn: async (): Promise<Record<string, SeloEmpresa>> => {
       // A rota exige login (requireFirebaseAuth): sem o token, toda chamada volta 401.

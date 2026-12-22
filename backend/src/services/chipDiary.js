@@ -17,10 +17,12 @@
 
 import { getEvolutionAdminConfig, parseEvolutionWebhookEndpoint } from "./evolution.js";
 import { resolveChipDailyLimit } from "./chipQuota.js";
+import { limparCacheSelos } from "./selosCache.js";
 
 export const CHIP_DIARY_TABLE = "public.evolution_instance_events";
 export const CHIP_DIARY_INTERVAL_MS = 5 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 20_000;
+const ESTADO_FIRME_MS = 3 * 60 * 1000;
 const TZ = "America/Sao_Paulo";
 
 const RAZOES = {
@@ -164,7 +166,7 @@ export async function sampleChipConnections({ pool, fetchImpl = globalThis.fetch
   let chips;
   try {
     ({ rows: chips } = await pool.query(
-      `SELECT id::text AS id, client_id, name, dispatch_webhook_url, chip_state, daily_limit_override
+      `SELECT id::text AS id, client_id, name, dispatch_webhook_url, chip_state, daily_limit_override, connection_state
          FROM public.lead_client_evolution_instances`
     ));
   } catch (err) {
@@ -186,11 +188,33 @@ export async function sampleChipConnections({ pool, fetchImpl = globalThis.fetch
 
   let quedas = 0;
   let voltas = 0;
+  let marcadosFora = 0;
   try {
     for (const inst of lista) {
       const nome = nameOf(inst);
       const chip = nome ? porInstancia.get(nome) : null;
       if (!chip) continue;
+
+      // Chip fora do ar para a própria Evolution ("close", "connecting"): grava 'close' para o seletor de empresas e a
+      // Torre verem sem ninguém abrir a tela de chips. Só rebaixa: "open" da Evolution não prova socket vivo (chip da
+      // Dalu, 21/12), então a volta para 'open' continua só pela rota de status, que sonda a sessão.
+      // Caso real: Secretario (Vexo Adm) ficou em "connecting" desde 21/12 sem disconnectionAt, e o banco seguia 'open'.
+      // Estado recém-mudado (menos de 3 min) pode ser só a reconexão automática de poucos segundos: espera o próximo ciclo.
+      const estado = stateOf(inst);
+      const mudouEm = toIso(inst.updatedAt);
+      const recente = mudouEm && now.getTime() - new Date(mudouEm).getTime() < ESTADO_FIRME_MS;
+      if (estado && estado !== "open" && !recente && String(chip.connection_state || "").toLowerCase() !== "close") {
+        const { rowCount } = await pool.query(
+          `UPDATE public.lead_client_evolution_instances
+              SET connection_state = 'close', updated_at = now()
+            WHERE id::text = $1 AND client_id = $2 AND connection_state IS DISTINCT FROM 'close'`,
+          [chip.id, chip.client_id]
+        );
+        if (rowCount) {
+          marcadosFora += 1;
+          console.warn("[chip-diary] chip fora do ar na Evolution", { chip: chip.name, instancia: nome, estado });
+        }
+      }
 
       const quedaEm = toIso(inst.disconnectionAt);
       if (quedaEm) {
@@ -235,10 +259,12 @@ export async function sampleChipConnections({ pool, fetchImpl = globalThis.fetch
       }
     }
   } catch (err) {
+    if (marcadosFora) limparCacheSelos();
     if (isMissingTable(err)) return { ok: false, motivo: "tabela_ausente" };
-    return { ok: false, motivo: `gravacao: ${err?.message || err}`, quedas, voltas };
+    return { ok: false, motivo: `gravacao: ${err?.message || err}`, quedas, voltas, marcadosFora };
   }
-  return { ok: true, instancias: porInstancia.size, quedas, voltas };
+  if (marcadosFora) limparCacheSelos();
+  return { ok: true, instancias: porInstancia.size, quedas, voltas, marcadosFora };
 }
 
 /** Eventos da empresa, do mais recente para o mais antigo. { available: false } se a tabela ainda não existe. */

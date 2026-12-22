@@ -18,6 +18,7 @@
 // ciclo evolution.js <-> n8nSettings.js. Import de httpInfra.js (folha do grafo) evita isso.
 
 import { randomUUID } from "crypto";
+import { limparCacheSelos } from "./selosCache.js";
 import { registerSystemSentMessageId } from "./systemSentMessages.js";
 import { pgDatabasePool } from "./database.js";
 import { normalizeString } from "../textNormalize.js";
@@ -1190,6 +1191,7 @@ export async function upsertLeadClientEvolutionInstance(clientId, input, authAcc
     }
 
     await client.query("COMMIT");
+    limparCacheSelos(); // chip criado, editado ou excluído: o seletor recalcula na próxima leitura
 
     const previousLimit = existing?.daily_limit_override != null ? Number(existing.daily_limit_override) : null;
     const newLimit = payload.daily_limit_override != null ? Number(payload.daily_limit_override) : null;
@@ -1545,6 +1547,7 @@ export async function deleteLeadClientEvolutionInstance(clientId, instanceId, po
     }
 
     await client.query("COMMIT");
+    limparCacheSelos(); // chip criado, editado ou excluído: o seletor recalcula na próxima leitura
 
     // 5. Só chamar DELETE /instance/delete na Evolution depois do COMMIT bem-sucedido
     if (instanceRow?.dispatch_webhook_url) {

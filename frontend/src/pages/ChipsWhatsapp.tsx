@@ -13,6 +13,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useOptionalCrmClient } from "@/hooks/useCrmClient";
 import { canUseChipsPage, chipLimitFor, chipLimitLabel } from "@/lib/chipLimit";
 import { useChipLimits } from "@/hooks/useChipLimits";
+import { contarChipsDaEmpresa, textoFaixaDeChips } from "@/components/seletorEmpresas/regrasSeletor";
 import { UpsellCard } from "@/components/UpsellCard";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PageShell, PageShellContext } from "@/components/PageShell";
@@ -25,9 +26,9 @@ export default function ChipsWhatsapp() {
   const chipLimits = useChipLimits();
   const chipLimit = chipLimitFor(crmClient?.selectedClient, chipLimits);
   const isChipsUnlocked = canUseChipsPage(crmClient?.selectedClient, chipLimits);
-  const chipsConectados = Array.isArray(crmClient?.selectedClient?.n8n_settings?.evolution_instances)
-    ? crmClient.selectedClient.n8n_settings.evolution_instances.length
-    : 0;
+  // Antes contava todo chip cadastrado como "conectado" (Vexo Adm, 22/12: "4 chips conectados" com o Secretario caído).
+  const contagemChips = contarChipsDaEmpresa(crmClient?.selectedClient?.n8n_settings?.evolution_instances);
+  const chipsCadastrados = contagemChips.total;
 
   const hasConexoes = canAccessInternalPage("conexoes");
   const hasAquecimento = canAccessInternalPage("aquecimento");
@@ -94,10 +95,9 @@ export default function ChipsWhatsapp() {
           >
             <ShieldAlert className="h-3.5 w-3.5 text-muted-foreground" />
             <span className="font-medium">
-              {chipsConectados} {chipsConectados === 1 ? "chip conectado" : "chips conectados"} de{" "}
-              {chipLimitLabel(chipLimit)}
+              {textoFaixaDeChips(contagemChips, chipLimitLabel(chipLimit))}
             </span>
-            {chipLimit !== null && chipsConectados >= chipLimit && (
+            {chipLimit !== null && chipsCadastrados >= chipLimit && (
               <span className="text-amber-600 dark:text-amber-400">
                 — limite atingido. O módulo <strong>Múltiplos Chips WhatsApp</strong> libera números
                 adicionais.

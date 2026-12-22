@@ -463,3 +463,55 @@ describe("[OBRIGATÓRIO] número inválido da pré-validação grava o chip que 
     _setPgDatabasePoolForTesting(null);
   }, SLOW);
 });
+
+// Seletor de empresas (22/12/2026): o chip Secretario (Vexo Adm) ficou em "connecting" na Evolution desde 21/12, sem
+// disconnectionAt, e o banco seguia 'open': a bolinha vermelha só aparecia quando alguém abria a tela de chips.
+describe("[OBRIGATÓRIO] o ciclo do diário marca 'close' o chip que a Evolution dá como fora do ar", () => {
+  const estados = async (db) =>
+    Object.fromEntries(
+      (await db.query("SELECT name, connection_state FROM lead_client_evolution_instances ORDER BY name")).rows.map((r) => [
+        r.name,
+        r.connection_state,
+      ])
+    );
+
+  it("'connecting' sem queda registrada (caso Secretario) vira 'close'; 'open' não é tocado", async () => {
+    const { db, pool } = await banco();
+    await db.query("UPDATE lead_client_evolution_instances SET connection_state = 'open'");
+    const lista = [
+      instanciaEvolution(C1, { status: "connecting", updatedAt: "2026-11-17T11:50:24.603Z" }),
+      instanciaEvolution(C3, { status: "open" }),
+    ];
+    const r = await ciclo(pool, lista);
+    expect(r).toMatchObject({ ok: true, quedas: 0, marcadosFora: 1 });
+    const st = await estados(db);
+    expect(st["Chip 1 - NOUS"]).toBe("close");
+    expect(st["Chip 3 - NOUS"]).toBe("open");
+    // Nenhuma chamada além da única fetchInstances do ciclo: a carga na Evolution não muda.
+  }, SLOW);
+
+  it("'open' da Evolution não desfaz o 'close' gravado pela sonda (socket morto com estado 'open', chip da Dalu)", async () => {
+    const { db, pool } = await banco();
+    await db.query("UPDATE lead_client_evolution_instances SET connection_state = 'close' WHERE name = 'Chip 3 - NOUS'");
+    const r = await ciclo(pool, [instanciaEvolution(C3, { status: "open" })]);
+    expect(r.marcadosFora).toBe(0);
+    expect((await estados(db))["Chip 3 - NOUS"]).toBe("close");
+  }, SLOW);
+
+  it("estado mudado há menos de 3 min (reconexão rápida) espera o próximo ciclo; já 'close' não é regravado", async () => {
+    const { db, pool } = await banco();
+    await db.query("UPDATE lead_client_evolution_instances SET connection_state = 'open' WHERE name = 'Chip 1 - NOUS'");
+    await db.query("UPDATE lead_client_evolution_instances SET connection_state = 'close' WHERE name = 'Chip 2 - NOUS'");
+    const agora = new Date("2026-11-17T14:20:00Z");
+    const lista = [
+      instanciaEvolution(C1, { status: "connecting", updatedAt: "2026-11-17T14:19:00Z" }),
+      instanciaEvolution(C2, { status: "close", updatedAt: "2026-11-17T10:00:00Z" }),
+    ];
+    const r1 = await ciclo(pool, lista, agora);
+    expect(r1.marcadosFora).toBe(0);
+    expect((await estados(db))["Chip 1 - NOUS"]).toBe("open");
+    const r2 = await ciclo(pool, lista, new Date("2026-11-17T14:25:00Z"));
+    expect(r2.marcadosFora).toBe(1);
+    expect((await estados(db))["Chip 1 - NOUS"]).toBe("close");
+  }, SLOW);
+});

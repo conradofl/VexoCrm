@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createPgliteDb } from "./helpers/pgliteDb.js";
 import { probeEvolutionSession, clearEvolutionSessionProbeCache } from "../services/evolutionSessionProbe.js";
+import { contarSelosEmpresas, limparCacheSelos } from "../domains/leads/selosEmpresas.js";
 
 const CLOSED_BODY = '{"status":500,"error":"Internal Server Error","response":{"message":"Connection Closed"}}';
 
@@ -55,7 +56,8 @@ describe("GET /api/lead-clients/:tenantId/evolution-instances/:instanceId/status
     CREATE TABLE public.leads_clients (id text PRIMARY KEY);
     CREATE TABLE public.lead_client_evolution_instances (
       id uuid PRIMARY KEY, client_id text NOT NULL, name text NOT NULL,
-      dispatch_webhook_url text, chip_state text, connection_state text, updated_at timestamptz
+      dispatch_webhook_url text, chip_state text, connection_state text, updated_at timestamptz,
+      active boolean DEFAULT true
     );
   `;
   const CHIP = "ab752664-a694-40d1-bdb0-7fd09af29e33";
@@ -115,6 +117,7 @@ describe("GET /api/lead-clients/:tenantId/evolution-instances/:instanceId/status
 
   beforeEach(async () => {
     clearEvolutionSessionProbeCache();
+    limparCacheSelos();
     process.env.EVOLUTION_API_URL = "https://evo.test";
     process.env.EVOLUTION_API_KEY = "chave-teste";
     db = await createPgliteDb(SCHEMA);
@@ -150,6 +153,24 @@ describe("GET /api/lead-clients/:tenantId/evolution-instances/:instanceId/status
     const { body, estadoNoBanco } = await chamarStatus();
     expect(body).toMatchObject({ connected: false, sessionLost: true });
     expect(estadoNoBanco).toBe("close");
+  });
+
+  it("estado gravado mudou: responde stateChanged e o seletor de empresas recalcula a bolinha na hora (22/12)", async () => {
+    groupsResponse = () => ({ ok: false, status: 500, text: async () => CLOSED_BODY });
+    const pool = { query: (sql, params) => db.query(sql, params) };
+    const antes = await contarSelosEmpresas(pool, ["dalu"]);
+    expect(antes[0].chipsDesconectados).toBe(0);
+
+    const { body } = await chamarStatus();
+    expect(body.stateChanged).toBe(true);
+    // Sem esperar os 60 s do cache: a mesma leitura já conta o chip caído.
+    const depois = await contarSelosEmpresas(pool, ["dalu"]);
+    expect(depois[0].chipsDesconectados).toBe(1);
+
+    // Segunda consulta, estado igual: não avisa de novo (a tela não refaz o seletor à toa).
+    clearEvolutionSessionProbeCache();
+    const { body: body2 } = await chamarStatus();
+    expect(body2.stateChanged).toBeUndefined();
   });
 
   it("chip vivo continua Conectado", async () => {
