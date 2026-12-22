@@ -78,6 +78,8 @@ import { ViewModeToggle } from "@/components/ViewModeToggle";
 import { RecordView, type RecordField } from "@/components/records/RecordView";
 import { DispatchKpiCardsView } from "./DispatchKpiCards";
 import { formatNextSend } from "@/lib/leadInterval";
+import { LinhaConfigDisparo, PainelConfigDisparo, useConfigsDisparo } from "@/components/campaigns/DispatchConfigSummary";
+import type { ConfigDisparo } from "@/lib/dispatchConfig";
 
 // A aba carrega TODAS as campanhas de uma vez (a busca e os filtros rodam no navegador e precisam ver tudo).
 // O servidor limita a 5000 por página; só acima disso a paginação volta a aparecer, com aviso no filtro.
@@ -145,6 +147,8 @@ export function DispatchCampaignTracker({
     initialFilter?: string;
   } | null>(null);
   const view = useViewMode("fila-de-envios");
+  // Como cada disparo foi configurado (só leitura): campanhas, lotes e chips que a página já carrega.
+  const configDe = useConfigsDisparo(clientId);
 
   const activeQuery = useDispatchSummary(clientId, "active", 1, PAGE_SIZE_ENDED);
   const endedQuery = useDispatchSummary(clientId, "ended", endedPage, PAGE_SIZE_ENDED);
@@ -280,6 +284,7 @@ export function DispatchCampaignTracker({
               renderCard={(c, { expanded, toggle }) => (
                 <CampaignCard
                   campaign={c}
+                  config={configDe(c)}
                   onOpenDispatch={onOpenDispatch}
                   onOpenCampaignRecipients={(cId, filter) => setCampaignRecipientsModal({ campaignId: cId, initialFilter: filter })}
                   isExpanded={expanded}
@@ -289,6 +294,7 @@ export function DispatchCampaignTracker({
               renderExpanded={(c) => (
                 <CampaignDetails
                   campaign={c}
+                  config={configDe(c)}
                   onOpenDispatch={onOpenDispatch}
                   onOpenCampaignRecipients={(cId, filter) => setCampaignRecipientsModal({ campaignId: cId, initialFilter: filter })}
                   showEmergencyTrigger={true}
@@ -355,12 +361,14 @@ function toastNotForcedOutsideWindow(details: OutsideSendWindowDetails) {
 
 function CampaignCard({
   campaign,
+  config = null,
   onOpenDispatch,
   onOpenCampaignRecipients,
   isExpanded,
   onToggleExpand,
 }: {
   campaign: DispatchSummaryCampaign;
+  config?: ConfigDisparo | null;
   onOpenDispatch: (dispatchId: string) => void;
   onOpenCampaignRecipients?: (campaignId: string, initialFilter?: string) => void;
   isExpanded: boolean;
@@ -541,6 +549,9 @@ function CampaignCard({
           </span>
         </div>
 
+        {/* Como o disparo está configurado (só leitura) */}
+        <LinhaConfigDisparo config={config} testId={`dispatch-config-${campaign.campaignId}`} />
+
         {/* Linha 3: quantos leads à esquerda e data/eta à direita */}
         <div
           data-testid={`dispatch-line-3-${campaign.campaignId}`}
@@ -618,6 +629,7 @@ function CampaignCard({
         >
           <CampaignDetails
             campaign={campaign}
+            config={config}
             onOpenDispatch={onOpenDispatch}
             onOpenCampaignRecipients={onOpenCampaignRecipients}
             showEmergencyTrigger={true}
@@ -642,11 +654,13 @@ function CampaignCard({
 /** O que abre: ações em massa, progresso, números e lotes. É o MESMO conteúdo no cartão aberto e na linha aberta. */
 export function CampaignDetails({
   campaign,
+  config = null,
   onOpenDispatch,
   onOpenCampaignRecipients,
   showEmergencyTrigger = false,
 }: {
   campaign: DispatchSummaryCampaign;
+  config?: ConfigDisparo | null;
   onOpenDispatch: (dispatchId: string) => void;
   onOpenCampaignRecipients?: (campaignId: string, initialFilter?: string) => void;
   showEmergencyTrigger?: boolean;
@@ -737,6 +751,9 @@ export function CampaignDetails({
 
   return (
     <>
+      {/* Como o disparo está configurado (só leitura, ideia do Gabriel 22/12) */}
+      <PainelConfigDisparo config={config} testId={`dispatch-config-panel-${campaign.campaignId}`} />
+
       {/* Ações em massa */}
       <div className="flex items-center gap-1.5 flex-wrap">
         {isTrashed ? (

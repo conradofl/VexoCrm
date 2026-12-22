@@ -68,6 +68,9 @@ vi.mock("@/hooks/useCampanhas", async (importOriginal) => {
   const actual: any = await importOriginal();
   return {
     ...actual,
+    // resumo de configuração do disparo (22/12): sem campanhas nem lotes salvos neste teste
+    useCampanhas: () => ({ data: [] }),
+    useAllDispatches: () => ({ data: [] }),
     useDispatchSummary: (clientId: string | null, scope: string = "active") => summaryMockFn(scope),
     useCampaignDispatchBulkAction: () => ({
       mutate: bulkActionMutate,
