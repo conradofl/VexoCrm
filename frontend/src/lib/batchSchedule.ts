@@ -15,8 +15,20 @@ export interface BatchPlanInput {
   size: number;
   /** Máximo de leads por dia. Vazio = sem máximo. */
   maxPerDay?: number | null;
-  /** Configuração da janela da empresa (n8n_settings.send_window). Ausente = janela padrão. */
+  /** Configuração da janela da empresa (campos send_window_* do n8n_settings; ver janelaDaEmpresa). Ausente = janela padrão. */
   sendWindow?: unknown;
+}
+
+/**
+ * Janela de envio da empresa como o servidor aplica (services/sendWindow.js resolveSendWindowConfig): os campos
+ * send_window_start/end/days/timezone/enabled ficam soltos no n8n_settings. Antes a tela lia n8n_settings.send_window,
+ * que não existe, e planejava os lotes sempre na janela padrão (22/12/2026). Sem janela cadastrada, segue o padrão.
+ */
+export function janelaDaEmpresa(client?: { n8n_settings?: unknown } | null): Record<string, unknown> | undefined {
+  const ajustes = client?.n8n_settings;
+  if (!ajustes || typeof ajustes !== "object") return undefined;
+  const antigo = (ajustes as { send_window?: unknown }).send_window;
+  return antigo && typeof antigo === "object" ? (antigo as Record<string, unknown>) : (ajustes as Record<string, unknown>);
 }
 
 function chaveDoDia(date: Date, timezone: string) {

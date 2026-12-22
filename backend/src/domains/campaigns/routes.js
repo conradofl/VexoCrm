@@ -25,6 +25,7 @@
 
 import { dispatchAudienceArgs, dispatchAudienceSegmentation } from "../../campaign/audience.js";
 import { registerVexCampaignRoutes } from "./vexRoutes.js";
+import { aplicarReagendamento } from "../../campaign/batchReplan.js";
 import { contarJornada } from "../../campaign/jornadaContagem.js";
 import { REPEAT_DECISION, REPEAT_PAUSE_MARKER, findLeadsReachedByOtherCampaigns, repeatDecisionOf, summarizeReached } from "../../campaign/repeatContact.js";
 import { createDueDispatchRunner } from "../../campaign/dueDispatchScheduler.js";
@@ -2008,15 +2009,33 @@ export function registerCampaignsRoutes(app, deps) {
             // F5 (03/12/2026): o espaço entre lotes é o da campanha (batching.intervalHours), não 1h fixa. E lote PAUSADO
             // continua pausado: só ganha o horário novo. Antes, mudar a data tirava da pausa o que a equipe tinha pausado.
             const metaAtual = updates.analytics_meta || current.analytics_meta || {};
-            const horasEntreLotes = Number(metaAtual?.dispatchOptions?.batching?.intervalHours);
-            const passoMs = (Number.isFinite(horasEntreLotes) && horasEntreLotes > 0 ? horasEntreLotes : 1) * 60 * 60 * 1000;
-            for (let i = 0; i < pendingBatches.length; i++) {
-              const batchDate = new Date(newBaseDate.getTime() + i * passoMs);
+            const batching = metaAtual?.dispatchOptions?.batching || {};
+            // 22/12/2026: com máximo por dia salvo, o novo horário respeita esse máximo (no fuso da empresa) e a janela
+            // da empresa, como o plano da tela; sem máximo, continua nova data + i × intervalo (campaign/batchReplan.js).
+            const maxPorDia = Number(batching?.maxPerDay) > 0 ? Number(batching.maxPerDay) : null;
+            let janelaDaEmpresa = null;
+            if (maxPorDia) {
+              try {
+                janelaDaEmpresa = (await getLeadClientN8nSettings(authorizedClientId)) || {};
+              } catch {
+                janelaDaEmpresa = {}; // sem leitura da janela, usa a padrão (a mesma que o envio usa nesse caso)
+              }
+            }
+            const tamanhoDoLote =
+              Number(batching?.size) > 0 ? Number(batching.size) : Math.max(1, ...pendingBatches.map((b) => Number(b.target_count) || 0));
+            const novosHorarios = aplicarReagendamento(pendingBatches, {
+              base: newBaseDate,
+              intervaloHoras: batching?.intervalHours,
+              tamanho: tamanhoDoLote,
+              maxPorDia,
+              janela: janelaDaEmpresa,
+            });
+            for (const { id: loteId, scheduledAt } of novosHorarios) {
               await pgDatabasePool.query(
                 `UPDATE public.campaign_dispatches
                  SET scheduled_at = $1, status = CASE WHEN status = 'paused' THEN status ELSE 'scheduled' END, updated_at = now()
                  WHERE id = $2`,
-                [batchDate.toISOString(), pendingBatches[i].id]
+                [scheduledAt.toISOString(), loteId]
               );
             }
           }

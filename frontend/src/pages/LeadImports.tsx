@@ -1,4 +1,4 @@
-import { planBatchTimes } from "@/lib/batchSchedule";
+import { planBatchTimes, janelaDaEmpresa } from "@/lib/batchSchedule";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -2082,7 +2082,7 @@ export default function LeadImports({
         let baseDate = gatilho === "scheduled" && scheduledIso ? new Date(scheduledIso) : new Date();
         // Horário de cada lote: pula a noite e o fim de semana fora da janela e respeita o máximo por dia
         // (lib/batchSchedule.ts). Antes era início + i × intervalo, e os lotes da noite se amontoavam na abertura.
-        const sendWindowDaEmpresa = (selectedLeadClient?.n8n_settings as { send_window?: unknown } | undefined)?.send_window;
+        const sendWindowDaEmpresa = janelaDaEmpresa(selectedLeadClient);
         const horariosDosLotes = planBatchTimes({
           start: baseDate,
           count: numBatches,
