@@ -11,7 +11,7 @@ import { InfoTip } from "@/components/InfoTip";
 import { cn } from "@/lib/utils";
 import { useOptionalCrmClient } from "@/hooks/useCrmClient";
 import { formatSendWindowNotice } from "@/lib/sendWindow";
-import { diasDoPlano, formatBatchTime, planBatchTimes } from "@/lib/batchSchedule";
+import { diasDoPlano, formatBatchTime, planBatchTimes, janelaDaEmpresa } from "@/lib/batchSchedule";
 import { resolveDispatchChipIds } from "@/lib/campaignDispatchRequest";
 import { RECURRENCE_NO_LIMIT_REASON, type RecurrenceEndType, type RecurrencePattern } from "@/lib/campaignRecurrence";
 import { RecurrencePanel, type RecurrencePanelProps } from "./RecurrencePanel";
@@ -231,8 +231,11 @@ export function SchedulingStep({
   const [showAuditModal, setShowAuditModal] = useState(false);
   const crmContext = useOptionalCrmClient();
   const client = crmContext?.selectedClient;
-  const sendWindow = (client?.n8n_settings as { send_window?: any } | undefined)?.send_window;
-  const sendWindowNotice = useMemo(() => formatSendWindowNotice(sendWindow), [sendWindow]);
+  const sendWindow = janelaDaEmpresa(client);
+  // Aviso "fora da janela" (22/12/2026): segue como era. Ele recebia a janela no lugar da data e por isso nunca aparece;
+  // corrigir faz surgir um texto novo na tela, então ficou para um pedido à parte. A janela acima já é a da empresa.
+  const avisoJanelaComoEra = (client?.n8n_settings as { send_window?: any } | undefined)?.send_window;
+  const sendWindowNotice = useMemo(() => formatSendWindowNotice(avisoJanelaComoEra), [avisoJanelaComoEra]);
 
   // Horários dos lotes como vão ser criados (lib/batchSchedule.ts): pula a noite e para no máximo do dia.
   const planoDosLotes = useMemo(() => {
